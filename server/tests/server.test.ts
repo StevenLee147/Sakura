@@ -1,15 +1,19 @@
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import type { Duplex } from "node:stream";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
+import { serve } from "@hono/node-server";
 import { computeDailyChallenge, createApp, REFRESH_GRACE_WINDOW_SEC } from "../src/app.js";
 import { DEFAULT_JWT_TTL_SEC, hashRefreshToken, REFRESH_TOKEN_TTL_SEC, verifyJwt } from "../src/auth.js";
 import { resolveJwtSecret } from "../src/index.js";
 import { computeChartRating, PostgresCompatibleAdapter, SqliteStorageAdapter } from "../src/storage/index.js";
+import { createArenaWsHub, LIVE_SCORE_THROTTLE_MS, WS_MAGIC_GUID } from "../src/ws_hub.js";
 import { createStoreZipArchive } from "../src/zip_validator.js";
 
 test("Sakura Online Server v1.1.0 Auth, Anti-Cheat Scores, Leaderboards & Replays", async () => {
@@ -2986,6 +2990,639 @@ test("Sakura Online Server v3.1.0 Auth Session Migration, 60s Refresh Grace Wind
     assert.match(deployContent, /sakura-online\.service\.d\/env\.conf/);
     assert.match(deployContent, /systemctl daemon-reload/);
   } finally {
+    storage.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("Sakura Online Server v3.2.0 Native RFC 6455 WebSocket Hub, Ping/Pong, Throttled Live Standings & Hybrid HTTP+WS Sync", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "sakura-srv-v320-"));
+  const jwtSecret = "v320-ws-hub-unit-test-secret";
+  const storage = new SqliteStorageAdapter(tmpDir);
+  const wsHub = createArenaWsHub({ storage, jwtSecret });
+  const app = createApp({
+    storage,
+    jwtSecret,
+    serverVersion: "v3.2.0",
+    wsHub,
+  });
+
+  const encodeMaskedFrame = (opcode: number, payload: Buffer, fin = true): Buffer => {
+    const maskKey = crypto.randomBytes(4);
+    const firstByte = (fin ? 0x80 : 0x00) | (opcode & 0x0f);
+    const len = payload.length;
+    let header: Buffer;
+    if (len < 126) {
+      header = Buffer.allocUnsafe(6);
+      header[0] = firstByte;
+      header[1] = 0x80 | len;
+      maskKey.copy(header, 2);
+    } else if (len <= 0xffff) {
+      header = Buffer.allocUnsafe(8);
+      header[0] = firstByte;
+      header[1] = 0x80 | 126;
+      header.writeUInt16BE(len, 2);
+      maskKey.copy(header, 4);
+    } else {
+      header = Buffer.allocUnsafe(14);
+      header[0] = firstByte;
+      header[1] = 0x80 | 127;
+      header.writeBigUInt64BE(BigInt(len), 2);
+      maskKey.copy(header, 10);
+    }
+    const maskedPayload = Buffer.allocUnsafe(len);
+    for (let i = 0; i < len; i++) {
+      maskedPayload[i] = payload[i] ^ maskKey[i & 3];
+    }
+    return Buffer.concat([header, maskedPayload]);
+  };
+
+  const attemptUpgrade = (
+    port: number,
+    reqPath: string,
+    headers: Record<string, string> = {}
+  ): Promise<{
+    statusCode: number;
+    headers: http.IncomingHttpHeaders;
+    socket: Duplex;
+    head: Buffer;
+  }> => {
+    return new Promise((resolve, reject) => {
+      const secKey = crypto.randomBytes(16).toString("base64");
+      const req = http.request({
+        host: "127.0.0.1",
+        port,
+        path: reqPath,
+        method: "GET",
+        headers: {
+          Connection: "Upgrade",
+          Upgrade: "websocket",
+          "Sec-WebSocket-Version": "13",
+          "Sec-WebSocket-Key": secKey,
+          ...headers,
+        },
+      });
+      req.on("upgrade", (res, socket, head) => {
+        const expectedAccept = crypto
+          .createHash("sha1")
+          .update(secKey + WS_MAGIC_GUID, "utf8")
+          .digest("base64");
+        assert.equal(res.headers["sec-websocket-accept"], expectedAccept);
+        resolve({ statusCode: res.statusCode ?? 101, headers: res.headers, socket, head });
+      });
+      req.on("response", (res) => {
+        res.resume();
+        resolve({
+          statusCode: res.statusCode ?? 0,
+          headers: res.headers,
+          socket: res.socket,
+          head: Buffer.alloc(0),
+        });
+      });
+      req.on("error", reject);
+      req.end();
+    });
+  };
+
+  class TestWsClient {
+    public readonly messages: Array<Record<string, unknown>> = [];
+    public readonly pongs: Buffer[] = [];
+    public closeCode: number | null = null;
+    public closed = false;
+    private rxBuf: Buffer = Buffer.alloc(0);
+    private waiters: Array<{
+      pred: (msg: Record<string, unknown>) => boolean;
+      resolve: (msg: Record<string, unknown>) => void;
+      reject: (err: Error) => void;
+      timer: ReturnType<typeof setTimeout>;
+    }> = [];
+    private pongWaiters: Array<{
+      resolve: (buf: Buffer) => void;
+      timer: ReturnType<typeof setTimeout>;
+    }> = [];
+    private closeWaiters: Array<() => void> = [];
+
+    constructor(public readonly socket: Duplex, initialHead: Buffer) {
+      socket.on("data", (chunk: Buffer) => this.onData(chunk));
+      socket.on("close", () => {
+        this.closed = true;
+        for (const w of this.closeWaiters.splice(0)) w();
+      });
+      socket.on("error", () => {
+        this.closed = true;
+      });
+      if (initialHead.length > 0) {
+        this.onData(initialHead);
+      }
+    }
+
+    private onData(chunk: Buffer): void {
+      this.rxBuf = this.rxBuf.length === 0 ? Buffer.from(chunk) : Buffer.concat([this.rxBuf, chunk]);
+      while (this.rxBuf.length >= 2) {
+        const b0 = this.rxBuf[0];
+        const b1 = this.rxBuf[1];
+        const opcode = b0 & 0x0f;
+        assert.equal((b1 & 0x80) === 0, true, "Server-to-client frames must not be masked");
+        let len = b1 & 0x7f;
+        let offset = 2;
+        if (len === 126) {
+          if (this.rxBuf.length < 4) break;
+          len = this.rxBuf.readUInt16BE(2);
+          offset = 4;
+        } else if (len === 127) {
+          if (this.rxBuf.length < 10) break;
+          len = Number(this.rxBuf.readBigUInt64BE(2));
+          offset = 10;
+        }
+        if (this.rxBuf.length < offset + len) break;
+        const payload = Buffer.from(this.rxBuf.subarray(offset, offset + len));
+        this.rxBuf = Buffer.from(this.rxBuf.subarray(offset + len));
+
+        if (opcode === 0x1) {
+          const msg = JSON.parse(payload.toString("utf8")) as Record<string, unknown>;
+          let matched = false;
+          for (let i = 0; i < this.waiters.length; i++) {
+            if (this.waiters[i].pred(msg)) {
+              const [w] = this.waiters.splice(i, 1);
+              clearTimeout(w.timer);
+              w.resolve(msg);
+              matched = true;
+              break;
+            }
+          }
+          if (!matched) {
+            this.messages.push(msg);
+          }
+        } else if (opcode === 0x0a) {
+          const w = this.pongWaiters.shift();
+          if (w) {
+            clearTimeout(w.timer);
+            w.resolve(payload);
+          } else {
+            this.pongs.push(payload);
+          }
+        } else if (opcode === 0x8) {
+          if (payload.length >= 2) {
+            this.closeCode = payload.readUInt16BE(0);
+          } else {
+            this.closeCode = 1005;
+          }
+          this.closed = true;
+          this.socket.destroy();
+          for (const w of this.closeWaiters.splice(0)) w();
+        }
+      }
+    }
+
+    sendJson(obj: Record<string, unknown>): void {
+      const raw = Buffer.from(JSON.stringify(obj), "utf8");
+      this.socket.write(encodeMaskedFrame(0x1, raw, true));
+    }
+
+    sendRaw(buf: Buffer): void {
+      this.socket.write(buf);
+    }
+
+    sendPing(payload: Buffer): void {
+      this.socket.write(encodeMaskedFrame(0x9, payload, true));
+    }
+
+    waitForMessage(
+      pred: (msg: Record<string, unknown>) => boolean,
+      timeoutMs = 2500
+    ): Promise<Record<string, unknown>> {
+      for (let i = 0; i < this.messages.length; i++) {
+        if (pred(this.messages[i])) {
+          const [found] = this.messages.splice(i, 1);
+          return Promise.resolve(found);
+        }
+      }
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          const idx = this.waiters.findIndex((w) => w.timer === timer);
+          if (idx >= 0) this.waiters.splice(idx, 1);
+          reject(new Error(`Timed out waiting for WS message (${timeoutMs}ms)`));
+        }, timeoutMs);
+        this.waiters.push({ pred, resolve, reject, timer });
+      });
+    }
+
+    waitForPong(timeoutMs = 1500): Promise<Buffer> {
+      const queued = this.pongs.shift();
+      if (queued) return Promise.resolve(queued);
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error("Timed out waiting for Pong")), timeoutMs);
+        this.pongWaiters.push({ resolve, timer });
+      });
+    }
+
+    waitForClose(timeoutMs = 1500): Promise<number | null> {
+      if (this.closed) return Promise.resolve(this.closeCode);
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error("Timed out waiting for Close")), timeoutMs);
+        this.closeWaiters.push(() => {
+          clearTimeout(timer);
+          resolve(this.closeCode);
+        });
+      });
+    }
+
+    close(): void {
+      for (const w of this.waiters.splice(0)) clearTimeout(w.timer);
+      for (const w of this.pongWaiters.splice(0)) clearTimeout(w.timer);
+      if (!this.socket.destroyed) {
+        try {
+          this.socket.write(encodeMaskedFrame(0x8, Buffer.from([0x03, 0xe8]), true));
+        } catch {}
+        this.socket.destroy();
+      }
+    }
+  }
+
+  let port = 0;
+  const server = await new Promise<ReturnType<typeof serve>>((resolve) => {
+    const s = serve(
+      {
+        fetch: app.fetch,
+        port: 0,
+        hostname: "127.0.0.1",
+      },
+      (info) => {
+        port = info.port;
+        resolve(s);
+      }
+    );
+    wsHub.attach(s);
+  });
+
+  const openWsClients: TestWsClient[] = [];
+  const connectWs = async (
+    token: string,
+    viaQuery = false
+  ): Promise<TestWsClient> => {
+    const targetPath = viaQuery
+      ? `/api/v1/ws?token=${encodeURIComponent(token)}`
+      : "/api/v1/ws";
+    const headers: Record<string, string> = viaQuery ? {} : { Authorization: `Bearer ${token}` };
+    const res = await attemptUpgrade(port, targetPath, headers);
+    assert.equal(res.statusCode, 101);
+    const client = new TestWsClient(res.socket, res.head);
+    openWsClients.push(client);
+    return client;
+  };
+
+  try {
+    const baseHttpUrl = `http://127.0.0.1:${port}`;
+
+    // 1. Missing or invalid JWT upgrade -> 401 Unauthorized
+    const noTokenUpgrade = await attemptUpgrade(port, "/api/v1/ws");
+    assert.equal(noTokenUpgrade.statusCode, 401);
+    noTokenUpgrade.socket.destroy();
+
+    const badTokenUpgrade = await attemptUpgrade(port, "/api/v1/ws", {
+      Authorization: "Bearer invalid.jwt.signature",
+    });
+    assert.equal(badTokenUpgrade.statusCode, 401);
+    badTokenUpgrade.socket.destroy();
+
+    // Register two players over real local HTTP
+    type AuthResp = { token: string; refresh_token: string; user: { id: string; username: string } };
+    const registerPlayer = async (username: string): Promise<AuthResp> => {
+      const res = await fetch(`${baseHttpUrl}/api/v1/auth/register`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username, password: "sakura_v320_pw" }),
+      });
+      assert.equal(res.status, 201);
+      return (await res.json()) as AuthResp;
+    };
+
+    const host = await registerPlayer("WsHostKaguya");
+    const guest = await registerPlayer("WsGuestSora");
+
+    // 2. Valid Bearer JWT upgrade -> 101 Switching Protocols + ?token= query fallback
+    const hostWs = await connectWs(host.token, false);
+    const guestWs = await connectWs(guest.token, true);
+
+    // 3. Ping -> Pong timestamp echo, control Ping/Pong, split/coalesced/fragmented frames & auth.refresh
+    hostWs.sendJson({ type: "ping", client_ts_ms: 123456789 });
+    const pongMsg = await hostWs.waitForMessage((m) => m.type === "pong");
+    assert.equal(pongMsg.client_ts_ms, 123456789);
+    assert.equal(typeof pongMsg.server_ts_ms, "number");
+    assert.ok((pongMsg.server_ts_ms as number) > 0);
+
+    const pingBytes = Buffer.from("sakura-ctrl-ping", "utf8");
+    hostWs.sendPing(pingBytes);
+    const ctrlPong = await hostWs.waitForPong();
+    assert.deepEqual(ctrlPong, pingBytes);
+
+    // Split single 16-bit extended frame + 2 coalesced frames + fragmented text frame
+    const paddedPingFrame = encodeMaskedFrame(
+      0x1,
+      Buffer.from(JSON.stringify({ type: "ping", client_ts_ms: 777001, pad: "x".repeat(220) }), "utf8"),
+      true
+    );
+    hostWs.sendRaw(paddedPingFrame.subarray(0, 5));
+    await new Promise((r) => setTimeout(r, 10));
+    hostWs.sendRaw(paddedPingFrame.subarray(5));
+    const splitPong = await hostWs.waitForMessage(
+      (m) => m.type === "pong" && m.client_ts_ms === 777001
+    );
+    assert.equal(splitPong.client_ts_ms, 777001);
+
+    const coalA = encodeMaskedFrame(
+      0x1,
+      Buffer.from(JSON.stringify({ type: "ping", client_ts_ms: 888001 }), "utf8"),
+      true
+    );
+    const coalB = encodeMaskedFrame(
+      0x1,
+      Buffer.from(JSON.stringify({ type: "ping", client_ts_ms: 888002 }), "utf8"),
+      true
+    );
+    hostWs.sendRaw(Buffer.concat([coalA, coalB]));
+    const [coalPong1, coalPong2] = await Promise.all([
+      hostWs.waitForMessage((m) => m.type === "pong" && m.client_ts_ms === 888001),
+      hostWs.waitForMessage((m) => m.type === "pong" && m.client_ts_ms === 888002),
+    ]);
+    assert.equal(coalPong1.client_ts_ms, 888001);
+    assert.equal(coalPong2.client_ts_ms, 888002);
+
+    const fragText = JSON.stringify({ type: "ping", client_ts_ms: 999003 });
+    const fragBuf = Buffer.from(fragText, "utf8");
+    const frag1 = encodeMaskedFrame(0x1, fragBuf.subarray(0, 12), false);
+    const frag2 = encodeMaskedFrame(0x0, fragBuf.subarray(12), true);
+    hostWs.sendRaw(Buffer.concat([frag1, frag2]));
+    const fragPong = await hostWs.waitForMessage(
+      (m) => m.type === "pong" && m.client_ts_ms === 999003
+    );
+    assert.equal(fragPong.client_ts_ms, 999003);
+
+    // Refresh JWT in-band via auth.refresh
+    const rotRes = await fetch(`${baseHttpUrl}/api/v1/auth/refresh`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ refresh_token: host.refresh_token }),
+    });
+    assert.equal(rotRes.status, 200);
+    const rotData = (await rotRes.json()) as AuthResp;
+    hostWs.sendJson({ type: "auth.refresh", token: rotData.token });
+    const authOk = await hostWs.waitForMessage((m) => m.type === "auth.ok");
+    assert.equal(authOk.user_id, host.user.id);
+
+    // Oversized > 65536 payload on auxiliary connection -> Close 1009
+    const oversizeWs = await connectWs(guest.token, false);
+    oversizeWs.sendRaw(encodeMaskedFrame(0x1, Buffer.alloc(65537, 0x61), true));
+    const closeCode = await oversizeWs.waitForClose();
+    assert.equal(closeCode, 1009);
+
+    // 4. Two WS clients in an Arena room
+    const createRoomRes = await fetch(`${baseHttpUrl}/api/v1/rooms`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${rotData.token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        name: "Moonlit Sakura WS Cup",
+        chart_id: "sakura_bloom",
+        chart_title: "Sakura Bloom",
+        difficulty: "Hard",
+        difficulty_level: 9.0,
+        chart_hash: "hash_bloom_v320",
+      }),
+    });
+    assert.equal(createRoomRes.status, 201);
+    const createdRoom = (await createRoomRes.json()) as { code: string };
+    const roomCode = createdRoom.code;
+
+    // Host subscribes first
+    hostWs.sendJson({ type: "arena.subscribe", code: roomCode.toLowerCase() });
+    const hostInitState = await hostWs.waitForMessage(
+      (m) => m.type === "arena.room_state" && m.code === roomCode
+    );
+    assert.equal((hostInitState.room as { players: unknown[] }).players.length, 1);
+
+    // Guest joins via HTTP REST -> hostWs immediately receives arena.room_state push!
+    const joinResPromise = fetch(`${baseHttpUrl}/api/v1/rooms/${roomCode}/join`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${guest.token}` },
+    });
+    const [joinRes, hostAfterGuestJoin] = await Promise.all([
+      joinResPromise,
+      hostWs.waitForMessage(
+        (m) =>
+          m.type === "arena.room_state" &&
+          ((m.room as { players: unknown[] }).players?.length ?? 0) === 2
+      ),
+    ]);
+    assert.equal(joinRes.status, 200);
+    assert.equal((hostAfterGuestJoin.room as { players: unknown[] }).players.length, 2);
+
+    // Guest subscribes over WS
+    guestWs.sendJson({ type: "arena.subscribe", code: roomCode });
+    const guestInitState = await guestWs.waitForMessage(
+      (m) => m.type === "arena.room_state" && m.code === roomCode
+    );
+    assert.equal((guestInitState.room as { players: unknown[] }).players.length, 2);
+
+    // Non-host chart select returns error frame without dropping WS connection
+    guestWs.sendJson({
+      type: "arena.select_chart",
+      code: roomCode,
+      chart_id: "illegal_pick",
+      chart_title: "Illegal Pick",
+      difficulty: "Expert",
+      difficulty_level: 12.0,
+    });
+    const errEvt = await guestWs.waitForMessage((m) => m.type === "error");
+    assert.equal(errEvt.req_type, "arena.select_chart");
+    assert.match(String(errEvt.message), /host/i);
+
+    // Host selects new chart over WS -> broadcasts arena.room_state to both clients
+    hostWs.sendJson({
+      type: "arena.select_chart",
+      code: roomCode,
+      chart_id: "night_sakura_storm",
+      chart_title: "Night Sakura Storm",
+      difficulty: "Master",
+      difficulty_level: 13.5,
+      chart_hash: "hash_storm_135",
+    });
+    const [hostChartEvt, guestChartEvt] = await Promise.all([
+      hostWs.waitForMessage(
+        (m) =>
+          m.type === "arena.room_state" &&
+          (m.room as { chart_id: string }).chart_id === "night_sakura_storm"
+      ),
+      guestWs.waitForMessage(
+        (m) =>
+          m.type === "arena.room_state" &&
+          (m.room as { chart_id: string }).chart_id === "night_sakura_storm"
+      ),
+    ]);
+    assert.equal((hostChartEvt.room as { difficulty: string }).difficulty, "Master");
+    assert.equal((guestChartEvt.room as { difficulty_level: number }).difficulty_level, 13.5);
+
+    // Guest toggles ready -> broadcasts arena.room_state
+    guestWs.sendJson({ type: "arena.ready", code: roomCode, ready: true });
+    await Promise.all([
+      hostWs.waitForMessage(
+        (m) =>
+          m.type === "arena.room_state" &&
+          (m.room as { players: Array<{ user_id: string; ready: boolean }> }).players.some(
+            (p) => p.user_id === guest.user.id && p.ready
+          )
+      ),
+      guestWs.waitForMessage(
+        (m) =>
+          m.type === "arena.room_state" &&
+          (m.room as { players: Array<{ user_id: string; ready: boolean }> }).players.some(
+            (p) => p.user_id === guest.user.id && p.ready
+          )
+      ),
+    ]);
+
+    // Host triggers start_match: true -> broadcasts arena.match_start (countdown_ms: 3000)
+    hostWs.sendJson({ type: "arena.ready", code: roomCode, ready: true, start_match: true });
+    const [hostStartEvt, guestStartEvt] = await Promise.all([
+      hostWs.waitForMessage((m) => m.type === "arena.match_start"),
+      guestWs.waitForMessage((m) => m.type === "arena.match_start"),
+    ]);
+    assert.equal(hostStartEvt.countdown_ms, 3000);
+    assert.equal(guestStartEvt.countdown_ms, 3000);
+    assert.equal((guestStartEvt.room as { status: string }).status, "playing");
+
+    // Quick chat over WS -> broadcasts arena.chat_message
+    guestWs.sendJson({ type: "arena.chat", code: roomCode, phrase_id: 1 });
+    const [hostChatEvt, guestChatEvt] = await Promise.all([
+      hostWs.waitForMessage((m) => m.type === "arena.chat_message"),
+      guestWs.waitForMessage((m) => m.type === "arena.chat_message"),
+    ]);
+    assert.equal(typeof hostChatEvt.revision, "number");
+    assert.equal(
+      (guestChatEvt.room as { messages: Array<{ phrase_id: number }> }).messages.at(-1)?.phrase_id,
+      1
+    );
+
+    // Rapid arena.live_score burst coalesced by 250ms trailing-edge throttle
+    const burstStartMs = Date.now();
+    for (const sc of [120000, 250000, 390000, 540000]) {
+      hostWs.sendJson({
+        type: "arena.live_score",
+        code: roomCode,
+        score: sc,
+        accuracy: 99.1,
+        combo: 120,
+        max_combo: 120,
+        grade: "A",
+        finished: false,
+      });
+    }
+    const throttledEvt = await guestWs.waitForMessage((m) => m.type === "arena.live_standings");
+    const elapsedThrottleMs = Date.now() - burstStartMs;
+    assert.equal(throttledEvt.finished_event, false);
+    assert.ok(
+      elapsedThrottleMs >= LIVE_SCORE_THROTTLE_MS - 60,
+      `Expected ~250ms throttle, got ${elapsedThrottleMs}ms`
+    );
+    const hostInThrottled = (
+      throttledEvt.room as { players: Array<{ user_id: string; score: number }> }
+    ).players.find((p) => p.user_id === host.user.id);
+    assert.equal(hostInThrottled?.score, 540000);
+    // Drain matching throttled message on hostWs
+    await hostWs.waitForMessage((m) => m.type === "arena.live_standings");
+    assert.equal(
+      guestWs.messages.filter((m) => m.type === "arena.live_standings").length,
+      0,
+      "Rapid live_score updates must coalesce into a single broadcast"
+    );
+
+    // Immediate finished: true bypasses pending 250ms throttle and clears timer
+    hostWs.sendJson({
+      type: "arena.live_score",
+      code: roomCode,
+      score: 820000,
+      accuracy: 99.4,
+      combo: 210,
+      max_combo: 210,
+      grade: "S",
+      finished: false,
+    });
+    const finSendMs = Date.now();
+    hostWs.sendJson({
+      type: "arena.live_score",
+      code: roomCode,
+      score: 995400,
+      accuracy: 99.85,
+      combo: 300,
+      max_combo: 300,
+      grade: "S+",
+      finished: true,
+    });
+    const immediateFinEvt = await guestWs.waitForMessage((m) => m.type === "arena.live_standings");
+    const finLatencyMs = Date.now() - finSendMs;
+    assert.equal(immediateFinEvt.finished_event, true);
+    assert.ok(finLatencyMs < 180, `Expected immediate finished broadcast, took ${finLatencyMs}ms`);
+    const hostFinalStanding = (
+      immediateFinEvt.room as {
+        players: Array<{ user_id: string; score: number; finished: boolean }>;
+      }
+    ).players.find((p) => p.user_id === host.user.id);
+    assert.equal(hostFinalStanding?.score, 995400);
+    assert.equal(hostFinalStanding?.finished, true);
+    await hostWs.waitForMessage(
+      (m) => m.type === "arena.live_standings" && m.finished_event === true
+    );
+
+    // Wait past 250ms to confirm pending throttle timer was cleared cleanly
+    await new Promise((r) => setTimeout(r, LIVE_SCORE_THROTTLE_MS + 60));
+    assert.equal(
+      guestWs.messages.filter((m) => m.type === "arena.live_standings").length,
+      0
+    );
+
+    // Hybrid HTTP REST mutation -> broadcasts live_standings & chat_message to WS subscriber!
+    guestWs.sendJson({ type: "arena.unsubscribe", code: roomCode });
+    guestWs.close();
+
+    const httpProgRes = await fetch(`${baseHttpUrl}/api/v1/rooms/${roomCode}/progress`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${guest.token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        score: 988200,
+        accuracy: 99.2,
+        combo: 280,
+        max_combo: 290,
+        grade: "S",
+        finished: true,
+      }),
+    });
+    assert.equal(httpProgRes.status, 200);
+    const hybridStandings = await hostWs.waitForMessage(
+      (m) =>
+        m.type === "arena.live_standings" &&
+        (m.room as { status: string }).status === "finished"
+    );
+    assert.equal(hybridStandings.finished_event, true);
+    const finalPlayers = (
+      hybridStandings.room as {
+        players: Array<{ user_id: string; placement: number; score: number }>;
+      }
+    ).players;
+    assert.equal(finalPlayers[0].user_id, host.user.id);
+    assert.equal(finalPlayers[0].placement, 1);
+    assert.equal(finalPlayers[1].user_id, guest.user.id);
+    assert.equal(finalPlayers[1].placement, 2);
+  } finally {
+    for (const c of openWsClients) {
+      c.close();
+    }
+    wsHub.close();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
     storage.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

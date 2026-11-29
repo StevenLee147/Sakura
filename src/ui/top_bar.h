@@ -42,6 +42,7 @@ private:
     Uint64                        m_lastTickNs = 0;
     bool                          m_hoverBack = false;
     bool                          m_hoverPending = false;
+    bool                          m_hoverPing = false;
     bool                          m_hoverAccount = false;
 };
 

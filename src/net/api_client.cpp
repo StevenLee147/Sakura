@@ -280,6 +280,167 @@ LeaderboardResult ParseLeaderboardBodyJson(const std::string& body)
     }
     return out;
 }
+
+std::string TrimRoomCode(std::string code)
+{
+    while (!code.empty() && (code.front() == ' ' || code.front() == '\t' || code.front() == '\r' || code.front() == '\n'))
+        code.erase(code.begin());
+    while (!code.empty() && (code.back() == ' ' || code.back() == '\t' || code.back() == '\r' || code.back() == '\n'))
+        code.pop_back();
+    return code;
+}
+
+std::string NormalizeArenaRoomCode(std::string code)
+{
+    code = TrimRoomCode(std::move(code));
+    for (char& ch : code)
+    {
+        if (static_cast<unsigned char>(ch) < 128)
+            ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+    }
+    return code;
+}
+
+bool JsonBoolOr(const nlohmann::json& obj, const char* key, bool fallback = false)
+{
+    if (!obj.contains(key) || obj[key].is_null())
+        return fallback;
+    const auto& v = obj[key];
+    if (v.is_boolean())
+        return v.get<bool>();
+    if (v.is_number_integer())
+        return v.get<long long>() != 0;
+    return fallback;
+}
+
+int JsonIntOr(const nlohmann::json& obj, const char* key, int fallback = 0)
+{
+    if (!obj.contains(key) || obj[key].is_null())
+        return fallback;
+    const auto& v = obj[key];
+    if (v.is_number_integer())
+        return static_cast<int>(v.get<long long>());
+    if (v.is_number())
+        return static_cast<int>(v.get<double>());
+    return fallback;
+}
+
+long long JsonInt64Or(const nlohmann::json& obj, const char* key, long long fallback = 0LL)
+{
+    if (!obj.contains(key) || obj[key].is_null())
+        return fallback;
+    const auto& v = obj[key];
+    if (v.is_number_integer())
+        return v.get<long long>();
+    if (v.is_number())
+        return static_cast<long long>(v.get<double>());
+    return fallback;
+}
+
+float JsonFloatOr(const nlohmann::json& obj, const char* key, float fallback = 0.0f)
+{
+    if (!obj.contains(key) || obj[key].is_null())
+        return fallback;
+    const auto& v = obj[key];
+    if (v.is_number())
+        return static_cast<float>(v.get<double>());
+    return fallback;
+}
+
+std::string SafeJsonStringOr(const nlohmann::json& obj, const char* key, const std::string& fallback = {})
+{
+    if (!obj.contains(key) || obj[key].is_null())
+        return fallback;
+    if (obj[key].is_string())
+        return obj[key].get<std::string>();
+    return fallback;
+}
+
+ArenaChatMessage ParseArenaChatMessageJson(const nlohmann::json& m)
+{
+    ArenaChatMessage msg;
+    if (!m.is_object())
+        return msg;
+    msg.id       = JsonIntOr(m, "id", 0);
+    msg.userId   = m.contains("user_id")
+        ? SafeJsonStringOr(m, "user_id", "")
+        : SafeJsonStringOr(m, "userId", "");
+    msg.username = SafeJsonStringOr(m, "username", "");
+    msg.phraseId = m.contains("phrase_id")
+        ? JsonIntOr(m, "phrase_id", 0)
+        : JsonIntOr(m, "phraseId", 0);
+    msg.text   = SafeJsonStringOr(m, "text", "");
+    msg.sentAt = m.contains("sent_at")
+        ? JsonInt64Or(m, "sent_at", 0LL)
+        : JsonInt64Or(m, "sentAt", 0LL);
+    return msg;
+}
+
+ArenaRoomState ParseArenaRoomStateJson(const nlohmann::json& r)
+{
+    ArenaRoomState room;
+    if (!r.is_object())
+        return room;
+
+    room.code            = SafeJsonStringOr(r, "code", "");
+    room.name            = SafeJsonStringOr(r, "name", "");
+    room.hostId          = SafeJsonStringOr(r, "host_id", "");
+    room.hostName        = SafeJsonStringOr(r, "host_name", "");
+    room.status          = SafeJsonStringOr(r, "status", "waiting");
+    room.chartId         = SafeJsonStringOr(r, "chart_id", "");
+    room.chartTitle      = SafeJsonStringOr(r, "chart_title", "");
+    room.difficulty      = SafeJsonStringOr(r, "difficulty", "");
+    room.difficultyLevel = JsonFloatOr(r, "difficulty_level", 1.0f);
+    room.chartHash       = SafeJsonStringOr(r, "chart_hash", "");
+    room.startedAt       = JsonInt64Or(r, "started_at", 0LL);
+    room.updatedAt       = JsonInt64Or(r, "updated_at", 0LL);
+    room.revision        = JsonIntOr(r, "revision", 0);
+    room.marketChartId   = r.contains("market_chart_id")
+        ? SafeJsonStringOr(r, "market_chart_id", "")
+        : SafeJsonStringOr(r, "marketChartId", "");
+    const long long rawPkgSize = r.contains("package_size")
+        ? JsonInt64Or(r, "package_size", 0LL)
+        : JsonInt64Or(r, "packageSize", 0LL);
+    room.packageSize = static_cast<std::size_t>(std::max(0LL, rawPkgSize));
+
+    if (r.contains("players") && r["players"].is_array())
+    {
+        for (const auto& p : r["players"])
+        {
+            if (!p.is_object())
+                continue;
+            ArenaPlayerState ps;
+            ps.userId     = SafeJsonStringOr(p, "user_id", "");
+            ps.username   = SafeJsonStringOr(p, "username", "");
+            ps.danBadge   = SafeJsonStringOr(p, "dan_badge", "");
+            ps.isHost     = JsonBoolOr(p, "is_host", false);
+            ps.ready      = JsonBoolOr(p, "ready", false);
+            ps.finished   = JsonBoolOr(p, "finished", false);
+            ps.score      = JsonIntOr(p, "score", 0);
+            ps.accuracy   = JsonFloatOr(p, "accuracy", 0.0f);
+            ps.combo      = JsonIntOr(p, "combo", 0);
+            ps.maxCombo   = JsonIntOr(p, "max_combo", 0);
+            ps.grade      = SafeJsonStringOr(p, "grade", "D");
+            ps.placement  = JsonIntOr(p, "placement", 0);
+            ps.connected  = JsonBoolOr(p, "connected", true);
+            ps.lastSeenAt = p.contains("last_seen_at")
+                ? JsonInt64Or(p, "last_seen_at", 0LL)
+                : JsonInt64Or(p, "lastSeenAt", 0LL);
+            room.players.push_back(std::move(ps));
+        }
+    }
+
+    if (r.contains("messages") && r["messages"].is_array())
+    {
+        for (const auto& m : r["messages"])
+        {
+            if (!m.is_object())
+                continue;
+            room.messages.push_back(ParseArenaChatMessageJson(m));
+        }
+    }
+    return room;
+}
 }
 
 APIClient& APIClient::GetInstance()
@@ -618,13 +779,22 @@ void APIClient::SaveToConfig() const
 
 void APIClient::Shutdown()
 {
+    {
+        std::lock_guard wsLock(m_wsMutex);
+        m_subscribedArenaCode.clear();
+        m_arenaRealtimeCallback = nullptr;
+    }
+    DisconnectWebSocket();
     CancelChannel(m_leaderboardChannel);
     CancelChannel(m_marketListChannel);
     ShutdownPool(m_interactivePool);
     ShutdownPool(m_transferPool);
+    DisconnectWebSocket();
     m_activeTransferCount.store(0, std::memory_order_release);
     m_activeTransferProgress.store(0.0f, std::memory_order_release);
     m_bgFlushScheduled.store(false, std::memory_order_release);
+    m_wsConnectScheduled.store(false, std::memory_order_release);
+    m_latencyProbeScheduled.store(false, std::memory_order_release);
     {
         std::lock_guard lock(m_cbMutex);
         m_callbacks.clear();
@@ -633,14 +803,362 @@ void APIClient::Shutdown()
 
 void APIClient::SetTransport(std::shared_ptr<IHttpTransport> transport)
 {
-    std::lock_guard lock(m_stateMutex);
-    m_transport = transport ? std::move(transport) : CreateDefaultHttpTransport();
+    {
+        std::lock_guard lock(m_stateMutex);
+        m_transport = transport ? std::move(transport) : CreateDefaultHttpTransport();
+    }
+    if (!CanUseWebSocket())
+    {
+        DisconnectWebSocket();
+    }
 }
 
 std::shared_ptr<IHttpTransport> APIClient::GetTransport() const
 {
     std::lock_guard lock(m_stateMutex);
     return m_transport;
+}
+
+bool APIClient::CanUseWebSocket() const
+{
+    {
+        std::lock_guard wsLock(m_wsMutex);
+        if (m_hasCustomWsClient && m_wsClient != nullptr)
+            return true;
+    }
+    const auto transport = GetTransport();
+    if (!transport || dynamic_cast<MockHttpTransport*>(transport.get()) != nullptr)
+        return false;
+    return true;
+}
+
+void APIClient::RecordHttpRttSample(int sampleMs) noexcept
+{
+    const int clampedSample = std::clamp(sampleMs, 1, 9999);
+    int prev                = m_httpSmoothedRttMs.load(std::memory_order_relaxed);
+    int next                = ComputeEwmaRttMs(prev, clampedSample);
+    while (!m_httpSmoothedRttMs.compare_exchange_weak(
+        prev, next, std::memory_order_acq_rel, std::memory_order_relaxed))
+    {
+        next = ComputeEwmaRttMs(prev, clampedSample);
+    }
+}
+
+void APIClient::SyncWebSocketTokenIfConnected(const std::string& newToken, const std::string& prevToken)
+{
+    if (newToken.empty() || newToken == prevToken)
+        return;
+    const auto ws = GetWebSocketClient();
+    if (!ws)
+        return;
+
+    bool alreadySynced = false;
+    {
+        std::lock_guard wsLock(m_wsMutex);
+        if (ws->IsConnected() && m_lastWsAuthedToken == newToken)
+        {
+            alreadySynced = true;
+        }
+        else if (ws->IsConnected())
+        {
+            m_lastWsAuthedToken = newToken;
+        }
+    }
+    if (alreadySynced)
+        return;
+
+    ws->UpdateAuthToken(newToken);
+    if (ws->IsConnected())
+    {
+        const nlohmann::json refreshMsg = {
+            { "type", "auth.refresh" },
+            { "token", newToken }
+        };
+        (void)ws->SendText(refreshMsg.dump());
+    }
+}
+
+void APIClient::SetWebSocketClient(std::shared_ptr<IWebSocketClient> wsClient)
+{
+    std::shared_ptr<IWebSocketClient> prevWs;
+    {
+        std::lock_guard wsLock(m_wsMutex);
+        prevWs              = m_wsClient;
+        m_wsClient          = wsClient;
+        m_hasCustomWsClient = (wsClient != nullptr);
+        m_lastWsAuthedToken.clear();
+    }
+    if (prevWs && prevWs != wsClient)
+    {
+        prevWs->Disconnect();
+    }
+    if (wsClient && wsClient->IsConnected())
+    {
+        m_status.store(OnlineStatus::Online);
+    }
+}
+
+std::shared_ptr<IWebSocketClient> APIClient::GetWebSocketClient() const
+{
+    std::lock_guard wsLock(m_wsMutex);
+    return m_wsClient;
+}
+
+bool APIClient::ConnectWebSocket()
+{
+    if (!CanUseWebSocket())
+        return false;
+
+    std::lock_guard connectLock(m_wsConnectMutex);
+    if (!CanUseWebSocket())
+        return false;
+
+    std::shared_ptr<IWebSocketClient> ws;
+    bool                              hasCustomWs = false;
+    {
+        std::lock_guard wsLock(m_wsMutex);
+        hasCustomWs = m_hasCustomWsClient;
+        if (!m_wsClient)
+        {
+            m_wsClient = CreateDefaultWebSocketClient();
+        }
+        ws = m_wsClient;
+    }
+    if (!ws)
+        return false;
+
+    std::string serverUrl;
+    std::string authToken;
+    {
+        std::lock_guard stateLock(m_stateMutex);
+        serverUrl = m_serverUrl;
+        authToken = m_authToken;
+    }
+
+    if (!hasCustomWs && authToken.empty())
+        return false;
+
+    if (ws->IsConnected())
+    {
+        m_status.store(OnlineStatus::Online);
+        return true;
+    }
+
+    if (!authToken.empty())
+        ws->UpdateAuthToken(authToken);
+
+    WsConnectOptions opts;
+    opts.url                 = BuildWebSocketUrl(serverUrl, "/api/v1/ws");
+    opts.connectTimeoutMs    = 8000;
+    opts.heartbeatIntervalMs = 15000;
+    opts.autoReconnect       = true;
+    if (!authToken.empty())
+    {
+        opts.headers.emplace_back("Authorization", "Bearer " + authToken);
+    }
+
+    if (!ws->Connect(opts) || !ws->IsConnected())
+        return false;
+
+    if (GetServerUrl() != serverUrl || !CanUseWebSocket())
+    {
+        ws->Disconnect();
+        return false;
+    }
+
+    m_status.store(OnlineStatus::Online);
+
+    std::string subCode;
+    {
+        std::lock_guard wsLock(m_wsMutex);
+        m_lastWsAuthedToken = authToken;
+        subCode             = m_subscribedArenaCode;
+    }
+    if (!subCode.empty() && ws->IsConnected())
+    {
+        const nlohmann::json subMsg = {
+            { "type", "arena.subscribe" },
+            { "code", subCode }
+        };
+        (void)ws->SendText(subMsg.dump());
+    }
+    return true;
+}
+
+void APIClient::EnsureWebSocketConnectedAsync()
+{
+    if (!CanUseWebSocket() || IsWebSocketConnected())
+        return;
+
+    bool expected = false;
+    if (!m_wsConnectScheduled.compare_exchange_strong(expected, true, std::memory_order_acq_rel))
+        return;
+
+    auto resetGuard = std::shared_ptr<void>(nullptr, [this](void*)
+    {
+        m_wsConnectScheduled.store(false, std::memory_order_release);
+    });
+    PostTask([this, resetGuard = std::move(resetGuard)]() mutable
+    {
+        resetGuard.reset();
+        (void)ConnectWebSocket();
+    });
+}
+
+void APIClient::DisconnectWebSocket()
+{
+    std::shared_ptr<IWebSocketClient> ws;
+    {
+        std::lock_guard wsLock(m_wsMutex);
+        ws = m_wsClient;
+        m_lastWsAuthedToken.clear();
+    }
+    if (ws)
+    {
+        ws->Disconnect();
+    }
+}
+
+bool APIClient::IsWebSocketConnected() const
+{
+    const auto ws = GetWebSocketClient();
+    return ws != nullptr && ws->IsConnected();
+}
+
+int APIClient::GetLatencyMs() const
+{
+    if (GetStatus() == OnlineStatus::Offline)
+        return -1;
+
+    const int  httpRtt = m_httpSmoothedRttMs.load(std::memory_order_acquire);
+    const auto ws      = GetWebSocketClient();
+    if (ws != nullptr && ws->IsConnected())
+    {
+        const int wsRtt = ws->GetSmoothedRttMs();
+        if (wsRtt > 0)
+            return wsRtt;
+        return httpRtt > 0 ? httpRtt : -1;
+    }
+    return httpRtt > 0 ? httpRtt : -1;
+}
+
+std::string APIClient::GetNetworkBadgeText() const
+{
+    if (GetStatus() == OnlineStatus::Offline)
+        return "离线";
+
+    const int lat = GetLatencyMs();
+    if (IsWebSocketConnected())
+    {
+        return lat > 0 ? ("WS · " + std::to_string(lat) + "ms") : std::string("WS · --ms");
+    }
+    return lat > 0 ? ("HTTP · " + std::to_string(lat) + "ms") : std::string("HTTP · --ms");
+}
+
+void APIClient::TriggerLatencyProbeAsync()
+{
+    const auto ws          = GetWebSocketClient();
+    const bool wsConnected = (ws != nullptr && ws->IsConnected());
+    if (wsConnected)
+    {
+        ws->TriggerPingNow();
+    }
+
+    if (!wsConnected || GetLatencyMs() <= 0)
+    {
+        bool expected = false;
+        if (m_latencyProbeScheduled.compare_exchange_strong(expected, true, std::memory_order_acq_rel))
+        {
+            auto resetGuard = std::shared_ptr<void>(nullptr, [this](void*)
+            {
+                m_latencyProbeScheduled.store(false, std::memory_order_release);
+            });
+            PostTask([this, resetGuard = std::move(resetGuard)]() mutable
+            {
+                (void)CheckHealth();
+                resetGuard.reset();
+            });
+        }
+    }
+}
+
+void APIClient::SubscribeArenaRoom(const std::string& code, ArenaRealtimeCallback onEvent)
+{
+    const std::string cleanCode = NormalizeArenaRoomCode(code);
+    std::shared_ptr<IWebSocketClient> ws;
+    {
+        std::lock_guard wsLock(m_wsMutex);
+        m_subscribedArenaCode   = cleanCode;
+        m_arenaRealtimeCallback = std::move(onEvent);
+        ws                      = m_wsClient;
+    }
+
+    if (cleanCode.empty())
+        return;
+
+    if (ws != nullptr && ws->IsConnected())
+    {
+        const nlohmann::json subMsg = {
+            { "type", "arena.subscribe" },
+            { "code", cleanCode }
+        };
+        (void)ws->SendText(subMsg.dump());
+    }
+    else
+    {
+        EnsureWebSocketConnectedAsync();
+    }
+}
+
+void APIClient::UnsubscribeArenaRoom(const std::string& code)
+{
+    const std::string cleanCode = NormalizeArenaRoomCode(code);
+    std::string                       codeToUnsub;
+    std::shared_ptr<IWebSocketClient> ws;
+    {
+        std::lock_guard wsLock(m_wsMutex);
+        if (!cleanCode.empty() && cleanCode != m_subscribedArenaCode)
+            return;
+        codeToUnsub             = m_subscribedArenaCode;
+        ws                      = m_wsClient;
+        m_subscribedArenaCode.clear();
+        m_arenaRealtimeCallback = nullptr;
+    }
+
+    if (!codeToUnsub.empty() && ws != nullptr && ws->IsConnected())
+    {
+        const nlohmann::json msg = {
+            { "type", "arena.unsubscribe" },
+            { "code", codeToUnsub }
+        };
+        (void)ws->SendText(msg.dump());
+    }
+}
+
+bool APIClient::PushArenaLiveScoreRealtime(const std::string& code,
+                                           int score,
+                                           float accuracy,
+                                           int combo,
+                                           int maxCombo,
+                                           const std::string& grade,
+                                           bool finished)
+{
+    const std::string cleanCode = NormalizeArenaRoomCode(code);
+    const auto        ws        = GetWebSocketClient();
+    if (ws == nullptr || !ws->IsConnected() || cleanCode.empty())
+        return false;
+
+    const nlohmann::json payload = {
+        { "type", "arena.live_score" },
+        { "code", cleanCode },
+        { "score", score },
+        { "accuracy", accuracy },
+        { "combo", combo },
+        { "max_combo", maxCombo },
+        { "grade", grade.empty() ? std::string("D") : grade },
+        { "finished", finished }
+    };
+    return ws->SendText(payload.dump());
 }
 
 void APIClient::SetServerUrl(const std::string& url)
@@ -654,6 +1172,8 @@ void APIClient::SetServerUrl(const std::string& url)
     }
     if (changed)
     {
+        DisconnectWebSocket();
+        m_httpSmoothedRttMs.store(-1, std::memory_order_release);
         MarkAllUserScopedCachesStale();
     }
     SaveToConfig();
@@ -744,6 +1264,9 @@ bool APIClient::GetRememberPassword() const
 
 void APIClient::Logout()
 {
+    UnsubscribeArenaRoom();
+    DisconnectWebSocket();
+
     std::string oldAuthToken;
     std::string oldRefreshToken;
     std::string serverUrl;
@@ -948,9 +1471,22 @@ HttpResponse APIClient::SendWithAuthRetry(HttpRequest req)
         }
     }
 
+    auto sendMeasured = [this](const HttpRequest& r) -> HttpResponse
+    {
+        const auto   t0   = std::chrono::steady_clock::now();
+        HttpResponse resp = GetTransport()->Send(r);
+        const auto   t1   = std::chrono::steady_clock::now();
+        if (resp.statusCode > 0 && !resp.cancelled)
+        {
+            const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(t1 - t0).count();
+            RecordHttpRttSample(static_cast<int>(std::clamp<long long>(elapsedMs, 1LL, 9999LL)));
+        }
+        return resp;
+    };
+
     const std::string usedToken = GetAuthToken();
     SetBearerHeader(req, usedToken);
-    HttpResponse res = GetTransport()->Send(req);
+    HttpResponse res = sendMeasured(req);
 
     if (res.cancelled || (req.cancelToken && req.cancelToken->IsCancelled()))
     {
@@ -1066,7 +1602,7 @@ HttpResponse APIClient::SendWithAuthRetry(HttpRequest req)
         }
 
         SetBearerHeader(req, retryToken);
-        HttpResponse retryRes = GetTransport()->Send(req);
+        HttpResponse retryRes = sendMeasured(req);
         if (retryRes.cancelled || (req.cancelToken && req.cancelToken->IsCancelled()))
         {
             retryRes.cancelled = true;
@@ -1286,14 +1822,29 @@ AuthResult APIClient::RefreshSessionLocked(HttpResponse* outRawHttpResponse, boo
 
 AuthResult APIClient::RefreshSession()
 {
-    std::lock_guard refreshLock(m_refreshMutex);
-    return RefreshSessionLocked(nullptr, nullptr);
+    AuthResult out;
+    {
+        std::lock_guard refreshLock(m_refreshMutex);
+        out = RefreshSessionLocked(nullptr, nullptr);
+    }
+    if (out.ok && GetAuthState() == AuthState::AuthenticatedOnline)
+    {
+        EnsureWebSocketConnectedAsync();
+    }
+    return out;
 }
 
 bool APIClient::CheckHealth()
 {
-    auto transport = GetTransport();
-    const auto res = transport->Send(MakeRequest("GET", "/api/v1/health", {}, false));
+    auto       transport = GetTransport();
+    const auto t0        = std::chrono::steady_clock::now();
+    const auto res       = transport->Send(MakeRequest("GET", "/api/v1/health", {}, false));
+    const auto t1        = std::chrono::steady_clock::now();
+    if (res.statusCode > 0 && !res.cancelled)
+    {
+        const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(t1 - t0).count();
+        RecordHttpRttSample(static_cast<int>(std::clamp<long long>(elapsedMs, 1LL, 9999LL)));
+    }
     if (res.IsSuccess())
     {
         m_status.store(OnlineStatus::Online);
@@ -1473,6 +2024,7 @@ AuthResult APIClient::HandleAuthResponse(const HttpResponse& res,
             store.SetRememberPassword(true, pwToStore);
             store.Save();
         }
+        SyncWebSocketTokenIfConnected(out.token, prevToken);
         return out;
     }
     catch (const std::exception& e)
@@ -1488,7 +2040,10 @@ AuthResult APIClient::LoginGuest(const std::string& nickname)
     nlohmann::json body = { { "device_name", "Windows Desktop" } };
     if (!nickname.empty()) body["nickname"] = nickname;
     const auto res = GetTransport()->Send(MakeRequest("POST", "/api/v1/auth/guest", body.dump(), false));
-    return HandleAuthResponse(res, false);
+    AuthResult out = HandleAuthResponse(res, false);
+    if (out.ok && GetAuthState() == AuthState::AuthenticatedOnline)
+        EnsureWebSocketConnectedAsync();
+    return out;
 }
 
 AuthResult APIClient::Register(const std::string& username, const std::string& password)
@@ -1499,7 +2054,10 @@ AuthResult APIClient::Register(const std::string& username, const std::string& p
         { "device_name", "Windows Desktop" }
     };
     const auto res = GetTransport()->Send(MakeRequest("POST", "/api/v1/auth/register", body.dump(), false));
-    return HandleAuthResponse(res, false, password);
+    AuthResult out = HandleAuthResponse(res, false, password);
+    if (out.ok && GetAuthState() == AuthState::AuthenticatedOnline)
+        EnsureWebSocketConnectedAsync();
+    return out;
 }
 
 AuthResult APIClient::Login(const std::string& username, const std::string& password)
@@ -1510,7 +2068,10 @@ AuthResult APIClient::Login(const std::string& username, const std::string& pass
         { "device_name", "Windows Desktop" }
     };
     const auto res = GetTransport()->Send(MakeRequest("POST", "/api/v1/auth/login", body.dump(), false));
-    return HandleAuthResponse(res, false, password);
+    AuthResult out = HandleAuthResponse(res, false, password);
+    if (out.ok && GetAuthState() == AuthState::AuthenticatedOnline)
+        EnsureWebSocketConnectedAsync();
+    return out;
 }
 
 AuthResult APIClient::LoginWithRemember(const std::string& username,
@@ -1644,6 +2205,11 @@ BootstrapSessionResult APIClient::BootstrapSession(bool runCloudSync)
         return out;
     }
 
+    if (GetAuthState() == AuthState::AuthenticatedOnline)
+    {
+        EnsureWebSocketConnectedAsync();
+    }
+
     const int flushed = FlushPendingActions();
     CloudSyncResult syncRes;
     if (runCloudSync)
@@ -1684,7 +2250,10 @@ AuthResult APIClient::UpgradeGuest(const std::string& username, const std::strin
         std::lock_guard lock(m_stateMutex);
         m_rememberPassword = true;
     }
-    return HandleAuthResponse(res, true, password);
+    AuthResult out = HandleAuthResponse(res, true, password);
+    if (out.ok && GetAuthState() == AuthState::AuthenticatedOnline)
+        EnsureWebSocketConnectedAsync();
+    return out;
 }
 
 AuthResult APIClient::ChangePassword(const std::string& oldPassword, const std::string& newPassword)
@@ -1776,9 +2345,13 @@ AuthResult APIClient::SwitchSavedAccount(const std::string& userId)
     const bool hasSilentRelogin = effectiveRemember && !loadedPassword.empty();
     const bool hasCreds         = !sess.accessToken.empty() || !sess.refreshToken.empty() || hasSilentRelogin;
 
+    std::string prevServerUrl;
+    std::string prevTokenBeforeSwitch;
     std::string resolvedUrl;
     {
         std::lock_guard lock(m_stateMutex);
+        prevServerUrl         = m_serverUrl;
+        prevTokenBeforeSwitch = m_authToken;
         if (!sess.serverUrl.empty())
             m_serverUrl = TrimTrailingSlash(sess.serverUrl);
         resolvedUrl        = m_serverUrl;
@@ -1789,6 +2362,11 @@ AuthResult APIClient::SwitchSavedAccount(const std::string& userId)
         m_expiresAt        = sess.expiresAt;
         m_user             = targetUser;
         m_authState        = hasCreds ? AuthState::AuthenticatedOffline : AuthState::SessionExpired;
+    }
+    if (resolvedUrl != prevServerUrl)
+    {
+        DisconnectWebSocket();
+        m_httpSmoothedRttMs.store(-1, std::memory_order_release);
     }
     MarkAllUserScopedCachesStale();
     SyncServerUrlToConfig(resolvedUrl);
@@ -1810,7 +2388,12 @@ AuthResult APIClient::SwitchSavedAccount(const std::string& userId)
     {
         const AuthResult refRes = RefreshSession();
         if (refRes.ok)
+        {
+            SyncWebSocketTokenIfConnected(refRes.token, prevTokenBeforeSwitch);
+            if (GetAuthState() == AuthState::AuthenticatedOnline)
+                EnsureWebSocketConnectedAsync();
             return refRes;
+        }
         if (GetAuthState() == AuthState::SessionExpired || sess.accessToken.empty())
             return refRes;
 
@@ -1825,7 +2408,14 @@ AuthResult APIClient::SwitchSavedAccount(const std::string& userId)
     const HttpResponse meRes = SendWithAuthRetry(MakeRequest("GET", "/api/v1/auth/me", {}, true));
     if (meRes.IsSuccess())
     {
-        return HandleAuthResponse(meRes, true);
+        AuthResult meOut = HandleAuthResponse(meRes, true);
+        if (meOut.ok)
+        {
+            SyncWebSocketTokenIfConnected(meOut.token, prevTokenBeforeSwitch);
+            if (GetAuthState() == AuthState::AuthenticatedOnline)
+                EnsureWebSocketConnectedAsync();
+        }
+        return meOut;
     }
     if (GetAuthState() == AuthState::SessionExpired)
     {
@@ -1849,6 +2439,11 @@ AuthResult APIClient::SwitchSavedAccount(const std::string& userId)
     out.token        = GetAuthToken();
     out.refreshToken = GetRefreshToken();
     out.expiresAt    = GetTokenExpiresAt();
+    if (GetStatus() == OnlineStatus::Online && GetAuthState() == AuthState::AuthenticatedOnline)
+    {
+        SyncWebSocketTokenIfConnected(out.token, prevTokenBeforeSwitch);
+        EnsureWebSocketConnectedAsync();
+    }
     return out;
 }
 
@@ -2522,6 +3117,84 @@ void APIClient::PostMainCallback(std::function<void()> mainCallback)
 
 void APIClient::PumpCallbacks()
 {
+    if (const auto ws = GetWebSocketClient())
+    {
+        auto rawMessages = ws->DrainMessages();
+        for (const auto& rawText : rawMessages)
+        {
+            if (rawText.empty())
+                continue;
+            try
+            {
+                const auto j = nlohmann::json::parse(rawText);
+                if (!j.is_object())
+                    continue;
+                const std::string type = SafeJsonStringOr(j, "type", "");
+                if (type == "ws.reconnected")
+                {
+                    m_status.store(OnlineStatus::Online);
+                    const std::string curToken = GetAuthToken();
+                    std::string       prevAuthedToken;
+                    std::string       subCode;
+                    {
+                        std::lock_guard wsLock(m_wsMutex);
+                        prevAuthedToken     = m_lastWsAuthedToken;
+                        m_lastWsAuthedToken = curToken;
+                        subCode             = m_subscribedArenaCode;
+                    }
+                    if (!curToken.empty() && curToken != prevAuthedToken)
+                        ws->UpdateAuthToken(curToken);
+                    if (!subCode.empty() && ws->IsConnected())
+                    {
+                        const nlohmann::json subMsg = {
+                            { "type", "arena.subscribe" },
+                            { "code", subCode }
+                        };
+                        (void)ws->SendText(subMsg.dump());
+                    }
+                }
+                else if ((type == "arena.room_state" ||
+                          type == "arena.match_start" ||
+                          type == "arena.live_standings" ||
+                          type == "arena.chat_message") &&
+                         j.contains("room") && j["room"].is_object())
+                {
+                    ArenaRealtimeEvent ev;
+                    ev.type = type;
+                    ev.room = ParseArenaRoomStateJson(j["room"]);
+                    if (ev.room.messages.empty() && j.contains("message") && j["message"].is_object())
+                    {
+                        ev.room.messages.push_back(ParseArenaChatMessageJson(j["message"]));
+                    }
+                    ev.countdownMs = j.contains("countdown_ms")
+                        ? JsonIntOr(j, "countdown_ms", 0)
+                        : JsonIntOr(j, "countdownMs", 0);
+                    ev.serverTsMs = j.contains("server_ts_ms")
+                        ? JsonInt64Or(j, "server_ts_ms", 0LL)
+                        : JsonInt64Or(j, "serverTsMs", 0LL);
+
+                    m_status.store(OnlineStatus::Online);
+
+                    ArenaRealtimeCallback cbCopy;
+                    std::string           subCode;
+                    {
+                        std::lock_guard wsLock(m_wsMutex);
+                        cbCopy  = m_arenaRealtimeCallback;
+                        subCode = m_subscribedArenaCode;
+                    }
+                    if (cbCopy &&
+                        (subCode.empty() || NormalizeArenaRoomCode(ev.room.code) == subCode))
+                    {
+                        cbCopy(ev);
+                    }
+                }
+            }
+            catch (...)
+            {
+            }
+        }
+    }
+
     std::deque<std::function<void()>> batch;
     {
         std::lock_guard lock(m_cbMutex);
@@ -3941,149 +4614,6 @@ void APIClient::SubmitDailyScoreAsync(const std::string& dateUtc8, const sakura:
 
 namespace
 {
-std::string TrimRoomCode(std::string code)
-{
-    while (!code.empty() && (code.front() == ' ' || code.front() == '\t' || code.front() == '\r' || code.front() == '\n'))
-        code.erase(code.begin());
-    while (!code.empty() && (code.back() == ' ' || code.back() == '\t' || code.back() == '\r' || code.back() == '\n'))
-        code.pop_back();
-    return code;
-}
-
-bool JsonBoolOr(const nlohmann::json& obj, const char* key, bool fallback = false)
-{
-    if (!obj.contains(key) || obj[key].is_null())
-        return fallback;
-    const auto& v = obj[key];
-    if (v.is_boolean())
-        return v.get<bool>();
-    if (v.is_number_integer())
-        return v.get<long long>() != 0;
-    return fallback;
-}
-
-int JsonIntOr(const nlohmann::json& obj, const char* key, int fallback = 0)
-{
-    if (!obj.contains(key) || obj[key].is_null())
-        return fallback;
-    const auto& v = obj[key];
-    if (v.is_number_integer())
-        return static_cast<int>(v.get<long long>());
-    if (v.is_number())
-        return static_cast<int>(v.get<double>());
-    return fallback;
-}
-
-long long JsonInt64Or(const nlohmann::json& obj, const char* key, long long fallback = 0LL)
-{
-    if (!obj.contains(key) || obj[key].is_null())
-        return fallback;
-    const auto& v = obj[key];
-    if (v.is_number_integer())
-        return v.get<long long>();
-    if (v.is_number())
-        return static_cast<long long>(v.get<double>());
-    return fallback;
-}
-
-float JsonFloatOr(const nlohmann::json& obj, const char* key, float fallback = 0.0f)
-{
-    if (!obj.contains(key) || obj[key].is_null())
-        return fallback;
-    const auto& v = obj[key];
-    if (v.is_number())
-        return static_cast<float>(v.get<double>());
-    return fallback;
-}
-
-std::string SafeJsonStringOr(const nlohmann::json& obj, const char* key, const std::string& fallback = {})
-{
-    if (!obj.contains(key) || obj[key].is_null())
-        return fallback;
-    if (obj[key].is_string())
-        return obj[key].get<std::string>();
-    return fallback;
-}
-
-ArenaRoomState ParseArenaRoomJson(const nlohmann::json& r)
-{
-    ArenaRoomState room;
-    if (!r.is_object())
-        return room;
-
-    room.code            = SafeJsonStringOr(r, "code", "");
-    room.name            = SafeJsonStringOr(r, "name", "");
-    room.hostId          = SafeJsonStringOr(r, "host_id", "");
-    room.hostName        = SafeJsonStringOr(r, "host_name", "");
-    room.status          = SafeJsonStringOr(r, "status", "waiting");
-    room.chartId         = SafeJsonStringOr(r, "chart_id", "");
-    room.chartTitle      = SafeJsonStringOr(r, "chart_title", "");
-    room.difficulty      = SafeJsonStringOr(r, "difficulty", "");
-    room.difficultyLevel = JsonFloatOr(r, "difficulty_level", 1.0f);
-    room.chartHash       = SafeJsonStringOr(r, "chart_hash", "");
-    room.startedAt       = JsonInt64Or(r, "started_at", 0LL);
-    room.updatedAt       = JsonInt64Or(r, "updated_at", 0LL);
-    room.revision        = JsonIntOr(r, "revision", 0);
-    room.marketChartId   = r.contains("market_chart_id")
-        ? SafeJsonStringOr(r, "market_chart_id", "")
-        : SafeJsonStringOr(r, "marketChartId", "");
-    const long long rawPkgSize = r.contains("package_size")
-        ? JsonInt64Or(r, "package_size", 0LL)
-        : JsonInt64Or(r, "packageSize", 0LL);
-    room.packageSize = static_cast<std::size_t>(std::max(0LL, rawPkgSize));
-
-    if (r.contains("players") && r["players"].is_array())
-    {
-        for (const auto& p : r["players"])
-        {
-            if (!p.is_object())
-                continue;
-            ArenaPlayerState ps;
-            ps.userId     = SafeJsonStringOr(p, "user_id", "");
-            ps.username   = SafeJsonStringOr(p, "username", "");
-            ps.danBadge   = SafeJsonStringOr(p, "dan_badge", "");
-            ps.isHost     = JsonBoolOr(p, "is_host", false);
-            ps.ready      = JsonBoolOr(p, "ready", false);
-            ps.finished   = JsonBoolOr(p, "finished", false);
-            ps.score      = JsonIntOr(p, "score", 0);
-            ps.accuracy   = JsonFloatOr(p, "accuracy", 0.0f);
-            ps.combo      = JsonIntOr(p, "combo", 0);
-            ps.maxCombo   = JsonIntOr(p, "max_combo", 0);
-            ps.grade      = SafeJsonStringOr(p, "grade", "D");
-            ps.placement  = JsonIntOr(p, "placement", 0);
-            ps.connected  = JsonBoolOr(p, "connected", true);
-            ps.lastSeenAt = p.contains("last_seen_at")
-                ? JsonInt64Or(p, "last_seen_at", 0LL)
-                : JsonInt64Or(p, "lastSeenAt", 0LL);
-            room.players.push_back(std::move(ps));
-        }
-    }
-
-    if (r.contains("messages") && r["messages"].is_array())
-    {
-        for (const auto& m : r["messages"])
-        {
-            if (!m.is_object())
-                continue;
-            ArenaChatMessage msg;
-            msg.id       = JsonIntOr(m, "id", 0);
-            msg.userId   = m.contains("user_id")
-                ? SafeJsonStringOr(m, "user_id", "")
-                : SafeJsonStringOr(m, "userId", "");
-            msg.username = SafeJsonStringOr(m, "username", "");
-            msg.phraseId = m.contains("phrase_id")
-                ? JsonIntOr(m, "phrase_id", 0)
-                : JsonIntOr(m, "phraseId", 0);
-            msg.text   = SafeJsonStringOr(m, "text", "");
-            msg.sentAt = m.contains("sent_at")
-                ? JsonInt64Or(m, "sent_at", 0LL)
-                : JsonInt64Or(m, "sentAt", 0LL);
-            room.messages.push_back(std::move(msg));
-        }
-    }
-    return room;
-}
-
 ArenaRoomResult ParseArenaRoomResponse(const HttpResponse& res,
                                        const std::function<void()>& onTransientOffline,
                                        const std::function<void()>& onOnlineReachable,
@@ -4122,7 +4652,7 @@ ArenaRoomResult ParseArenaRoomResponse(const HttpResponse& res,
             out.ok        = true;
             out.unchanged = true;
             if (j.contains("room") && j["room"].is_object())
-                out.room = ParseArenaRoomJson(j["room"]);
+                out.room = ParseArenaRoomStateJson(j["room"]);
             if (out.room.code.empty())
                 out.room.code = SafeJsonStringOr(j, "code", fallbackCode);
             if (out.room.revision == 0)
@@ -4131,7 +4661,7 @@ ArenaRoomResult ParseArenaRoomResponse(const HttpResponse& res,
         }
         const nlohmann::json& roomJson = (j.contains("room") && j["room"].is_object()) ? j["room"] : j;
         out.ok   = true;
-        out.room = ParseArenaRoomJson(roomJson);
+        out.room = ParseArenaRoomStateJson(roomJson);
         return out;
     }
     catch (const std::exception& e)
@@ -4200,7 +4730,7 @@ ArenaRoomListResult APIClient::ListArenaRooms()
             for (const auto& item : j["rooms"])
             {
                 if (item.is_object())
-                    out.rooms.push_back(ParseArenaRoomJson(item));
+                    out.rooms.push_back(ParseArenaRoomStateJson(item));
             }
         }
         return out;

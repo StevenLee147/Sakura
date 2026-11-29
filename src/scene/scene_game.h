@@ -13,6 +13,7 @@
 #include "game/replay.h"
 #include "game/ghost_runner.h"
 #include "net/api_client.h"
+#include "net/ws_client.h"
 #include "effects/particle_system.h"
 #include "effects/glow.h"
 #include "effects/screen_shake.h"
@@ -77,6 +78,7 @@ private:
         float       visualSlot   = 0.0f;
         float       targetSlot   = 0.0f;
         float       displayScore = 0.0f;
+        int         targetScore  = 0;
         int         lastRank     = 0;
         float       rankFlash    = 0.0f;
     };

@@ -1166,6 +1166,178 @@ bool RunVerifyOnline(const std::string& baseUrl)
             api310Portable.Shutdown();
             api310A.Shutdown();
         }
+
+        // v3.2.0 E2E: Native WebSocket full-duplex Arena realtime sync, EWMA latency probe & zero-disruption HTTP fallback
+        {
+            std::error_code ec320;
+            const fs::path queueWsHost  = e2eDir / "queue_v320_host.json";
+            const fs::path authWsHost   = e2eDir / "auth_v320_host.json";
+            const fs::path queueWsGuest = e2eDir / "queue_v320_guest.json";
+            const fs::path authWsGuest  = e2eDir / "auth_v320_guest.json";
+            fs::remove(queueWsHost, ec320);
+            fs::remove(authWsHost, ec320);
+            fs::remove(queueWsGuest, ec320);
+            fs::remove(authWsGuest, ec320);
+
+            sakura::net::APIClient apiWsHost(
+                sakura::net::CreateDefaultHttpTransport(), queueWsHost.string(), authWsHost.string());
+            sakura::net::APIClient apiWsGuest(
+                sakura::net::CreateDefaultHttpTransport(), queueWsGuest.string(), authWsGuest.string());
+            apiWsHost.GetAuthStore().SetRoamingSyncEnabled(false);
+            apiWsGuest.GetAuthStore().SetRoamingSyncEnabled(false);
+            apiWsHost.SetServerUrl(baseUrl);
+            apiWsGuest.SetServerUrl(baseUrl);
+
+            const auto wsHostLogin  = apiWsHost.LoginGuest("WsHost320");
+            const auto wsGuestLogin = apiWsGuest.LoginGuest("WsGuest320");
+            if (!wsHostLogin.ok || wsHostLogin.user.id.empty())
+                return failStep("V320LoginGuestHost", wsHostLogin.error);
+            if (!wsGuestLogin.ok || wsGuestLogin.user.id.empty())
+                return failStep("V320LoginGuestGuest", wsGuestLogin.error);
+
+            (void)apiWsHost.ConnectWebSocket();
+            (void)apiWsGuest.ConnectWebSocket();
+            for (int i = 0; i < 40 && (!apiWsHost.IsWebSocketConnected() || !apiWsGuest.IsWebSocketConnected()); ++i)
+            {
+                SDL_Delay(25);
+                apiWsHost.PumpCallbacks();
+                apiWsGuest.PumpCallbacks();
+                if (!apiWsHost.IsWebSocketConnected())
+                    (void)apiWsHost.ConnectWebSocket();
+                if (!apiWsGuest.IsWebSocketConnected())
+                    (void)apiWsGuest.ConnectWebSocket();
+            }
+            if (!apiWsHost.IsWebSocketConnected() || !apiWsGuest.IsWebSocketConnected())
+            {
+                return failStep("V320ConnectWebSocket",
+                    "host=" + std::to_string(apiWsHost.IsWebSocketConnected()) +
+                    " guest=" + std::to_string(apiWsGuest.IsWebSocketConnected()));
+            }
+
+            apiWsHost.TriggerLatencyProbeAsync();
+            apiWsGuest.TriggerLatencyProbeAsync();
+            for (int i = 0; i < 80; ++i)
+            {
+                apiWsHost.PumpCallbacks();
+                apiWsGuest.PumpCallbacks();
+                if (apiWsHost.GetLatencyMs() > 0 &&
+                    apiWsHost.GetNetworkBadgeText().starts_with("WS · ") &&
+                    apiWsHost.GetNetworkBadgeText().find("--") == std::string::npos)
+                {
+                    break;
+                }
+                SDL_Delay(25);
+            }
+            if (apiWsHost.GetLatencyMs() <= 0 || !apiWsHost.GetNetworkBadgeText().starts_with("WS · "))
+            {
+                return failStep("V320LatencyProbe",
+                    "latency=" + std::to_string(apiWsHost.GetLatencyMs()) +
+                    " badge=" + apiWsHost.GetNetworkBadgeText());
+            }
+
+            const auto wsRoomCreated = apiWsHost.CreateArenaRoom(
+                "E2E v3.2 WS Room", "sakura_awakening", "樱光初醒", "Hard", 7.0f, chartHash);
+            if (!wsRoomCreated.ok || wsRoomCreated.room.code.empty())
+                return failStep("V320CreateArenaRoom", wsRoomCreated.error);
+            const std::string wsRoomCode = wsRoomCreated.room.code;
+
+            const auto wsRoomJoined = apiWsGuest.JoinArenaRoom(wsRoomCode);
+            if (!wsRoomJoined.ok || wsRoomJoined.room.players.size() < 2)
+                return failStep("V320JoinArenaRoom", wsRoomJoined.error);
+
+            std::vector<sakura::net::ArenaRealtimeEvent> hostWsEvents;
+            std::vector<sakura::net::ArenaRealtimeEvent> guestWsEvents;
+            apiWsHost.SubscribeArenaRoom(wsRoomCode, [&](const sakura::net::ArenaRealtimeEvent& ev) {
+                hostWsEvents.push_back(ev);
+            });
+            apiWsGuest.SubscribeArenaRoom(wsRoomCode, [&](const sakura::net::ArenaRealtimeEvent& ev) {
+                guestWsEvents.push_back(ev);
+            });
+
+            for (int i = 0; i < 40; ++i)
+            {
+                apiWsHost.PumpCallbacks();
+                apiWsGuest.PumpCallbacks();
+                if (!hostWsEvents.empty() && !guestWsEvents.empty())
+                    break;
+                SDL_Delay(25);
+            }
+
+            const auto wsGuestReady = apiWsGuest.SetArenaReady(wsRoomCode, true, false);
+            if (!wsGuestReady.ok)
+                return failStep("V320GuestSetReady", wsGuestReady.error);
+
+            const auto wsHostStart = apiWsHost.SetArenaReady(wsRoomCode, true, true);
+            if (!wsHostStart.ok || wsHostStart.room.status != "playing")
+                return failStep("V320HostStartMatch", wsHostStart.error + " status=" + wsHostStart.room.status);
+
+            bool guestReceivedStartPush = false;
+            for (int i = 0; i < 80 && !guestReceivedStartPush; ++i)
+            {
+                apiWsHost.PumpCallbacks();
+                apiWsGuest.PumpCallbacks();
+                for (const auto& ev : guestWsEvents)
+                {
+                    if (ev.type == "arena.match_start" || ev.room.status == "playing")
+                    {
+                        guestReceivedStartPush = true;
+                        break;
+                    }
+                }
+                if (!guestReceivedStartPush)
+                    SDL_Delay(25);
+            }
+            if (!guestReceivedStartPush)
+                return failStep("V320GuestMatchStartPush", "events=" + std::to_string(guestWsEvents.size()));
+
+            if (!apiWsHost.PushArenaLiveScoreRealtime(wsRoomCode, 654321, 99.1f, 210, 210, "S", true))
+                return failStep("V320PushArenaLiveScoreRealtime", "PushArenaLiveScoreRealtime returned false");
+
+            bool guestReceivedLiveStandings = false;
+            for (int i = 0; i < 80 && !guestReceivedLiveStandings; ++i)
+            {
+                apiWsHost.PumpCallbacks();
+                apiWsGuest.PumpCallbacks();
+                for (const auto& ev : guestWsEvents)
+                {
+                    if (ev.type == "arena.live_standings")
+                    {
+                        for (const auto& p : ev.room.players)
+                        {
+                            if (p.userId == wsHostLogin.user.id && p.score == 654321 && p.finished)
+                            {
+                                guestReceivedLiveStandings = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (guestReceivedLiveStandings)
+                        break;
+                }
+                if (!guestReceivedLiveStandings)
+                    SDL_Delay(25);
+            }
+            if (!guestReceivedLiveStandings)
+                return failStep("V320GuestLiveStandingsPush", "events=" + std::to_string(guestWsEvents.size()));
+
+            apiWsGuest.DisconnectWebSocket();
+            if (apiWsGuest.IsWebSocketConnected())
+                return failStep("V320GuestDisconnectWebSocket", "expected !IsWebSocketConnected()");
+
+            const auto fallbackState320 = apiWsGuest.FetchArenaRoomState(wsRoomCode, 0);
+            if (!fallbackState320.ok || fallbackState320.room.code != wsRoomCode)
+                return failStep("V320GuestHttpFallbackFetch", fallbackState320.error);
+
+            if (!apiWsGuest.GetNetworkBadgeText().starts_with("HTTP · "))
+                return failStep("V320GuestHttpFallbackBadge", "badge=" + apiWsGuest.GetNetworkBadgeText());
+
+            apiWsHost.UnsubscribeArenaRoom(wsRoomCode);
+            apiWsGuest.UnsubscribeArenaRoom(wsRoomCode);
+            (void)apiWsGuest.LeaveArenaRoom(wsRoomCode);
+            (void)apiWsHost.LeaveArenaRoom(wsRoomCode);
+            apiWsGuest.Shutdown();
+            apiWsHost.Shutdown();
+        }
     }
 
     const nlohmann::json report = {

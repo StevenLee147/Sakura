@@ -6,6 +6,7 @@
 #include "net/http_client.h"
 #include "net/offline_queue.h"
 #include "net/online_cache.h"
+#include "net/ws_client.h"
 
 #include <atomic>
 #include <condition_variable>
@@ -286,6 +287,16 @@ struct ArenaRoomListResult
     std::vector<ArenaRoomState> rooms;
 };
 
+struct ArenaRealtimeEvent
+{
+    std::string    type; // "arena.room_state" | "arena.match_start" | "arena.live_standings" | "arena.chat_message"
+    ArenaRoomState room;
+    int            countdownMs = 0;
+    long long      serverTsMs  = 0;
+};
+
+using ArenaRealtimeCallback = std::function<void(const ArenaRealtimeEvent&)>;
+
 // v2.5.0 Player Social Profiles, Rivals & Global Sakura Rating Ladder
 struct UserProfileScoreItem
 {
@@ -478,6 +489,16 @@ public:
     void SetTransport(std::shared_ptr<IHttpTransport> transport);
     std::shared_ptr<IHttpTransport> GetTransport() const;
 
+    void SetWebSocketClient(std::shared_ptr<IWebSocketClient> wsClient);
+    std::shared_ptr<IWebSocketClient> GetWebSocketClient() const;
+    bool ConnectWebSocket();
+    void EnsureWebSocketConnectedAsync();
+    void DisconnectWebSocket();
+    bool IsWebSocketConnected() const;
+    int GetLatencyMs() const;
+    std::string GetNetworkBadgeText() const;
+    void TriggerLatencyProbeAsync();
+
     void SetServerUrl(const std::string& url);
     std::string GetServerUrl() const;
 
@@ -591,6 +612,15 @@ public:
                                         bool finished);
     ArenaRoomResult FetchArenaRoomState(const std::string& code, int sinceRevision = 0);
     ArenaRoomResult SendArenaChat(const std::string& code, int phraseId);
+    void SubscribeArenaRoom(const std::string& code, ArenaRealtimeCallback onEvent);
+    void UnsubscribeArenaRoom(const std::string& code = {});
+    bool PushArenaLiveScoreRealtime(const std::string& code,
+                                    int score,
+                                    float accuracy,
+                                    int combo,
+                                    int maxCombo,
+                                    const std::string& grade,
+                                    bool finished);
 
     // Asynchronous calls (marshal completion callbacks onto main thread via PumpCallbacks)
     void PostTask(std::function<void()> workerTask);
@@ -723,6 +753,9 @@ private:
     AuthResult HandleAuthResponse(const HttpResponse& res,
                                   bool preserveMissingTokens = false,
                                   std::optional<std::string> newPlaintextPassword = std::nullopt);
+    bool CanUseWebSocket() const;
+    void RecordHttpRttSample(int sampleMs) noexcept;
+    void SyncWebSocketTokenIfConnected(const std::string& newToken, const std::string& prevToken);
 
     mutable std::mutex                       m_refreshMutex;
     mutable std::mutex                       m_stateMutex;
@@ -762,6 +795,17 @@ private:
 
     std::mutex                               m_cbMutex;
     std::deque<std::function<void()>>        m_callbacks;
+
+    mutable std::mutex                       m_wsMutex;
+    mutable std::mutex                       m_wsConnectMutex;
+    std::shared_ptr<IWebSocketClient>        m_wsClient;
+    bool                                     m_hasCustomWsClient = false;
+    std::string                              m_lastWsAuthedToken;
+    std::string                              m_subscribedArenaCode;
+    ArenaRealtimeCallback                    m_arenaRealtimeCallback;
+    std::atomic<int>                         m_httpSmoothedRttMs{ -1 };
+    std::atomic<bool>                        m_wsConnectScheduled{ false };
+    std::atomic<bool>                        m_latencyProbeScheduled{ false };
 };
 
 } // namespace sakura::net

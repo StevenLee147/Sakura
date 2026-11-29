@@ -35,6 +35,7 @@ add_executable(SakuraTests
     test_v250_rivals_and_social.cpp
     test_v300_season_and_vol5.cpp
     test_v310_roaming_auth_resilience.cpp
+    test_v320_websocket_and_arena_rt.cpp
 )
 
 target_compile_definitions(SakuraTests PRIVATE

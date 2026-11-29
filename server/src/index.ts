@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
 import { createApp } from "./app.js";
 import { createStorageFromEnv } from "./storage/index.js";
+import { createArenaWsHub } from "./ws_hub.js";
 
 const dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -69,7 +70,8 @@ if (!process.env.NODE_TEST_CONTEXT) {
   const port = Number(process.env.PORT || "233");
   const jwtSecret = resolveJwtSecret();
   const storage = createStorageFromEnv();
-  const app = createApp({ storage, jwtSecret, serverVersion: readPackageVersion() });
+  const wsHub = createArenaWsHub({ storage, jwtSecret });
+  const app = createApp({ storage, jwtSecret, serverVersion: readPackageVersion(), wsHub });
 
   const server = serve(
     {
@@ -81,8 +83,10 @@ if (!process.env.NODE_TEST_CONTEXT) {
       console.log(`[sakura-server] listening on http://${info.address}:${info.port} (mode=${storage.mode})`);
     }
   );
+  wsHub.attach(server);
 
   const shutdown = () => {
+    wsHub.close();
     server.close(() => {
       storage.close();
       process.exit(0);

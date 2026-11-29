@@ -523,6 +523,10 @@ void SceneArena::OnEnter()
 
     // 优先检查持久化身份四态：绝不覆盖离线保活或过期会话为临时 SakuraPlayer
     auto& api = APIClient::GetInstance();
+    if (api.IsAuthenticated())
+    {
+        api.EnsureWebSocketConnectedAsync();
+    }
     const AuthState enterAuthState = api.GetAuthState();
     if (enterAuthState == AuthState::AuthenticatedOffline)
     {
@@ -575,6 +579,7 @@ void SceneArena::OnEnter()
                 m_statusText = (m_currentRoom->status == "finished")
                     ? "全员完赛 · 赛果领奖台已揭晓"
                     : ("已同步房间 [" + m_currentRoom->code + "] 实时状态");
+                AttachRoomRealtimeSubscription(m_currentRoom->code);
                 UpdateRoomChartSyncState(*m_currentRoom);
                 TryLaunchArenaMatch(*m_currentRoom);
             }
@@ -596,6 +601,7 @@ void SceneArena::OnEnter()
 void SceneArena::OnExit()
 {
     *m_alive = false;
+    APIClient::GetInstance().UnsubscribeArenaRoom();
     m_profileModal.reset();
     m_topBar.reset();
     if (m_petalEmitter >= 0)
@@ -752,6 +758,67 @@ void SceneArena::RescanLocalCharts()
         m_selectedChartIdx = 0;
         m_selectedDiffIdx  = 0;
     }
+}
+
+void SceneArena::AttachRoomRealtimeSubscription(const std::string& roomCode)
+{
+    const std::string cleanCode = NormalizeRoomCode(roomCode);
+    if (cleanCode.empty())
+        return;
+
+    auto& api = APIClient::GetInstance();
+    if (api.IsAuthenticated())
+        api.EnsureWebSocketConnectedAsync();
+
+    auto alive = m_alive;
+    api.SubscribeArenaRoom(cleanCode, [this, alive, cleanCode](const ArenaRealtimeEvent& ev)
+    {
+        if (!*alive)
+            return;
+        if (m_currentRoom && !ev.room.code.empty() && !m_currentRoom->code.empty() &&
+            NormalizeRoomCode(ev.room.code) != NormalizeRoomCode(m_currentRoom->code))
+        {
+            return;
+        }
+        if (m_currentRoom && ev.room.revision > 0 && ev.room.revision < m_currentRoom->revision)
+            return;
+
+        const std::string prevCode   = m_currentRoom ? m_currentRoom->code : cleanCode;
+        const std::string prevStatus = m_currentRoom ? m_currentRoom->status : std::string{};
+
+        m_currentRoom = ev.room;
+        if (m_currentRoom->code.empty())
+            m_currentRoom->code = prevCode;
+        m_pollTimer = 0.0f;
+
+        UpdateRoomChartSyncState(*m_currentRoom);
+
+        if (!IsCurrentUserRoomHost(*m_currentRoom, APIClient::GetInstance().GetCurrentUser()))
+        {
+            for (int i = 0; i < static_cast<int>(m_charts.size()); ++i)
+            {
+                if (m_charts[static_cast<std::size_t>(i)].id == m_currentRoom->chartId)
+                {
+                    m_selectedChartIdx = i;
+                    m_selectedDiffIdx  = ResolveMatchingDifficultyIndex(
+                        m_charts[static_cast<std::size_t>(i)],
+                        m_currentRoom->difficulty,
+                        m_currentRoom->difficultyLevel);
+                    break;
+                }
+            }
+        }
+
+        if (prevStatus != "finished" && m_currentRoom->status == "finished")
+        {
+            m_statusText = "全员完赛 · 赛果领奖台已揭晓";
+        }
+
+        if (ev.type == "arena.match_start" || ev.room.status == "playing" || m_currentRoom->status == "playing")
+        {
+            TryLaunchArenaMatch(*m_currentRoom);
+        }
+    });
 }
 
 void SceneArena::UpdateRoomChartSyncState(const sakura::net::ArenaRoomState& room)
@@ -1076,7 +1143,10 @@ void SceneArena::DoCreateRoom()
             m_currentRoom    = std::move(res.room);
             m_pollTimer      = 0.0f;
             m_launchingMatch = false;
+            m_roomChartCheckKey.clear();
             m_statusText     = "房间已创建 · 邀请码 [" + m_currentRoom->code + "]";
+            AttachRoomRealtimeSubscription(m_currentRoom->code);
+            UpdateRoomChartSyncState(*m_currentRoom);
             ToastManager::Instance().Show("房间已建立，邀请码：" + m_currentRoom->code, ToastType::Success, 3.2f);
         });
 }
@@ -1170,6 +1240,7 @@ void SceneArena::DoJoinRoom(const std::string& cleanCode)
         }
         m_roomChartCheckKey.clear();
         m_statusText = "已进入房间 [" + m_currentRoom->code + "]";
+        AttachRoomRealtimeSubscription(m_currentRoom->code);
         UpdateRoomChartSyncState(*m_currentRoom);
         ToastManager::Instance().Show("已加入房间 [" + m_currentRoom->code + "]", ToastType::Success, 2.8f);
         TryLaunchArenaMatch(*m_currentRoom);
@@ -1181,6 +1252,7 @@ void SceneArena::LeaveCurrentRoom()
     if (!m_currentRoom.has_value()) return;
 
     const std::string code = m_currentRoom->code;
+    APIClient::GetInstance().UnsubscribeArenaRoom(code);
     m_currentRoom.reset();
     m_initialRoomCode.clear();
     m_pollTimer      = 0.0f;
@@ -1405,8 +1477,9 @@ void SceneArena::OnUpdate(float dt)
     {
         if (!m_launchingMatch)
         {
+            const float pollInterval = APIClient::GetInstance().IsWebSocketConnected() ? 8.0f : 1.2f;
             m_pollTimer += dt;
-            if (m_pollTimer >= 1.0f)
+            if (m_pollTimer >= pollInterval)
             {
                 m_pollTimer = 0.0f;
                 PollRoomState();
@@ -2156,10 +2229,20 @@ void SceneArena::OnRender(sakura::core::Renderer& renderer)
     const std::string rightHeader = (room.status == "finished")
         ? "PODIUM · 赛果领奖台最终名次"
         : ((room.status == "playing") ? "实时竞速积分榜" : "房间选手席位");
-    renderer.DrawText(m_font, rightHeader, 0.604f, 0.178f, 0.0200f, kWhite);
+    VisualStyle::DrawTextFit(renderer, m_font, rightHeader, 0.602f, 0.178f, 0.0195f, 0.138f, kWhite);
+
+    const bool wsChannelActive = api.IsWebSocketConnected();
+    const Color channelAccent  = wsChannelActive ? kMint : kCyan;
+    VisualStyle::DrawBadgePill(renderer,
+        { 0.748f, 0.181f, 0.136f, 0.026f },
+        wsChannelActive ? "⚡ 实时全双工 WS" : "↻ HTTP 同步",
+        m_font, 0.0118f,
+        wsChannelActive ? Color{ 20, 44, 42, 222 } : Color{ 22, 36, 58, 222 },
+        channelAccent.WithAlpha(185),
+        channelAccent);
     renderer.DrawText(m_font,
-        "● 增量同步 r" + std::to_string(room.revision),
-        0.942f, 0.183f, 0.0132f, kCyan, TextAlign::Right);
+        "r" + std::to_string(room.revision),
+        0.942f, 0.184f, 0.0128f, channelAccent, TextAlign::Right);
     VisualStyle::DrawGildedDivider(renderer, 0.418f, 0.942f, 0.211f, 0.74f);
 
     const auto rankedPlayers = BuildRankedPlayers(room);

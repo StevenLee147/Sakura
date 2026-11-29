@@ -299,6 +299,22 @@ void SceneGame::OnEnter()
     m_lastFeverCount   = 0;
     m_lanePulse.fill(0.0f);
     m_lanePressed.fill(false);
+
+    if (m_options.isArenaMatch && !m_options.arenaRoomCode.empty())
+    {
+        auto& api = sakura::net::APIClient::GetInstance();
+        api.EnsureWebSocketConnectedAsync();
+        api.SubscribeArenaRoom(
+            m_options.arenaRoomCode,
+            [this, alive = m_alive](const sakura::net::ArenaRealtimeEvent& ev)
+            {
+                if (!*alive) return;
+                if (!ev.room.players.empty())
+                {
+                    m_arenaPlayers = ev.room.players;
+                }
+            });
+    }
 }
 
 // ── OnExit ─────────────────────────────────────────────────────────────────────
@@ -307,6 +323,10 @@ void SceneGame::OnExit()
 {
     LOG_INFO("[SceneGame] 退出游戏场景");
     *m_alive = false;
+    if (m_options.isArenaMatch && !m_options.arenaRoomCode.empty())
+    {
+        sakura::net::APIClient::GetInstance().UnsubscribeArenaRoom(m_options.arenaRoomCode);
+    }
     sakura::audio::AudioManager::GetInstance().StopMusic();
     m_judgeFlashes.clear();
     m_particles.Clear();
@@ -516,36 +536,58 @@ void SceneGame::OnUpdate(float dt)
     }
     if (m_options.isArenaMatch)
     {
+        auto& api = sakura::net::APIClient::GetInstance();
         if (!m_options.arenaRoomCode.empty() && m_gameState.IsPlaying())
         {
             m_arenaSyncTimer += dt;
-            if (m_arenaSyncTimer >= 0.80f)
+            const float syncInterval = api.IsWebSocketConnected() ? 0.25f : 1.0f;
+            if (m_arenaSyncTimer >= syncInterval)
             {
-                m_arenaSyncTimer = std::fmod(m_arenaSyncTimer, 0.80f);
+                m_arenaSyncTimer = std::fmod(m_arenaSyncTimer, syncInterval);
                 const auto& sc = m_session.Score();
-                auto alive = m_alive;
-                sakura::net::APIClient::GetInstance().ReportArenaProgressAsync(
-                    m_options.arenaRoomCode,
-                    sc.GetScore(),
-                    sc.GetAccuracy(),
-                    sc.GetCombo(),
-                    sc.GetMaxCombo(),
-                    GradeToArenaString(sc.GetGrade()),
-                    false,
-                    [this, alive](sakura::net::ArenaRoomResult res)
-                    {
-                        if (!*alive || !res.ok) return;
-                        if (res.unchanged) return;
-                        m_arenaPlayers = std::move(res.room.players);
-                    });
+                const int scoreVal = sc.GetScore();
+                const float accVal = sc.GetAccuracy();
+                const int comboVal = sc.GetCombo();
+                const int maxComboVal = sc.GetMaxCombo();
+                const std::string gradeStr = GradeToArenaString(sc.GetGrade());
+
+                bool sentRealtime = false;
+                if (api.IsWebSocketConnected())
+                {
+                    sentRealtime = api.PushArenaLiveScoreRealtime(
+                        m_options.arenaRoomCode,
+                        scoreVal,
+                        accVal,
+                        comboVal,
+                        maxComboVal,
+                        gradeStr,
+                        false);
+                }
+                if (!sentRealtime)
+                {
+                    auto alive = m_alive;
+                    api.ReportArenaProgressAsync(
+                        m_options.arenaRoomCode,
+                        scoreVal,
+                        accVal,
+                        comboVal,
+                        maxComboVal,
+                        gradeStr,
+                        false,
+                        [this, alive](sakura::net::ArenaRoomResult res)
+                        {
+                            if (!*alive || !res.ok) return;
+                            if (res.unchanged) return;
+                            m_arenaPlayers = std::move(res.room.players);
+                        });
+                }
             }
         }
 
         const auto standings = BuildLiveArenaStandings();
-        const auto currentUser = sakura::net::APIClient::GetInstance().GetCurrentUser();
+        const auto currentUser = api.GetCurrentUser();
         const bool reducedMotion = sakura::core::Config::GetInstance().Get<bool>("graphics.reduced_motion", false);
         const float slotLerp = reducedMotion ? 1.0f : (1.0f - std::exp(-dt * 11.5f));
-        const float scoreLerp = reducedMotion ? 1.0f : (1.0f - std::exp(-dt * 16.0f));
 
         int selfIdx = -1;
         for (int i = 0; i < static_cast<int>(standings.size()); ++i)
@@ -571,6 +613,7 @@ void SceneGame::OnUpdate(float dt)
         {
             const int sIdx = visIndices[static_cast<std::size_t>(slot)];
             const auto& p = standings[static_cast<std::size_t>(sIdx)];
+            const bool isSelf = (sIdx == selfIdx);
             const std::string key = !p.userId.empty() ? p.userId : ("u:" + p.username);
             const int liveRank = sIdx + 1;
             auto it = std::find_if(m_arenaHudAnim.begin(), m_arenaHudAnim.end(),
@@ -582,24 +625,35 @@ void SceneGame::OnUpdate(float dt)
                 entry.visualSlot   = static_cast<float>(slot);
                 entry.targetSlot   = static_cast<float>(slot);
                 entry.displayScore = static_cast<float>(p.score);
+                entry.targetScore  = p.score;
                 entry.lastRank     = liveRank;
                 entry.rankFlash    = 0.0f;
                 m_arenaHudAnim.push_back(std::move(entry));
             }
             else
             {
-                it->targetSlot = static_cast<float>(slot);
-                if (it->lastRank != liveRank)
+                auto& entry = *it;
+                entry.targetSlot  = static_cast<float>(slot);
+                entry.targetScore = p.score;
+                if (entry.lastRank != liveRank)
                 {
-                    it->rankFlash = 1.0f;
-                    it->lastRank  = liveRank;
+                    entry.rankFlash = 1.0f;
+                    entry.lastRank  = liveRank;
                 }
                 else
                 {
-                    it->rankFlash = std::max(0.0f, it->rankFlash - dt * 2.5f);
+                    entry.rankFlash = std::max(0.0f, entry.rankFlash - dt * 2.5f);
                 }
-                it->visualSlot   += (it->targetSlot - it->visualSlot) * slotLerp;
-                it->displayScore += (static_cast<float>(p.score) - it->displayScore) * scoreLerp;
+                entry.visualSlot += (entry.targetSlot - entry.visualSlot) * slotLerp;
+                if (isSelf || reducedMotion)
+                {
+                    entry.displayScore = static_cast<float>(p.score);
+                }
+                else
+                {
+                    entry.displayScore = sakura::net::StepInterpolatedScore(
+                        entry.displayScore, entry.targetScore, p.finished, dt);
+                }
             }
         }
     }
@@ -732,13 +786,23 @@ void SceneGame::OnUpdate(float dt)
                 }
                 sakura::net::APIClient::GetInstance().SubmitScoreAsync(result, {});
             }
+            const int finalCombo = m_session.Score().GetCombo();
+            const std::string finalGrade = GradeToArenaString(result.grade);
+            (void)sakura::net::APIClient::GetInstance().PushArenaLiveScoreRealtime(
+                m_options.arenaRoomCode,
+                result.score,
+                result.accuracy,
+                finalCombo,
+                result.maxCombo,
+                finalGrade,
+                true);
             sakura::net::APIClient::GetInstance().ReportArenaProgressAsync(
                 m_options.arenaRoomCode,
                 result.score,
                 result.accuracy,
-                m_session.Score().GetCombo(),
+                finalCombo,
                 result.maxCombo,
-                GradeToArenaString(result.grade),
+                finalGrade,
                 true,
                 {});
             m_manager.SwitchScene(

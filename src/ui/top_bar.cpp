@@ -21,9 +21,10 @@ namespace
 {
 constexpr float kBarHeight = 0.038f;
 constexpr sakura::core::NormRect kBackPillRect    { 0.012f, 0.004f, 0.052f, 0.029f };
-constexpr sakura::core::NormRect kAccountPillRect { 0.772f, 0.004f, 0.214f, 0.030f };
-constexpr sakura::core::NormRect kPendingPillRect { 0.674f, 0.004f, 0.090f, 0.030f };
-constexpr sakura::core::NormRect kTransferPillRect{ 0.548f, 0.004f, 0.118f, 0.030f };
+constexpr sakura::core::NormRect kAccountPillRect { 0.780f, 0.004f, 0.208f, 0.030f };
+constexpr sakura::core::NormRect kPingPillRect    { 0.680f, 0.004f, 0.094f, 0.030f };
+constexpr sakura::core::NormRect kPendingPillRect { 0.584f, 0.004f, 0.090f, 0.030f };
+constexpr sakura::core::NormRect kTransferPillRect{ 0.460f, 0.004f, 0.118f, 0.030f };
 
 bool HitRect(sakura::core::NormRect r, float x, float y)
 {
@@ -66,6 +67,7 @@ void TopBar::Update(float dt)
     const auto [mx, my] = sakura::core::Input::GetMousePosition();
     m_hoverBack    = static_cast<bool>(m_onBack) && HitRect(kBackPillRect, mx, my);
     m_hoverPending = (sakura::net::APIClient::GetInstance().GetPendingScoreCount() > 0) && HitRect(kPendingPillRect, mx, my);
+    m_hoverPing    = HitRect(kPingPillRect, mx, my);
     m_hoverAccount = HitRect(kAccountPillRect, mx, my);
 }
 
@@ -108,7 +110,7 @@ void TopBar::Render(sakura::core::Renderer& renderer)
     }
     if (!m_title.empty())
     {
-        renderer.DrawText(m_font, m_title, titleX, 0.010f, smallFont, { 188, 196, 222, 210 });
+        VisualStyle::DrawTextFit(renderer, m_font, m_title, titleX, 0.010f, smallFont, 0.448f - titleX, { 188, 196, 222, 210 });
     }
 
     auto& api = sakura::net::APIClient::GetInstance();
@@ -145,6 +147,78 @@ void TopBar::Render(sakura::core::Renderer& renderer)
             { 250, 216, 157, 185 },
             { 250, 216, 157, 255 });
     }
+
+    // Realtime WebSocket / HTTP fallback latency probe capsule
+    const bool wsConnected = api.IsWebSocketConnected();
+    const auto netStatus   = api.GetStatus();
+    const int  lat         = api.GetLatencyMs();
+    std::string pingLabel  = api.GetNetworkBadgeText();
+    if (pingLabel.empty())
+    {
+        pingLabel = wsConnected ? "WS · --ms"
+            : ((netStatus == sakura::net::OnlineStatus::Offline) ? "离线" : "HTTP · --ms");
+    }
+
+    sakura::core::Color pingDotCol{ 152, 160, 188, 215 };
+    sakura::core::Color pingBorderCol{ 152, 160, 188, 110 };
+    sakura::core::Color pingTextCol{ 186, 194, 216, 220 };
+
+    if (wsConnected)
+    {
+        pingTextCol = { 244, 250, 248, 255 };
+        if (lat > 0 && lat < 80)
+        {
+            pingDotCol    = { 142, 238, 192, 255 };
+            pingBorderCol = { 142, 238, 192, 190 };
+        }
+        else if (lat >= 80 && lat <= 180)
+        {
+            pingDotCol    = { 250, 216, 157, 255 };
+            pingBorderCol = { 250, 216, 157, 190 };
+        }
+        else if (lat > 180)
+        {
+            pingDotCol    = { 255, 134, 150, 255 };
+            pingBorderCol = { 255, 134, 150, 195 };
+        }
+        else
+        {
+            pingDotCol    = { 142, 238, 192, 230 };
+            pingBorderCol = { 142, 238, 192, 165 };
+        }
+    }
+    else if (netStatus == sakura::net::OnlineStatus::Online ||
+             netStatus == sakura::net::OnlineStatus::Connecting)
+    {
+        pingDotCol    = { 138, 218, 248, 255 };
+        pingBorderCol = { 138, 218, 248, 175 };
+        pingTextCol   = { 236, 246, 252, 250 };
+    }
+
+    renderer.DrawRoundedGradientRect(
+        kPingPillRect, 0.012f,
+        m_hoverPing ? sakura::core::Color{ 44, 42, 74, 234 } : sakura::core::Color{ 22, 28, 52, 214 },
+        m_hoverPing ? sakura::core::Color{ 32, 32, 60, 234 } : sakura::core::Color{ 16, 20, 40, 214 },
+        { 16, 20, 40, 226 }, { 12, 16, 34, 226 });
+    renderer.DrawRoundedRectOutlineGradient(
+        kPingPillRect, 0.012f,
+        m_hoverPing ? pingDotCol.WithAlpha(245) : pingBorderCol,
+        { 246, 178, 206, 75 }, 0.0012f);
+
+    const float pingPulseR = wsConnected
+        ? (0.0033f + 0.0005f * std::sin(m_pulse * 3.6f))
+        : 0.0032f;
+    renderer.DrawCircleFilled(
+        kPingPillRect.x + 0.010f,
+        kPingPillRect.y + kPingPillRect.height * 0.5f,
+        pingPulseR,
+        pingDotCol,
+        16);
+    VisualStyle::DrawTextFit(
+        renderer, m_font, pingLabel,
+        kPingPillRect.x + 0.019f, kPingPillRect.y + 0.006f,
+        smallFont * 0.95f, kPingPillRect.width - 0.025f,
+        pingTextCol);
 
     // Right-most player identity & online status capsule
     const auto st   = api.GetAuthState();
@@ -211,6 +285,12 @@ bool TopBar::HandleEvent(const SDL_Event& event)
             sakura::audio::AudioManager::GetInstance().PlayUISFX(sakura::audio::UISFXType::ButtonClick);
             if (m_drawer)
                 m_drawer->Toggle();
+            return true;
+        }
+        if (HitRect(kPingPillRect, mx, my))
+        {
+            sakura::audio::AudioManager::GetInstance().PlayUISFX(sakura::audio::UISFXType::ButtonClick);
+            sakura::net::APIClient::GetInstance().TriggerLatencyProbeAsync();
             return true;
         }
         if (sakura::net::APIClient::GetInstance().GetPendingScoreCount() > 0 && HitRect(kPendingPillRect, mx, my))

@@ -99,6 +99,7 @@ private:
     std::array<std::unique_ptr<sakura::ui::Button>, 6> m_chatButtons;
 
     void RescanLocalCharts();
+    void AttachRoomRealtimeSubscription(const std::string& roomCode);
     void UpdateRoomChartSyncState(const sakura::net::ArenaRoomState& room);
     void StartRoomChartSync();
     void SendQuickChat(int phraseId);

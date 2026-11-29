@@ -204,15 +204,16 @@ def set_release_channel(channel: str) -> None:
 
 def watch_remote_release(target_tag: str) -> None:
     print(f"[autopilot] Waiting for GitHub Actions Build workflow for tag {target_tag}...", flush=True)
+    expected_sha = run(["git", "rev-parse", f"{target_tag}^{{}}"], capture=True).stdout.strip()
     run_id = None
     for _ in range(30):
         res = run(
-            ["gh", "run", "list", "--workflow", "Build", "--limit", "10", "--json", "databaseId,headBranch,status,conclusion"],
+            ["gh", "run", "list", "--workflow", "Build", "--limit", "10", "--json", "databaseId,headBranch,headSha,status,conclusion"],
             capture=True,
         )
         runs = json.loads(res.stdout or "[]")
         for item in runs:
-            if item.get("headBranch") == target_tag:
+            if item.get("headBranch") == target_tag and (not expected_sha or item.get("headSha") == expected_sha):
                 run_id = item["databaseId"]
                 break
         if run_id is not None:

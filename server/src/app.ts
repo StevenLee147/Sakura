@@ -30,6 +30,7 @@ import {
   ScoreSubmission,
   UserRecord,
 } from "./storage/types.js";
+import type { ArenaWsHub } from "./ws_hub.js";
 
 export {
   calculateStageSP,
@@ -137,7 +138,7 @@ function respondJsonWithETag(c: Context, payload: unknown): Response {
   });
 }
 
-function serializeArenaRoom(r: ArenaRoomRecord) {
+export function serializeArenaRoom(r: ArenaRoomRecord) {
   return {
     code: r.code,
     name: r.name,
@@ -195,6 +196,7 @@ export interface AppOptions {
   jwtSecret: string;
   serverVersion?: string;
   nowProvider?: () => number;
+  wsHub?: ArenaWsHub;
 }
 
 function extractBearer(authHeader?: string): string | null {
@@ -255,7 +257,7 @@ function parseScoreSubmission(body: Record<string, unknown>): ScoreSubmission {
 export function createApp(opts: AppOptions): Hono {
   const app = new Hono();
   const { storage, jwtSecret } = opts;
-  const serverVersion = opts.serverVersion || process.env.SAKURA_LATEST_VERSION || "v3.1.0";
+  const serverVersion = opts.serverVersion || process.env.SAKURA_LATEST_VERSION || "v3.2.0";
 
   app.use("*", cors());
 
@@ -1070,6 +1072,7 @@ export function createApp(opts: AppOptions): Hono {
     try {
       const { nowSec } = resolveArenaNow(c);
       const room = storage.joinArenaRoom(c.req.param("code"), auth.sub, nowSec);
+      opts.wsHub?.notifyRoomUpdated(room, "arena.room_state");
       const serialized = serializeArenaRoom(room);
       return c.json({ ok: true, room: serialized, ...serialized });
     } catch (err) {
@@ -1087,6 +1090,7 @@ export function createApp(opts: AppOptions): Hono {
       if (!room) {
         return c.json({ ok: true, deleted: true, room: null });
       }
+      opts.wsHub?.notifyRoomUpdated(room, "arena.room_state");
       const serialized = serializeArenaRoom(room);
       return c.json({ ok: true, deleted: false, room: serialized, ...serialized });
     } catch (err) {
@@ -1095,7 +1099,7 @@ export function createApp(opts: AppOptions): Hono {
     }
   });
 
-  app.post("/api/v1/rooms/:code/select", async (c) => {
+  const handleSelectArenaChart = async (c: Context) => {
     const auth = resolveAuth(c.req.header("Authorization"));
     if (!auth) return c.json({ ok: false, error: "Unauthorized." }, 401);
     let body: Record<string, unknown>;
@@ -1114,7 +1118,7 @@ export function createApp(opts: AppOptions): Hono {
       const marketChartIdRaw = body.market_chart_id ?? body.marketChartId;
 
       const room = storage.selectArenaChart(
-        c.req.param("code"),
+        c.req.param("code") || "",
         auth.sub,
         {
           chartId: typeof chartIdRaw === "string" ? chartIdRaw : "",
@@ -1126,13 +1130,16 @@ export function createApp(opts: AppOptions): Hono {
         },
         nowSec
       );
+      opts.wsHub?.notifyRoomUpdated(room, "arena.room_state");
       const serialized = serializeArenaRoom(room);
       return c.json({ ok: true, room: serialized, ...serialized });
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Failed to select arena chart.";
       return c.json({ ok: false, error: msg }, arenaErrorStatus(msg));
     }
-  });
+  };
+  app.post("/api/v1/rooms/:code/select", handleSelectArenaChart);
+  app.post("/api/v1/rooms/:code/chart", handleSelectArenaChart);
 
   app.post("/api/v1/rooms/:code/ready", async (c) => {
     const auth = resolveAuth(c.req.header("Authorization"));
@@ -1155,6 +1162,10 @@ export function createApp(opts: AppOptions): Hono {
             ? readyRaw !== 0
             : startMatch;
       const room = storage.setArenaReady(c.req.param("code"), auth.sub, ready, startMatch, nowSec);
+      opts.wsHub?.notifyRoomUpdated(
+        room,
+        room.status === "playing" && startMatch ? "arena.match_start" : "arena.room_state"
+      );
       const serialized = serializeArenaRoom(room);
       return c.json({ ok: true, room: serialized, ...serialized });
     } catch (err) {
@@ -1202,6 +1213,7 @@ export function createApp(opts: AppOptions): Hono {
         },
         nowSec
       );
+      opts.wsHub?.notifyRoomUpdated(room, "arena.live_standings", { finishedEvent: finished });
       const serialized = serializeArenaRoom(room);
       return c.json({ ok: true, room: serialized, ...serialized });
     } catch (err) {
@@ -1229,6 +1241,7 @@ export function createApp(opts: AppOptions): Hono {
             ? Number(rawPhrase)
             : NaN;
       const room = storage.sendArenaChat(c.req.param("code"), auth.sub, phraseId, nowSec, nowMs);
+      opts.wsHub?.notifyRoomUpdated(room, "arena.chat_message");
       const serialized = serializeArenaRoom(room);
       return c.json({ ok: true, room: serialized, ...serialized });
     } catch (err) {
