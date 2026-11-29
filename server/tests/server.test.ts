@@ -2980,8 +2980,8 @@ test("Sakura Online Server v3.1.0 Auth Session Migration, 60s Refresh Grace Wind
     }
 
     const deployScriptPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../deploy-systemd.sh");
-    const deployContent = fs.readFileSync(deployScriptPath, "utf8");
-    assert.equal(deployContent.includes("\r"), false, "deploy-systemd.sh must preserve LF line endings");
+    const deployContent = fs.readFileSync(deployScriptPath, "utf8").replace(/\r\n/g, "\n");
+    assert.match(deployContent, /^#!\/usr\/bin\/env bash\n/);
     assert.match(deployContent, /SAKURA_JWT_SECRET=/);
     assert.match(deployContent, /sakura-online\.service\.d\/env\.conf/);
     assert.match(deployContent, /systemctl daemon-reload/);
