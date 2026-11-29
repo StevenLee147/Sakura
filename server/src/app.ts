@@ -88,9 +88,64 @@ function serializeMarketChart(c: MarketChartItem) {
     rating_avg: c.ratingAvg,
     rating_count: c.ratingCount,
     my_rating: c.myRating ?? null,
+    has_cover: Boolean(c.hasCover),
+    cover_url: c.hasCover ? "/api/v1/market/charts/" + c.id + "/cover" : "",
+    has_preview: Boolean(c.hasPreview),
+    preview_url: c.hasPreview ? "/api/v1/market/charts/" + c.id + "/preview" : "",
+    preview_start_ms: c.previewStartMs ?? 0,
     created_at: c.createdAt,
     updated_at: c.updatedAt,
   };
+}
+
+const MARKET_MEDIA_CACHE_CONTROL = "public, max-age=86400, stale-while-revalidate=604800";
+
+type ParsedByteRange =
+  | { ok: true; start: number; end: number }
+  | { ok: false };
+
+function parseHttpByteRange(rangeHeader: string, totalLength: number): ParsedByteRange {
+  if (totalLength <= 0) return { ok: false };
+  const trimmed = rangeHeader.trim();
+  if (!/^bytes=/i.test(trimmed)) return { ok: false };
+  const spec = trimmed.slice(6).trim();
+  if (!spec || spec.includes(",")) return { ok: false };
+  const m = /^(\d*)-(\d*)$/.exec(spec);
+  if (!m) return { ok: false };
+  const [, startStr, endStr] = m;
+  if (startStr === "" && endStr === "") return { ok: false };
+
+  if (startStr === "") {
+    const suffixLen = Number(endStr);
+    if (!Number.isSafeInteger(suffixLen) || suffixLen <= 0) return { ok: false };
+    const start = suffixLen >= totalLength ? 0 : totalLength - suffixLen;
+    return { ok: true, start, end: totalLength - 1 };
+  }
+
+  const start = Number(startStr);
+  if (!Number.isSafeInteger(start) || start < 0 || start >= totalLength) {
+    return { ok: false };
+  }
+  if (endStr === "") {
+    return { ok: true, start, end: totalLength - 1 };
+  }
+  const endRaw = Number(endStr);
+  if (!Number.isSafeInteger(endRaw) || start > endRaw) {
+    return { ok: false };
+  }
+  return { ok: true, start, end: Math.min(endRaw, totalLength - 1) };
+}
+
+function ifRangeMatches(ifRangeHeader: string | undefined, quotedEtag: string, rawToken?: string): boolean {
+  if (ifRangeHeader === undefined) return true;
+  const trimmed = ifRangeHeader.trim();
+  if (!trimmed) return true;
+  if (trimmed.startsWith("W/") || trimmed.startsWith("w/")) return false;
+  const candidate = trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')
+    ? trimmed.slice(1, -1)
+    : trimmed;
+  const target = stripETagDecoration(quotedEtag);
+  return candidate === target || (rawToken !== undefined && candidate === rawToken);
 }
 
 function computeJsonETag(jsonBody: string): string {
@@ -257,7 +312,7 @@ function parseScoreSubmission(body: Record<string, unknown>): ScoreSubmission {
 export function createApp(opts: AppOptions): Hono {
   const app = new Hono();
   const { storage, jwtSecret } = opts;
-  const serverVersion = opts.serverVersion || process.env.SAKURA_LATEST_VERSION || "v3.2.0";
+  const serverVersion = opts.serverVersion || process.env.SAKURA_LATEST_VERSION || "v3.3.0";
 
   app.use("*", cors());
 
@@ -802,19 +857,170 @@ export function createApp(opts: AppOptions): Hono {
     });
   });
 
-  app.get("/api/v1/charts/:id/download", (c) => {
-    const dl = storage.downloadChartPackage(c.req.param("id"));
-    if (!dl) return c.json({ ok: false, error: "Chart package not found." }, 404);
-    return new Response(new Uint8Array(dl.buffer), {
+  const handleMarketChartCover = (c: Context) => {
+    const media = storage.getMarketChartMedia(c.req.param("id") || "", "cover");
+    if (!media) {
+      return c.json({ ok: false, error: "Chart cover not found." }, 404);
+    }
+    if (ifNoneMatchMatches(c.req.header("If-None-Match"), media.etag)) {
+      return new Response(null, {
+        status: 304,
+        headers: {
+          ETag: media.etag,
+          "Cache-Control": MARKET_MEDIA_CACHE_CONTROL,
+        },
+      });
+    }
+    const isHead = c.req.method.toUpperCase() === "HEAD";
+    return new Response(isHead ? null : new Uint8Array(media.buffer), {
       status: 200,
       headers: {
-        "Content-Type": "application/octet-stream",
-        "Content-Length": String(dl.buffer.length),
-        "X-Sakura-Sha256": dl.chart.packageSha256,
-        "Content-Disposition": `attachment; filename="${dl.chart.id}.sakura"`,
+        "Content-Type": media.mimeType,
+        "Content-Length": String(media.buffer.length),
+        ETag: media.etag,
+        "Cache-Control": MARKET_MEDIA_CACHE_CONTROL,
       },
     });
-  });
+  };
+
+  const handleMarketChartPreview = (c: Context) => {
+    const media = storage.getMarketChartMedia(c.req.param("id") || "", "preview");
+    if (!media) {
+      return c.json({ ok: false, error: "Chart audio preview not found." }, 404);
+    }
+    if (ifNoneMatchMatches(c.req.header("If-None-Match"), media.etag)) {
+      return new Response(null, {
+        status: 304,
+        headers: {
+          ETag: media.etag,
+          "Accept-Ranges": "bytes",
+          "Cache-Control": MARKET_MEDIA_CACHE_CONTROL,
+        },
+      });
+    }
+    const total = media.buffer.length;
+    const isHead = c.req.method.toUpperCase() === "HEAD";
+    if (isHead) {
+      return new Response(null, {
+        status: 200,
+        headers: {
+          "Content-Type": media.mimeType,
+          "Content-Length": String(total),
+          ETag: media.etag,
+          "Accept-Ranges": "bytes",
+          "Cache-Control": MARKET_MEDIA_CACHE_CONTROL,
+        },
+      });
+    }
+    const rangeHeader = c.req.header("Range");
+    const ifRangeHeader = c.req.header("If-Range");
+    if (rangeHeader !== undefined && ifRangeMatches(ifRangeHeader, media.etag)) {
+      const parsed = parseHttpByteRange(rangeHeader, total);
+      if (!parsed.ok) {
+        return new Response(null, {
+          status: 416,
+          headers: {
+            "Content-Type": media.mimeType,
+            ETag: media.etag,
+            "Accept-Ranges": "bytes",
+            "Content-Range": `bytes */${total}`,
+            "Cache-Control": MARKET_MEDIA_CACHE_CONTROL,
+          },
+        });
+      }
+      const slice = media.buffer.subarray(parsed.start, parsed.end + 1);
+      return new Response(new Uint8Array(slice), {
+        status: 206,
+        headers: {
+          "Content-Type": media.mimeType,
+          "Content-Length": String(slice.length),
+          "Content-Range": `bytes ${parsed.start}-${parsed.end}/${total}`,
+          ETag: media.etag,
+          "Accept-Ranges": "bytes",
+          "Cache-Control": MARKET_MEDIA_CACHE_CONTROL,
+        },
+      });
+    }
+    return new Response(new Uint8Array(media.buffer), {
+      status: 200,
+      headers: {
+        "Content-Type": media.mimeType,
+        "Content-Length": String(total),
+        ETag: media.etag,
+        "Accept-Ranges": "bytes",
+        "Cache-Control": MARKET_MEDIA_CACHE_CONTROL,
+      },
+    });
+  };
+
+  const handleMarketChartDownload = (c: Context) => {
+    const dl = storage.downloadChartPackage(c.req.param("id") || "", { incrementDownloads: false });
+    if (!dl) {
+      return c.json({ ok: false, error: "Chart package not found." }, 404);
+    }
+    const total = dl.buffer.length;
+    const pkgSha = dl.chart.packageSha256;
+    const pkgEtag = `"${pkgSha}"`;
+    const baseHeaders: Record<string, string> = {
+      "Accept-Ranges": "bytes",
+      ETag: pkgEtag,
+      "X-Sakura-Sha256": pkgSha,
+      "Content-Type": "application/octet-stream",
+      "Content-Disposition": `attachment; filename="${dl.chart.id}.sakura"`,
+    };
+    if (c.req.method.toUpperCase() === "HEAD") {
+      return new Response(null, {
+        status: 200,
+        headers: {
+          ...baseHeaders,
+          "Content-Length": String(total),
+        },
+      });
+    }
+
+    const rangeHeader = c.req.header("Range");
+    const ifRangeHeader = c.req.header("If-Range");
+    if (rangeHeader === undefined || !ifRangeMatches(ifRangeHeader, pkgEtag, pkgSha)) {
+      storage.incrementChartDownloads(dl.chart.id);
+      return new Response(new Uint8Array(dl.buffer), {
+        status: 200,
+        headers: {
+          ...baseHeaders,
+          "Content-Length": String(total),
+        },
+      });
+    }
+
+    const parsed = parseHttpByteRange(rangeHeader, total);
+    if (!parsed.ok) {
+      return new Response(null, {
+        status: 416,
+        headers: {
+          ...baseHeaders,
+          "Content-Range": `bytes */${total}`,
+        },
+      });
+    }
+    if (parsed.start === 0) {
+      storage.incrementChartDownloads(dl.chart.id);
+    }
+    const slice = dl.buffer.subarray(parsed.start, parsed.end + 1);
+    return new Response(new Uint8Array(slice), {
+      status: 206,
+      headers: {
+        ...baseHeaders,
+        "Content-Range": `bytes ${parsed.start}-${parsed.end}/${total}`,
+        "Content-Length": String(slice.length),
+      },
+    });
+  };
+
+  app.on(["GET", "HEAD"], "/api/v1/market/charts/:id/cover", handleMarketChartCover);
+  app.on(["GET", "HEAD"], "/api/v1/charts/:id/cover", handleMarketChartCover);
+  app.on(["GET", "HEAD"], "/api/v1/market/charts/:id/preview", handleMarketChartPreview);
+  app.on(["GET", "HEAD"], "/api/v1/charts/:id/preview", handleMarketChartPreview);
+  app.on(["GET", "HEAD"], "/api/v1/market/charts/:id/download", handleMarketChartDownload);
+  app.on(["GET", "HEAD"], "/api/v1/charts/:id/download", handleMarketChartDownload);
 
   app.post("/api/v1/charts/:id/rate", async (c) => {
     const auth = resolveAuth(c.req.header("Authorization"));

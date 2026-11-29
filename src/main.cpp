@@ -29,6 +29,7 @@
 #include "audio/audio_visualizer.h"
 #include <fstream>
 #include <cmath>
+#include "utils/archive.h"
 #include "utils/file_io.h"
 
 #include <algorithm>
@@ -1337,6 +1338,201 @@ bool RunVerifyOnline(const std::string& baseUrl)
             (void)apiWsHost.LeaveArenaRoom(wsRoomCode);
             apiWsGuest.Shutdown();
             apiWsHost.Shutdown();
+        }
+    }
+
+    // v3.3.0 E2E: .sakura cover/preview extraction, ETag 304 DiskLruCache revalidation & WinHTTP Range 206 resumable download
+    {
+        std::error_code ec330;
+        const std::string slug330    = "e2e_stream_" + std::to_string(SDL_GetTicksNS() % 100000000ULL);
+        const fs::path    srcDir330  = e2eDir / "workshop_chart_v330";
+        const fs::path    pkgPath330 = e2eDir / (slug330 + ".sakura");
+        const fs::path    install330 = e2eDir / "charts_v330";
+        fs::remove_all(srcDir330, ec330);
+        fs::remove_all(install330, ec330);
+        fs::create_directories(srcDir330, ec330);
+
+        // Valid minimal 1x1 RGBA PNG (signature + IHDR + zlib stored IDAT + IEND)
+        std::string png330;
+        {
+            static constexpr unsigned char kPngSig[8] = {
+                0x89U, 0x50U, 0x4EU, 0x47U, 0x0DU, 0x0AU, 0x1AU, 0x0AU
+            };
+            png330.append(reinterpret_cast<const char*>(kPngSig), sizeof(kPngSig));
+            auto appendBe32 = [&](std::uint32_t v) {
+                png330.push_back(static_cast<char>((v >> 24U) & 0xFFU));
+                png330.push_back(static_cast<char>((v >> 16U) & 0xFFU));
+                png330.push_back(static_cast<char>((v >> 8U) & 0xFFU));
+                png330.push_back(static_cast<char>(v & 0xFFU));
+            };
+            auto appendPngChunk = [&](const char (&type)[5], const std::uint8_t* data, std::size_t len) {
+                appendBe32(static_cast<std::uint32_t>(len));
+                std::vector<std::uint8_t> crcInput(4U + len);
+                std::copy_n(reinterpret_cast<const std::uint8_t*>(type), 4U, crcInput.data());
+                if (len > 0U && data != nullptr)
+                    std::copy_n(data, len, crcInput.data() + 4U);
+                png330.append(type, 4U);
+                if (len > 0U && data != nullptr)
+                    png330.append(reinterpret_cast<const char*>(data), len);
+                appendBe32(sakura::utils::ComputeCrc32(crcInput.data(), crcInput.size()));
+            };
+            static constexpr std::uint8_t kIhdr[13] = {
+                0x00U, 0x00U, 0x00U, 0x01U,
+                0x00U, 0x00U, 0x00U, 0x01U,
+                0x08U, 0x06U, 0x00U, 0x00U, 0x00U
+            };
+            static constexpr std::uint8_t kIdat[16] = {
+                0x78U, 0x01U, 0x01U, 0x05U, 0x00U, 0xFAU, 0xFFU,
+                0x00U, 0xFFU, 0x69U, 0xB4U, 0xFFU,
+                0x07U, 0xA3U, 0x03U, 0x1CU
+            };
+            appendPngChunk("IHDR", kIhdr, sizeof(kIhdr));
+            appendPngChunk("IDAT", kIdat, sizeof(kIdat));
+            appendPngChunk("IEND", nullptr, 0U);
+        }
+        if (!sakura::utils::AtomicWrite(srcDir330 / "cover.png", png330))
+            return failStep("V330WriteCoverPng");
+
+        // Valid minimal PCM .wav
+        {
+            constexpr int samples330 = 44100;
+            std::ofstream wav330(srcDir330 / "music.wav", std::ios::binary);
+            auto u16 = [&](uint16_t v) {
+                wav330.put(static_cast<char>(v & 0xFFU));
+                wav330.put(static_cast<char>((v >> 8U) & 0xFFU));
+            };
+            auto u32 = [&](uint32_t v) {
+                u16(static_cast<uint16_t>(v & 0xFFFFU));
+                u16(static_cast<uint16_t>((v >> 16U) & 0xFFFFU));
+            };
+            wav330.write("RIFF", 4);
+            u32(36U + static_cast<uint32_t>(samples330 * 2));
+            wav330.write("WAVEfmt ", 8);
+            u32(16U); u16(1U); u16(1U); u32(44100U); u32(88200U); u16(2U); u16(16U);
+            wav330.write("data", 4);
+            u32(static_cast<uint32_t>(samples330 * 2));
+            for (int i = 0; i < samples330; ++i)
+            {
+                const auto s = static_cast<int16_t>(std::sin(static_cast<double>(i) * 6.2831853 * 440.0 / 44100.0) * 1600.0);
+                u16(static_cast<uint16_t>(s));
+            }
+        }
+
+        const nlohmann::json info330 = {
+            { "version", 3 },
+            { "id", slug330 },
+            { "title", "E2E Streaming Bloom " + slug330 },
+            { "artist", "Sakura Atelier" },
+            { "charter", uname },
+            { "cover", "cover.png" },
+            { "cover_file", "cover.png" },
+            { "music", "music.wav" },
+            { "music_file", "music.wav" },
+            { "preview_file", "music.wav" },
+            { "preview_start_ms", 500 },
+            { "bpm", 128.0 },
+            { "tags", { "e2e", "v330", "streaming" } },
+            { "difficulties", nlohmann::json::array({
+                { { "name", "Expert" }, { "level", 11.2 }, { "chart_file", "expert.json" } }
+            }) }
+        };
+        if (!sakura::utils::AtomicWrite(srcDir330 / "info.json", info330.dump(2)))
+            return failStep("V330WriteInfoJson");
+        if (!sakura::utils::AtomicWrite(srcDir330 / "expert.json", pkgDiff.dump(2)))
+            return failStep("V330WriteExpertJson");
+        if (!sakura::utils::CreateZipArchive(srcDir330, pkgPath330))
+            return failStep("V330ExportSakuraPackage");
+
+        std::string pkgBytes330;
+        {
+            std::ifstream pkgIfs330(pkgPath330, std::ios::binary);
+            pkgBytes330.assign(std::istreambuf_iterator<char>(pkgIfs330), std::istreambuf_iterator<char>());
+        }
+        if (pkgBytes330.size() < 64U)
+            return failStep("V330PackageTooSmall", std::to_string(pkgBytes330.size()));
+
+        const auto upRes = api.PublishChartPackage(pkgPath330.string(), "Automated v3.3.0 streaming media & Range E2E");
+        if (!upRes.ok || upRes.chart.id.empty() ||
+            !upRes.chart.hasCover || !upRes.chart.hasPreview ||
+            upRes.chart.previewStartMs != 500)
+        {
+            return failStep("V330PublishChartPackageMedia",
+                upRes.error +
+                " hasCover=" + std::to_string(upRes.chart.hasCover) +
+                " hasPreview=" + std::to_string(upRes.chart.hasPreview) +
+                " previewStartMs=" + std::to_string(upRes.chart.previewStartMs));
+        }
+
+        auto utf8ToFsPath = [](std::string_view utf8) {
+            const std::u8string u8(reinterpret_cast<const char8_t*>(utf8.data()), utf8.size());
+            return fs::path(u8);
+        };
+
+        const auto covCold330 = api.FetchMarketChartCover(upRes.chart.id);
+        if (!covCold330.success || covCold330.fromCache || covCold330.notModified ||
+            covCold330.localPath.empty() || !fs::is_regular_file(utf8ToFsPath(covCold330.localPath), ec330))
+        {
+            return failStep("V330FetchCoverCold",
+                covCold330.errorMessage + " fromCache=" + std::to_string(covCold330.fromCache));
+        }
+
+        const auto covReval330 = api.FetchMarketChartCover(upRes.chart.id);
+        if (!covReval330.success || !covReval330.notModified || !covReval330.fromCache ||
+            covReval330.localPath != covCold330.localPath)
+        {
+            return failStep("V330FetchCover304",
+                covReval330.errorMessage +
+                " notModified=" + std::to_string(covReval330.notModified) +
+                " fromCache=" + std::to_string(covReval330.fromCache));
+        }
+
+        const auto prevCold330 = api.FetchMarketChartPreview(upRes.chart.id);
+        const fs::path prevFilePath330 = utf8ToFsPath(prevCold330.localPath);
+        if (!prevCold330.success || prevCold330.localPath.empty() ||
+            !fs::is_regular_file(prevFilePath330, ec330) ||
+            fs::file_size(prevFilePath330, ec330) < 44U)
+        {
+            return failStep("V330FetchPreviewCold", prevCold330.errorMessage);
+        }
+        {
+            std::ifstream prevIfs(prevFilePath330, std::ios::binary);
+            char magic[12]{};
+            prevIfs.read(magic, sizeof(magic));
+            const std::string_view magicView(magic, static_cast<std::size_t>(prevIfs.gcount()));
+            const bool validAudioMagic =
+                (magicView.size() >= 12U && magicView.substr(0, 4) == "RIFF" && magicView.substr(8, 4) == "WAVE") ||
+                (magicView.size() >= 4U && magicView.substr(0, 4) == "OggS");
+            if (!validAudioMagic)
+                return failStep("V330PreviewAudioMagic", "unexpected preview audio header");
+        }
+
+        auto rangeTransport330 = sakura::net::CreateDefaultHttpTransport();
+        sakura::net::HttpRequest rangeReq330;
+        rangeReq330.method    = "GET";
+        rangeReq330.url       = baseUrl + "/api/v1/market/charts/" + sakura::net::UrlEncode(upRes.chart.id) + "/download";
+        rangeReq330.timeoutMs = 15000;
+        rangeReq330.headers.emplace_back("Range", "bytes=0-31");
+        const auto rangeRes330 = rangeTransport330->Send(rangeReq330);
+        if (rangeRes330.statusCode != 206 || rangeRes330.body.size() != 32U ||
+            rangeRes330.body != pkgBytes330.substr(0, 32U))
+        {
+            return failStep("V330WinHttpRange206",
+                "status=" + std::to_string(rangeRes330.statusCode) +
+                " size=" + std::to_string(rangeRes330.body.size()) +
+                " err=" + rangeRes330.error);
+        }
+
+        float dlProg330 = 0.0f;
+        const auto dlInstall330 = api.DownloadAndInstallChart(
+            upRes.chart,
+            install330.string(),
+            [&](float p) { dlProg330 = std::max(dlProg330, p); });
+        if (!dlInstall330.ok || dlProg330 < 0.99f ||
+            sakura::net::APIClient::GetInstalledMarketState(upRes.chart, install330.string()) !=
+                sakura::net::MarketInstallState::Installed)
+        {
+            return failStep("V330DownloadAndInstallChart",
+                dlInstall330.error + " prog=" + std::to_string(dlProg330));
         }
     }
 

@@ -579,7 +579,8 @@ StagedUpdateResult Updater::DownloadAndStageUpdate(const UpdateCheckResult& chec
                                                    const std::filesystem::path& stagingDir,
                                                    std::shared_ptr<sakura::net::IHttpTransport> customTransport,
                                                    std::function<void(float)> onProgress,
-                                                   std::uint32_t currentPid)
+                                                   std::uint32_t currentPid,
+                                                   std::shared_ptr<sakura::net::CancelToken> cancelToken)
 {
     StagedUpdateResult out;
     out.mode    = mode;
@@ -602,9 +603,27 @@ StagedUpdateResult Updater::DownloadAndStageUpdate(const UpdateCheckResult& chec
         return out;
     }
 
+    const std::string assetFileName           = DetermineAssetFileName(targetUrl, mode);
+    const std::filesystem::path packageFile   = stagingDir / assetFileName;
+    std::filesystem::path partFile            = packageFile;
+    partFile += ".part";
+    std::filesystem::path partMetaFile        = packageFile;
+    partMetaFile += ".part.meta";
+
     std::error_code ec;
     if (std::filesystem::exists(stagingDir, ec))
-        std::filesystem::remove_all(stagingDir, ec);
+    {
+        for (const auto& entry : std::filesystem::directory_iterator(stagingDir, ec))
+        {
+            if (ec)
+                break;
+            const auto& entryPath = entry.path();
+            if (entryPath == partFile || entryPath == partMetaFile)
+                continue;
+            std::error_code rmEntryEc;
+            std::filesystem::remove_all(entryPath, rmEntryEc);
+        }
+    }
     ec.clear();
     std::filesystem::create_directories(stagingDir, ec);
     if (ec)
@@ -619,7 +638,6 @@ StagedUpdateResult Updater::DownloadAndStageUpdate(const UpdateCheckResult& chec
         std::filesystem::remove_all(stagingDir, rmEc);
     };
 
-    const std::string assetFileName = DetermineAssetFileName(targetUrl, mode);
     auto transport = customTransport ? std::move(customTransport) : sakura::net::APIClient::GetInstance().GetTransport();
     if (!transport)
         transport = sakura::net::CreateDefaultHttpTransport();
@@ -628,9 +646,10 @@ StagedUpdateResult Updater::DownloadAndStageUpdate(const UpdateCheckResult& chec
     if (!check.sha256SumsUrl.empty())
     {
         sakura::net::HttpRequest sumsReq;
-        sumsReq.method    = "GET";
-        sumsReq.url       = check.sha256SumsUrl;
-        sumsReq.timeoutMs = 15000;
+        sumsReq.method      = "GET";
+        sumsReq.url         = check.sha256SumsUrl;
+        sumsReq.timeoutMs   = 15000;
+        sumsReq.cancelToken = cancelToken;
         sumsReq.headers.emplace_back("User-Agent", "Sakura-RhythmGame");
 
         const auto sumsRes = transport->Send(sumsReq);
@@ -640,18 +659,22 @@ StagedUpdateResult Updater::DownloadAndStageUpdate(const UpdateCheckResult& chec
         }
     }
 
-    sakura::net::HttpRequest pkgReq;
-    pkgReq.method    = "GET";
-    pkgReq.url       = targetUrl;
-    pkgReq.timeoutMs = 120000;
-    pkgReq.headers.emplace_back("User-Agent", "Sakura-RhythmGame");
+    sakura::net::ResumableDownloadOptions dlOpts;
+    dlOpts.url            = targetUrl;
+    dlOpts.destPath       = packageFile;
+    dlOpts.expectedSha256 = expectedSha;
+    dlOpts.timeoutMs      = 120000;
+    dlOpts.maxAutoRetries = 3;
+    dlOpts.cancelToken    = std::move(cancelToken);
+    dlOpts.extraHeaders.emplace_back("User-Agent", "Sakura-RhythmGame");
+
     bool reportedComplete = false;
     if (onProgress)
     {
-        pkgReq.onProgress = [&onProgress, &reportedComplete](std::size_t dl, std::size_t total)
+        dlOpts.onProgress = [&onProgress, &reportedComplete](std::uint64_t dl, std::uint64_t total)
         {
             const float frac = total > 0
-                ? std::clamp(static_cast<float>(dl) / static_cast<float>(total), 0.0f, 1.0f)
+                ? std::clamp(static_cast<float>(static_cast<double>(dl) / static_cast<double>(total)), 0.0f, 1.0f)
                 : (dl > 0 ? 0.5f : 0.0f);
             if (frac >= 1.0f)
                 reportedComplete = true;
@@ -659,39 +682,42 @@ StagedUpdateResult Updater::DownloadAndStageUpdate(const UpdateCheckResult& chec
         };
     }
 
-    const auto pkgRes = transport->Send(pkgReq);
-    if (!pkgRes.IsSuccess() || pkgRes.body.empty())
-    {
-        cleanupStaging();
-        out.error = !pkgRes.error.empty()
-            ? pkgRes.error
-            : ("下载更新包失败 (HTTP " + std::to_string(pkgRes.statusCode) + ")");
-        return out;
-    }
-    if (onProgress && !reportedComplete)
-        onProgress(1.0f);
+    const auto dlRes            = sakura::net::DownloadFileResumable(*transport, dlOpts);
+    out.sha256Hex               = dlRes.computedSha256;
+    out.resumedFromPart         = dlRes.resumedFromPart;
+    out.restartedOnETagMismatch = dlRes.restartedOnETagMismatch;
 
-    const std::string actualSha = sakura::utils::ComputeSha256Hex(pkgRes.body);
-    out.sha256Hex = actualSha;
-    if (!expectedSha.empty())
+    if (!dlRes.ok)
     {
-        if (actualSha != expectedSha)
+        if (dlRes.error == "SHA-256 mismatch")
         {
-            LOG_ERROR("Updater SHA-256 mismatch for {}: expected {}, got {}", assetFileName, expectedSha, actualSha);
+            LOG_ERROR("Updater SHA-256 mismatch for {}: expected {}, got {}",
+                      assetFileName, expectedSha, dlRes.computedSha256);
             cleanupStaging();
             out.error = "SHA-256 完整性校验不匹配，已中止更新";
             return out;
         }
-        out.sha256Verified = true;
-    }
-
-    const std::filesystem::path packageFile = stagingDir / assetFileName;
-    if (!sakura::utils::AtomicWrite(packageFile, pkgRes.body))
-    {
-        cleanupStaging();
-        out.error = "写入暂存更新包失败";
+        if (!std::filesystem::exists(partFile, ec))
+            cleanupStaging();
+        out.error = !dlRes.error.empty()
+            ? dlRes.error
+            : ("下载更新包失败 (HTTP " + std::to_string(dlRes.httpStatus) + ")");
         return out;
     }
+
+    const auto pkgSize = std::filesystem::file_size(packageFile, ec);
+    if (ec || pkgSize == 0)
+    {
+        cleanupStaging();
+        out.error = "下载更新包失败 (文件为空)";
+        return out;
+    }
+
+    if (onProgress && !reportedComplete)
+        onProgress(1.0f);
+
+    if (!expectedSha.empty())
+        out.sha256Verified = true;
 
     std::filesystem::path payloadFsPath = packageFile;
     if (mode == UpdateInstallMode::Portable)

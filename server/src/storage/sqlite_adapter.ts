@@ -2,7 +2,11 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { validateSakuraPackage } from "../zip_validator.js";
+import {
+  ExtractedSakuraMedia,
+  extractSakuraMediaAssets,
+  validateSakuraPackage,
+} from "../zip_validator.js";
 import {
   ArenaChatMessage,
   ArenaChartSelection,
@@ -20,6 +24,7 @@ import {
   IStorageAdapter,
   LeaderboardEntry,
   MarketChartItem,
+  MarketChartMediaAsset,
   MarketRatingEntry,
   MarketSearchQuery,
   RatingLadderEntry,
@@ -386,14 +391,17 @@ export class SqliteStorageAdapter implements IStorageAdapter {
   public readonly dataDir: string;
   private readonly replaysDir: string;
   private readonly chartsDir: string;
+  private readonly marketMediaDir: string;
   private readonly chatCooldownMs = new Map<string, number>();
 
   constructor(dataDir: string) {
     this.dataDir = path.resolve(dataDir);
     this.replaysDir = path.join(this.dataDir, "replays");
     this.chartsDir = path.join(this.dataDir, "charts");
+    this.marketMediaDir = path.join(this.dataDir, "market_media");
     fs.mkdirSync(this.replaysDir, { recursive: true });
     fs.mkdirSync(this.chartsDir, { recursive: true });
+    fs.mkdirSync(this.marketMediaDir, { recursive: true });
     this.db = new DatabaseSync(path.join(this.dataDir, "online.db"));
     this.db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
     this.initSchema();
@@ -699,6 +707,37 @@ export class SqliteStorageAdapter implements IStorageAdapter {
         INSERT OR IGNORE INTO cloud_best_scores SELECT * FROM cloud_best_scores_legacy;
         DROP TABLE cloud_best_scores_legacy;
       `);
+    }
+    const marketCols = this.db.prepare("PRAGMA table_info(market_charts)").all() as Array<{ name?: string }>;
+    if (!marketCols.some((c) => c.name === "has_cover")) {
+      this.db.exec("ALTER TABLE market_charts ADD COLUMN has_cover INTEGER NOT NULL DEFAULT 0");
+    }
+    if (!marketCols.some((c) => c.name === "cover_mime")) {
+      this.db.exec("ALTER TABLE market_charts ADD COLUMN cover_mime TEXT NOT NULL DEFAULT ''");
+    }
+    if (!marketCols.some((c) => c.name === "cover_ext")) {
+      this.db.exec("ALTER TABLE market_charts ADD COLUMN cover_ext TEXT NOT NULL DEFAULT ''");
+    }
+    if (!marketCols.some((c) => c.name === "cover_etag")) {
+      this.db.exec("ALTER TABLE market_charts ADD COLUMN cover_etag TEXT NOT NULL DEFAULT ''");
+    }
+    if (!marketCols.some((c) => c.name === "has_preview")) {
+      this.db.exec("ALTER TABLE market_charts ADD COLUMN has_preview INTEGER NOT NULL DEFAULT 0");
+    }
+    if (!marketCols.some((c) => c.name === "preview_mime")) {
+      this.db.exec("ALTER TABLE market_charts ADD COLUMN preview_mime TEXT NOT NULL DEFAULT ''");
+    }
+    if (!marketCols.some((c) => c.name === "preview_ext")) {
+      this.db.exec("ALTER TABLE market_charts ADD COLUMN preview_ext TEXT NOT NULL DEFAULT ''");
+    }
+    if (!marketCols.some((c) => c.name === "preview_etag")) {
+      this.db.exec("ALTER TABLE market_charts ADD COLUMN preview_etag TEXT NOT NULL DEFAULT ''");
+    }
+    if (!marketCols.some((c) => c.name === "preview_start_ms")) {
+      this.db.exec("ALTER TABLE market_charts ADD COLUMN preview_start_ms INTEGER NOT NULL DEFAULT 0");
+    }
+    if (!marketCols.some((c) => c.name === "media_extracted")) {
+      this.db.exec("ALTER TABLE market_charts ADD COLUMN media_extracted INTEGER NOT NULL DEFAULT 0");
     }
   }
 
@@ -1406,6 +1445,49 @@ export class SqliteStorageAdapter implements IStorageAdapter {
     return fs.readFileSync(p, "utf-8");
   }
 
+  private static isValidMarketChartId(chartId: string): boolean {
+    return /^[A-Za-z0-9_\u4e00-\u9fa5-]{1,64}$/.test(chartId);
+  }
+
+  private static normalizeMediaExt(ext: string): string {
+    return ext.trim().replace(/^\.+/, "").toLowerCase();
+  }
+
+  private static writeFileAtomicSync(destPath: string, data: Buffer): void {
+    const tmpPath = `${destPath}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
+    fs.writeFileSync(tmpPath, data);
+    fs.renameSync(tmpPath, destPath);
+  }
+
+  private resolveMediaFilePath(chartId: string, kind: "cover" | "preview", ext: string): string | null {
+    if (!SqliteStorageAdapter.isValidMarketChartId(chartId)) return null;
+    const cleanExt = SqliteStorageAdapter.normalizeMediaExt(ext);
+    if (!cleanExt || !/^[a-z0-9]{1,8}$/.test(cleanExt)) return null;
+    return path.join(this.marketMediaDir, chartId, `${kind}.${cleanExt}`);
+  }
+
+  private persistDerivedMarketMedia(chartId: string, media: ExtractedSakuraMedia): void {
+    const chartMediaDir = path.join(this.marketMediaDir, chartId);
+    fs.mkdirSync(chartMediaDir, { recursive: true });
+    for (const existing of fs.readdirSync(chartMediaDir)) {
+      if (existing.startsWith("cover.") || existing.startsWith("preview.")) {
+        fs.rmSync(path.join(chartMediaDir, existing), { force: true });
+      }
+    }
+    if (media.cover) {
+      const coverPath = this.resolveMediaFilePath(chartId, "cover", media.cover.extension);
+      if (coverPath) {
+        SqliteStorageAdapter.writeFileAtomicSync(coverPath, media.cover.buffer);
+      }
+    }
+    if (media.preview) {
+      const previewPath = this.resolveMediaFilePath(chartId, "preview", media.preview.extension);
+      if (previewPath) {
+        SqliteStorageAdapter.writeFileAtomicSync(previewPath, media.preview.buffer);
+      }
+    }
+  }
+
   private rowToMarketChart(row: Record<string, unknown>, myRating?: number | null): MarketChartItem {
     let tags: string[] = [];
     let diffs: MarketChartItem["difficulties"] = [];
@@ -1432,13 +1514,27 @@ export class SqliteStorageAdapter implements IStorageAdapter {
       ratingAvg: Math.round(Number(row.rating_avg || 0) * 100) / 100,
       ratingCount: Number(row.rating_count || 0),
       myRating: myRating === undefined ? null : myRating,
+      hasCover: Number(row.has_cover || 0) !== 0,
+      coverMime: String(row.cover_mime || ""),
+      coverExt: String(row.cover_ext || ""),
+      coverEtag: String(row.cover_etag || ""),
+      hasPreview: Number(row.has_preview || 0) !== 0,
+      previewMime: String(row.preview_mime || ""),
+      previewExt: String(row.preview_ext || ""),
+      previewEtag: String(row.preview_etag || ""),
+      previewStartMs: Number(row.preview_start_ms || 0),
       createdAt: Number(row.created_at),
       updatedAt: Number(row.updated_at),
     };
   }
 
+  publishMarketChart(userId: string, username: string, pkgBuffer: Buffer, description = ""): MarketChartItem {
+    return this.publishChart(userId, username, pkgBuffer, description);
+  }
+
   publishChart(userId: string, username: string, pkgBuffer: Buffer, description = ""): MarketChartItem {
     const meta = validateSakuraPackage(pkgBuffer, description);
+    const media = extractSakuraMediaAssets(pkgBuffer);
     const now = Math.floor(Date.now() / 1000);
 
     const existingSameAuthor = this.db.prepare(
@@ -1451,33 +1547,57 @@ export class SqliteStorageAdapter implements IStorageAdapter {
       marketId = slugTaken ? `${meta.chartSlug}_${userId.slice(0, 6)}` : meta.chartSlug;
     }
 
-    fs.writeFileSync(path.join(this.chartsDir, `${marketId}.sakura`), pkgBuffer);
+    SqliteStorageAdapter.writeFileAtomicSync(
+      path.join(this.chartsDir, `${marketId}.sakura`),
+      pkgBuffer
+    );
+    this.persistDerivedMarketMedia(marketId, media);
+
+    const hasCover = media.cover ? 1 : 0;
+    const coverMime = media.cover?.mimeType ?? "";
+    const coverExt = media.cover ? SqliteStorageAdapter.normalizeMediaExt(media.cover.extension) : "";
+    const coverEtag = media.cover?.etag ?? "";
+    const hasPreview = media.preview ? 1 : 0;
+    const previewMime = media.preview?.mimeType ?? "";
+    const previewExt = media.preview ? SqliteStorageAdapter.normalizeMediaExt(media.preview.extension) : "";
+    const previewEtag = media.preview?.etag ?? "";
+    const previewStartMs = media.previewStartMs;
 
     if (existingSameAuthor) {
       this.db.prepare(`
         UPDATE market_charts SET
           uploader_name = ?, title = ?, artist = ?, charter = ?, description = ?,
           bpm = ?, min_level = ?, max_level = ?, tags_json = ?, difficulties_json = ?,
-          package_sha256 = ?, content_hash = ?, package_size = ?, updated_at = ?
+          package_sha256 = ?, content_hash = ?, package_size = ?,
+          has_cover = ?, cover_mime = ?, cover_ext = ?, cover_etag = ?,
+          has_preview = ?, preview_mime = ?, preview_ext = ?, preview_etag = ?,
+          preview_start_ms = ?, media_extracted = 1, updated_at = ?
         WHERE id = ?
       `).run(
         username, meta.title, meta.artist, meta.charter, meta.description,
         meta.bpm, meta.minLevel, meta.maxLevel, JSON.stringify(meta.tags),
         JSON.stringify(meta.difficulties), meta.packageSha256, meta.contentHash,
-        meta.packageSize, now, marketId
+        meta.packageSize, hasCover, coverMime, coverExt, coverEtag,
+        hasPreview, previewMime, previewExt, previewEtag, previewStartMs,
+        now, marketId
       );
     } else {
       this.db.prepare(`
         INSERT INTO market_charts (
           id, chart_slug, uploader_id, uploader_name, title, artist, charter, description,
           bpm, min_level, max_level, tags_json, difficulties_json, package_sha256,
-          content_hash, package_size, downloads, rating_sum, rating_count, rating_avg, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0, ?, ?)
+          content_hash, package_size, downloads, rating_sum, rating_count, rating_avg,
+          has_cover, cover_mime, cover_ext, cover_etag,
+          has_preview, preview_mime, preview_ext, preview_etag, preview_start_ms, media_extracted,
+          created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
       `).run(
         marketId, meta.chartSlug, userId, username, meta.title, meta.artist, meta.charter,
         meta.description, meta.bpm, meta.minLevel, meta.maxLevel, JSON.stringify(meta.tags),
         JSON.stringify(meta.difficulties), meta.packageSha256, meta.contentHash,
-        meta.packageSize, now, now
+        meta.packageSize, hasCover, coverMime, coverExt, coverEtag,
+        hasPreview, previewMime, previewExt, previewEtag, previewStartMs,
+        now, now
       );
     }
 
@@ -1548,15 +1668,96 @@ export class SqliteStorageAdapter implements IStorageAdapter {
     return { chart: this.rowToMarketChart(row, myRating), ratings };
   }
 
-  downloadChartPackage(chartId: string): { buffer: Buffer; chart: MarketChartItem } | null {
-    if (!/^[A-Za-z0-9_\u4e00-\u9fa5-]{1,64}$/.test(chartId)) return null;
+  incrementChartDownloads(chartId: string): void {
+    if (!SqliteStorageAdapter.isValidMarketChartId(chartId)) return;
+    this.db.prepare("UPDATE market_charts SET downloads = downloads + 1 WHERE id = ?").run(chartId);
+  }
+
+  downloadChartPackage(
+    chartId: string,
+    options?: { incrementDownloads?: boolean }
+  ): { buffer: Buffer; chart: MarketChartItem } | null {
+    if (!SqliteStorageAdapter.isValidMarketChartId(chartId)) return null;
     const detail = this.getChartById(chartId);
     if (!detail) return null;
     const filePath = path.join(this.chartsDir, `${chartId}.sakura`);
     if (!fs.existsSync(filePath)) return null;
-    this.db.prepare("UPDATE market_charts SET downloads = downloads + 1 WHERE id = ?").run(chartId);
-    const updated = this.getChartById(chartId)!;
+    const shouldIncrement = options?.incrementDownloads ?? true;
+    if (shouldIncrement) {
+      this.incrementChartDownloads(chartId);
+    }
+    const updated = shouldIncrement ? this.getChartById(chartId)! : detail;
     return { buffer: fs.readFileSync(filePath), chart: updated.chart };
+  }
+
+  getMarketChartMedia(chartId: string, kind: "cover" | "preview"): MarketChartMediaAsset | null {
+    if (!SqliteStorageAdapter.isValidMarketChartId(chartId)) return null;
+    const row = this.db.prepare("SELECT * FROM market_charts WHERE id = ?").get(chartId) as
+      | Record<string, unknown>
+      | undefined;
+    if (!row) return null;
+
+    const hasKind = kind === "cover" ? Number(row.has_cover || 0) !== 0 : Number(row.has_preview || 0) !== 0;
+    const mime = kind === "cover" ? String(row.cover_mime || "") : String(row.preview_mime || "");
+    const ext = kind === "cover" ? String(row.cover_ext || "") : String(row.preview_ext || "");
+    const etag = kind === "cover" ? String(row.cover_etag || "") : String(row.preview_etag || "");
+
+    if (hasKind && mime && ext && etag) {
+      const diskPath = this.resolveMediaFilePath(chartId, kind, ext);
+      if (diskPath && fs.existsSync(diskPath)) {
+        return {
+          buffer: fs.readFileSync(diskPath),
+          mimeType: mime,
+          etag,
+        };
+      }
+    }
+
+    const alreadyExtracted = Number(row.media_extracted || 0) !== 0;
+    const chartMediaDirExists = fs.existsSync(path.join(this.marketMediaDir, chartId));
+    if (alreadyExtracted && !hasKind && chartMediaDirExists) {
+      return null;
+    }
+
+    const pkgPath = path.join(this.chartsDir, `${chartId}.sakura`);
+    if (!fs.existsSync(pkgPath)) return null;
+
+    let extracted: ExtractedSakuraMedia;
+    try {
+      extracted = extractSakuraMediaAssets(fs.readFileSync(pkgPath));
+    } catch {
+      return null;
+    }
+
+    this.persistDerivedMarketMedia(chartId, extracted);
+    const hasCover = extracted.cover ? 1 : 0;
+    const coverMime = extracted.cover?.mimeType ?? "";
+    const coverExt = extracted.cover ? SqliteStorageAdapter.normalizeMediaExt(extracted.cover.extension) : "";
+    const coverEtag = extracted.cover?.etag ?? "";
+    const hasPreview = extracted.preview ? 1 : 0;
+    const previewMime = extracted.preview?.mimeType ?? "";
+    const previewExt = extracted.preview ? SqliteStorageAdapter.normalizeMediaExt(extracted.preview.extension) : "";
+    const previewEtag = extracted.preview?.etag ?? "";
+
+    this.db.prepare(`
+      UPDATE market_charts SET
+        has_cover = ?, cover_mime = ?, cover_ext = ?, cover_etag = ?,
+        has_preview = ?, preview_mime = ?, preview_ext = ?, preview_etag = ?,
+        preview_start_ms = ?, media_extracted = 1
+      WHERE id = ?
+    `).run(
+      hasCover, coverMime, coverExt, coverEtag,
+      hasPreview, previewMime, previewExt, previewEtag,
+      extracted.previewStartMs, chartId
+    );
+
+    const target = kind === "cover" ? extracted.cover : extracted.preview;
+    if (!target) return null;
+    return {
+      buffer: target.buffer,
+      mimeType: target.mimeType,
+      etag: target.etag,
+    };
   }
 
   rateChart(chartId: string, userId: string, username: string, rating: number, comment: string): { ratingAvg: number; ratingCount: number; myRating: number } {

@@ -13,6 +13,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <filesystem>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -23,6 +24,9 @@
 
 namespace sakura::net
 {
+
+template <typename T>
+using Callback = std::function<void(T)>;
 
 enum class OnlineStatus
 {
@@ -134,10 +138,15 @@ struct MarketChartItem
     std::size_t                       packageSize  = 0;
     int                               downloads    = 0;
     double                            ratingAvg    = 0.0;
-    int                               ratingCount  = 0;
-    int                               myRating     = 0;
-    long long                         createdAt    = 0;
-    long long                         updatedAt    = 0;
+    int                               ratingCount    = 0;
+    int                               myRating       = 0;
+    long long                         createdAt      = 0;
+    long long                         updatedAt      = 0;
+    bool                              hasCover       = false;
+    std::string                       coverUrl;
+    bool                              hasPreview     = false;
+    std::string                       previewUrl;
+    int                               previewStartMs = 0;
 };
 
 struct MarketQuery
@@ -181,6 +190,17 @@ struct MarketRateResult
     double      ratingAvg   = 0.0;
     int         ratingCount = 0;
     int         myRating    = 0;
+};
+
+struct CachedMediaResult
+{
+    bool        success      = false;
+    bool        notModified  = false;
+    bool        fromCache    = false;
+    std::string localPath;
+    std::string mimeType;
+    std::string etag;
+    std::string errorMessage;
 };
 
 struct CloudSyncResult
@@ -501,6 +521,8 @@ public:
 
     void SetServerUrl(const std::string& url);
     std::string GetServerUrl() const;
+    void SetUserDir(const std::filesystem::path& userDir);
+    std::filesystem::path GetUserDir() const;
 
     bool IsAuthenticated() const;
     AuthState GetAuthState() const;
@@ -578,6 +600,16 @@ public:
                                                  const std::string& chartsRootDir = {},
                                                  std::function<void(float)> onProgress = {});
     MarketRateResult RateMarketChart(const std::string& marketChartId, int rating, const std::string& comment = {});
+    CachedMediaResult FetchMarketChartCover(const std::string& chartId,
+                                            std::shared_ptr<CancelToken> cancelToken = nullptr);
+    void FetchMarketChartCoverAsync(const std::string& chartId,
+                                    Callback<CachedMediaResult> onComplete,
+                                    std::shared_ptr<CancelToken> cancelToken = nullptr);
+    CachedMediaResult FetchMarketChartPreview(const std::string& chartId,
+                                              std::shared_ptr<CancelToken> cancelToken = nullptr);
+    void FetchMarketChartPreviewAsync(const std::string& chartId,
+                                      Callback<CachedMediaResult> onComplete,
+                                      std::shared_ptr<CancelToken> cancelToken = nullptr);
     CloudSyncResult SyncCloudSave();
 
     // v1.4.0 Daily Challenge & Dan Badge
@@ -721,6 +753,15 @@ private:
         std::shared_ptr<CancelToken> activeToken;
     };
 
+    struct MediaCacheState;
+
+    std::filesystem::path ResolveUserDir() const;
+    std::shared_ptr<DiskLruCache> GetOrCreateCoverCache();
+    std::shared_ptr<DiskLruCache> GetOrCreatePreviewCache();
+    CachedMediaResult FetchMarketMediaCached(const std::string& chartId,
+                                             bool isCover,
+                                             const std::shared_ptr<CancelToken>& cancelToken);
+
     sakura::core::AuthStore& MutableAuthStore() const;
     OnlineCache& MutableOnlineCache() const;
     OfflineQueue& MutableOfflineQueue() const;
@@ -806,6 +847,11 @@ private:
     std::atomic<int>                         m_httpSmoothedRttMs{ -1 };
     std::atomic<bool>                        m_wsConnectScheduled{ false };
     std::atomic<bool>                        m_latencyProbeScheduled{ false };
+
+    std::filesystem::path                    m_userDir;
+    std::filesystem::path                    m_isolatedUserDir;
+    mutable std::mutex                       m_mediaCacheMutex;
+    std::unique_ptr<MediaCacheState>         m_mediaCacheState;
 };
 
 } // namespace sakura::net

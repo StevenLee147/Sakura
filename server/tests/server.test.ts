@@ -14,7 +14,7 @@ import { DEFAULT_JWT_TTL_SEC, hashRefreshToken, REFRESH_TOKEN_TTL_SEC, verifyJwt
 import { resolveJwtSecret } from "../src/index.js";
 import { computeChartRating, PostgresCompatibleAdapter, SqliteStorageAdapter } from "../src/storage/index.js";
 import { createArenaWsHub, LIVE_SCORE_THROTTLE_MS, WS_MAGIC_GUID } from "../src/ws_hub.js";
-import { createStoreZipArchive } from "../src/zip_validator.js";
+import { createStoreZipArchive, extractSakuraMediaAssets } from "../src/zip_validator.js";
 
 test("Sakura Online Server v1.1.0 Auth, Anti-Cheat Scores, Leaderboards & Replays", async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "sakura-srv-test-"));
@@ -3625,5 +3625,503 @@ test("Sakura Online Server v3.2.0 Native RFC 6455 WebSocket Hub, Ping/Pong, Thro
     await new Promise<void>((resolve) => server.close(() => resolve()));
     storage.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("Sakura Online Server v3.3.0 Market Cover/Preview Extraction, ETag 304, Lazy Backfill & HTTP Range 206/416/If-Range", async () => {
+  const testBaseDir = path.dirname(fileURLToPath(import.meta.url));
+  const tmpDir = fs.mkdtempSync(path.join(testBaseDir, ".sakura-srv-v330-"));
+  const legacyDir = fs.mkdtempSync(path.join(testBaseDir, ".sakura-srv-v330-legacy-"));
+  const storage = new SqliteStorageAdapter(tmpDir);
+  const app = createApp({
+    storage,
+    jwtSecret: "v330-market-streaming-range-secret",
+    serverVersion: "v3.3.0",
+  });
+
+  const makeSyntheticPng = (extraLen = 128): Buffer => {
+    const header = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const payload = Buffer.alloc(extraLen);
+    for (let i = 0; i < extraLen; i++) payload[i] = (i * 37 + 13) & 0xff;
+    return Buffer.concat([header, payload]);
+  };
+
+  const makeSyntheticJpeg = (extraLen = 96): Buffer => {
+    const header = Buffer.from([0xff, 0xd8, 0xff, 0xe0]);
+    const payload = Buffer.alloc(extraLen, 0xa5);
+    return Buffer.concat([header, payload]);
+  };
+
+  const makeSyntheticWebp = (extraLen = 64): Buffer => {
+    const header = Buffer.alloc(12);
+    header.write("RIFF", 0, "ascii");
+    header.writeUInt32LE(4 + extraLen, 4);
+    header.write("WEBP", 8, "ascii");
+    return Buffer.concat([header, Buffer.alloc(extraLen, 0x5a)]);
+  };
+
+  const makeSyntheticOgg = (extraLen = 2048): Buffer => {
+    const header = Buffer.from("OggS", "ascii");
+    const payload = Buffer.alloc(extraLen);
+    for (let i = 0; i < extraLen; i++) payload[i] = (i * 73 + 29) & 0xff;
+    return Buffer.concat([header, payload]);
+  };
+
+  const makeSyntheticFlac = (extraLen = 512): Buffer =>
+    Buffer.concat([Buffer.from("fLaC", "ascii"), Buffer.alloc(extraLen, 0x33)]);
+
+  const makeSyntheticMp3 = (extraLen = 512): Buffer =>
+    Buffer.concat([Buffer.from([0x49, 0x44, 0x33, 0x04, 0x00]), Buffer.alloc(extraLen, 0x77)]);
+
+  const makeSyntheticWav = (extraLen = 1024): Buffer => {
+    const header = Buffer.alloc(12);
+    header.write("RIFF", 0, "ascii");
+    header.writeUInt32LE(4 + extraLen, 4);
+    header.write("WAVE", 8, "ascii");
+    const payload = Buffer.alloc(extraLen);
+    for (let i = 0; i < extraLen; i++) payload[i] = (i * 19 + 7) & 0xff;
+    return Buffer.concat([header, payload]);
+  };
+
+  let legacyStorage: SqliteStorageAdapter | null = null;
+
+  try {
+    // 1. Direct unit checks on extractSakuraMediaAssets (subfolder info.json, WebP/FLAC/MP3/JPEG, spoofed magic & size cap)
+    const webpBytes = makeSyntheticWebp(80);
+    const flacBytes = makeSyntheticFlac(320);
+    const nestedZip = createStoreZipArchive({
+      "sakura_sub/info.json": JSON.stringify({
+        id: "nested_webp_flac",
+        title: "Nested WebP FLAC",
+        bpm: 160,
+        cover_image: "jacket.webp",
+        preview_file: "snippet.flac",
+        preview_start_ms: 42500,
+        difficulties: [{ name: "Hard", level: 8.0, chart_file: "hard.json" }],
+      }),
+      "sakura_sub/hard.json": JSON.stringify({
+        keyboard_notes: [{ lane: 0, time: 500, duration: 0 }],
+        mouse_notes: [],
+      }),
+      "sakura_sub/jacket.webp": webpBytes,
+      "sakura_sub/snippet.flac": flacBytes,
+    });
+    const extractedNested = extractSakuraMediaAssets(nestedZip);
+    assert.ok(extractedNested.cover);
+    assert.equal(extractedNested.cover.mimeType, "image/webp");
+    assert.equal(extractedNested.cover.extension, ".webp");
+    assert.match(extractedNested.cover.etag, /^"[0-9a-f]{32}"$/);
+    assert.deepEqual(extractedNested.cover.buffer, webpBytes);
+    assert.ok(extractedNested.preview);
+    assert.equal(extractedNested.preview.mimeType, "audio/flac");
+    assert.equal(extractedNested.preview.extension, ".flac");
+    assert.equal(extractedNested.previewStartMs, 42500);
+
+    const mp3FallbackZip = createStoreZipArchive({
+      "info.json": JSON.stringify({
+        id: "fallback_mp3",
+        title: "Fallback MP3",
+        bpm: 140,
+        cover: "../unsafe_escape.png",
+        preview_time_ms: 15000,
+        difficulties: [{ name: "Normal", level: 5.0, chart_file: "normal.json" }],
+      }),
+      "normal.json": JSON.stringify({ keyboard_notes: [{ lane: 1, time: 300, duration: 0 }], mouse_notes: [] }),
+      "bg.jpg": makeSyntheticJpeg(60),
+      "music.mp3": makeSyntheticMp3(240),
+    });
+    const extractedFb = extractSakuraMediaAssets(mp3FallbackZip);
+    assert.equal(extractedFb.cover?.mimeType, "image/jpeg");
+    assert.equal(extractedFb.cover?.extension, ".jpg");
+    assert.equal(extractedFb.preview?.mimeType, "audio/mpeg");
+    assert.equal(extractedFb.preview?.extension, ".mp3");
+    assert.equal(extractedFb.previewStartMs, 15000);
+
+    const spoofedAndOversizeZip = createStoreZipArchive({
+      "info.json": JSON.stringify({
+        id: "spoofed_media",
+        title: "Spoofed Media",
+        bpm: 130,
+        difficulties: [{ name: "Normal", level: 4.0, chart_file: "normal.json" }],
+      }),
+      "normal.json": JSON.stringify({ keyboard_notes: [{ lane: 0, time: 200, duration: 0 }], mouse_notes: [] }),
+      "cover.png": makeSyntheticPng(8 * 1024 * 1024 + 32),
+      "cover.jpg": Buffer.from("<script>not-a-jpeg</script>", "utf8"),
+      "preview.ogg": Buffer.from("NOT_OGG_PAYLOAD", "utf8"),
+    });
+    const extractedSpoof = extractSakuraMediaAssets(spoofedAndOversizeZip);
+    assert.equal(extractedSpoof.cover, null);
+    assert.equal(extractedSpoof.preview, null);
+
+    // 2. Register user & upload chart with PNG cover + OGG preview, plus a bare chart without media
+    const regRes = await app.request("/api/v1/auth/register", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username: "CharterV330", password: "sakura_v330_secret" }),
+    });
+    assert.equal(regRes.status, 201);
+    const { token } = (await regRes.json()) as { token: string };
+
+    const coverPng = makeSyntheticPng(512);
+    const previewOgg = makeSyntheticOgg(2400);
+    const expectedCoverEtag = `"${crypto.createHash("sha256").update(coverPng).digest("hex").slice(0, 32)}"`;
+    const expectedPreviewEtag = `"${crypto.createHash("sha256").update(previewOgg).digest("hex").slice(0, 32)}"`;
+
+    const richZip = createStoreZipArchive({
+      "info.json": JSON.stringify({
+        id: "sakura_stream_v330",
+        title: "Sakura Stream v3.3",
+        artist: "Sakura Synth",
+        charter: "CharterV330",
+        bpm: 182,
+        cover: "cover.png",
+        music: "audio.ogg",
+        preview_start_ms: 18500,
+        difficulties: [{ name: "Expert", level: 12.4, chart_file: "expert.json" }],
+      }),
+      "expert.json": JSON.stringify({
+        version: 3,
+        keyboard_notes: [
+          { lane: 0, time: 400, duration: 0 },
+          { lane: 2, time: 650, duration: 150 },
+          { lane: 3, time: 950, duration: 0 },
+        ],
+        mouse_notes: [{ time: 800, x: 0.4, y: 0.6, slider_duration: 0 }],
+      }),
+      "cover.png": coverPng,
+      "audio.ogg": previewOgg,
+    });
+    const richZipSha = crypto.createHash("sha256").update(richZip).digest("hex");
+
+    const upRich = await app.request("/api/v1/charts", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/octet-stream" },
+      body: new Uint8Array(richZip),
+    });
+    assert.equal(upRich.status, 201);
+    const upRichJson = (await upRich.json()) as {
+      chart: {
+        id: string;
+        has_cover: boolean;
+        cover_url: string;
+        has_preview: boolean;
+        preview_url: string;
+        preview_start_ms: number;
+      };
+    };
+    assert.equal(upRichJson.chart.id, "sakura_stream_v330");
+    assert.equal(upRichJson.chart.has_cover, true);
+    assert.equal(upRichJson.chart.cover_url, "/api/v1/market/charts/sakura_stream_v330/cover");
+    assert.equal(upRichJson.chart.has_preview, true);
+    assert.equal(upRichJson.chart.preview_url, "/api/v1/market/charts/sakura_stream_v330/preview");
+    assert.equal(upRichJson.chart.preview_start_ms, 18500);
+    assert.equal(
+      fs.existsSync(path.join(tmpDir, "market_media", "sakura_stream_v330", "cover.png")),
+      true
+    );
+    assert.equal(
+      fs.existsSync(path.join(tmpDir, "market_media", "sakura_stream_v330", "preview.ogg")),
+      true
+    );
+
+    const bareZip = createStoreZipArchive({
+      "info.json": JSON.stringify({
+        id: "bare_chart_v330",
+        title: "Bare Chart",
+        bpm: 120,
+        difficulties: [{ name: "Normal", level: 3.5, chart_file: "normal.json" }],
+      }),
+      "normal.json": JSON.stringify({
+        keyboard_notes: [{ lane: 1, time: 500, duration: 0 }],
+        mouse_notes: [],
+      }),
+    });
+    const upBare = await app.request("/api/v1/charts", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/octet-stream" },
+      body: new Uint8Array(bareZip),
+    });
+    assert.equal(upBare.status, 201);
+    const upBareJson = (await upBare.json()) as {
+      chart: { has_cover: boolean; cover_url: string; has_preview: boolean; preview_url: string; preview_start_ms: number };
+    };
+    assert.equal(upBareJson.chart.has_cover, false);
+    assert.equal(upBareJson.chart.cover_url, "");
+    assert.equal(upBareJson.chart.has_preview, false);
+    assert.equal(upBareJson.chart.preview_url, "");
+    assert.equal(upBareJson.chart.preview_start_ms, 0);
+
+    assert.equal((await app.request("/api/v1/market/charts/bare_chart_v330/cover")).status, 404);
+    assert.equal((await app.request("/api/v1/market/charts/bare_chart_v330/preview")).status, 404);
+    assert.equal((await app.request("/api/v1/market/charts/no_such_chart/cover")).status, 404);
+    assert.equal((await app.request("/api/v1/market/charts/no_such_chart/preview")).status, 404);
+    assert.equal((await app.request("/api/v1/market/charts/no_such_chart/download")).status, 404);
+
+    // 3. Cover endpoint 200 binary + ETag 304 Not Modified
+    const cov200 = await app.request("/api/v1/market/charts/sakura_stream_v330/cover");
+    assert.equal(cov200.status, 200);
+    assert.equal(cov200.headers.get("Content-Type"), "image/png");
+    assert.equal(cov200.headers.get("Content-Length"), String(coverPng.length));
+    assert.equal(cov200.headers.get("ETag"), expectedCoverEtag);
+    assert.equal(
+      cov200.headers.get("Cache-Control"),
+      "public, max-age=86400, stale-while-revalidate=604800"
+    );
+    assert.deepEqual(Buffer.from(await cov200.arrayBuffer()), coverPng);
+
+    const cov304 = await app.request("/api/v1/market/charts/sakura_stream_v330/cover", {
+      headers: { "If-None-Match": expectedCoverEtag },
+    });
+    assert.equal(cov304.status, 304);
+    assert.equal(cov304.headers.get("ETag"), expectedCoverEtag);
+    assert.equal(
+      cov304.headers.get("Cache-Control"),
+      "public, max-age=86400, stale-while-revalidate=604800"
+    );
+    assert.equal((await cov304.arrayBuffer()).byteLength, 0);
+
+    // 4. Preview endpoint 200, ETag 304, Range 206 & 416
+    const prev200 = await app.request("/api/v1/market/charts/sakura_stream_v330/preview");
+    assert.equal(prev200.status, 200);
+    assert.equal(prev200.headers.get("Content-Type"), "audio/ogg");
+    assert.equal(prev200.headers.get("Accept-Ranges"), "bytes");
+    assert.equal(prev200.headers.get("ETag"), expectedPreviewEtag);
+    assert.equal(prev200.headers.get("Content-Length"), String(previewOgg.length));
+    assert.deepEqual(Buffer.from(await prev200.arrayBuffer()), previewOgg);
+
+    const prev304 = await app.request("/api/v1/market/charts/sakura_stream_v330/preview", {
+      headers: { "If-None-Match": `W/${expectedPreviewEtag}` },
+    });
+    assert.equal(prev304.status, 304);
+    assert.equal((await prev304.arrayBuffer()).byteLength, 0);
+
+    const prev206 = await app.request("/api/v1/market/charts/sakura_stream_v330/preview", {
+      headers: { Range: "bytes=0-255" },
+    });
+    assert.equal(prev206.status, 206);
+    assert.equal(prev206.headers.get("Content-Range"), `bytes 0-255/${previewOgg.length}`);
+    assert.equal(prev206.headers.get("Content-Length"), "256");
+    assert.deepEqual(Buffer.from(await prev206.arrayBuffer()), previewOgg.subarray(0, 256));
+
+    const prev416 = await app.request("/api/v1/market/charts/sakura_stream_v330/preview", {
+      headers: { Range: `bytes=${previewOgg.length + 100}-` },
+    });
+    assert.equal(prev416.status, 416);
+    assert.equal(prev416.headers.get("Content-Range"), `bytes */${previewOgg.length}`);
+
+    // 5. Download endpoints (/api/v1/market/charts/:id/download & /api/v1/charts/:id/download): HEAD, 416, 206 chunks, suffix, If-Range
+    const getDownloadsCount = async (): Promise<number> => {
+      const dRes = await app.request("/api/v1/charts/sakura_stream_v330");
+      const dJson = (await dRes.json()) as { chart: { downloads: number } };
+      return dJson.chart.downloads;
+    };
+
+    for (const dlPath of [
+      "/api/v1/market/charts/sakura_stream_v330/download",
+      "/api/v1/charts/sakura_stream_v330/download",
+    ]) {
+      const headRes = await app.request(dlPath, { method: "HEAD" });
+      assert.equal(headRes.status, 200);
+      assert.equal(headRes.headers.get("Accept-Ranges"), "bytes");
+      assert.equal(headRes.headers.get("ETag"), `"${richZipSha}"`);
+      assert.equal(headRes.headers.get("X-Sakura-Sha256"), richZipSha);
+      assert.equal(headRes.headers.get("Content-Type"), "application/octet-stream");
+      assert.equal(
+        headRes.headers.get("Content-Disposition"),
+        'attachment; filename="sakura_stream_v330.sakura"'
+      );
+      assert.equal(headRes.headers.get("Content-Length"), String(richZip.length));
+      assert.equal((await headRes.arrayBuffer()).byteLength, 0);
+    }
+    assert.equal(await getDownloadsCount(), 0, "HEAD must not increment downloads");
+
+    for (const badRange of [
+      `bytes=${richZip.length}-`,
+      "bytes=500-200",
+      "bytes=0-10, 20-30",
+      "items=0-64",
+      "bytes=-0",
+    ]) {
+      const r416 = await app.request("/api/v1/market/charts/sakura_stream_v330/download", {
+        headers: { Range: badRange },
+      });
+      assert.equal(r416.status, 416, `Expected 416 for Range: ${badRange}`);
+      assert.equal(r416.headers.get("Content-Range"), `bytes */${richZip.length}`);
+    }
+    assert.equal(await getDownloadsCount(), 0, "416 must not increment downloads");
+
+    const cut1 = 350;
+    const cut2 = 900;
+    const part1 = await app.request("/api/v1/market/charts/sakura_stream_v330/download", {
+      headers: { Range: `bytes=0-${cut1 - 1}` },
+    });
+    assert.equal(part1.status, 206);
+    assert.equal(part1.headers.get("Content-Range"), `bytes 0-${cut1 - 1}/${richZip.length}`);
+    assert.equal(part1.headers.get("Content-Length"), String(cut1));
+    assert.equal(await getDownloadsCount(), 1, "Range starting at 0 increments downloads once");
+
+    const part2 = await app.request("/api/v1/market/charts/sakura_stream_v330/download", {
+      headers: { Range: `bytes=${cut1}-${cut2 - 1}`, "If-Range": `"${richZipSha}"` },
+    });
+    assert.equal(part2.status, 206);
+    assert.equal(part2.headers.get("Content-Range"), `bytes ${cut1}-${cut2 - 1}/${richZip.length}`);
+    assert.equal(await getDownloadsCount(), 1, "Continuation Range (start > 0) must not increment downloads");
+
+    const part3 = await app.request("/api/v1/charts/sakura_stream_v330/download", {
+      headers: { Range: `bytes=${cut2}-`, "If-Range": richZipSha },
+    });
+    assert.equal(part3.status, 206);
+    assert.equal(
+      part3.headers.get("Content-Range"),
+      `bytes ${cut2}-${richZip.length - 1}/${richZip.length}`
+    );
+    assert.equal(await getDownloadsCount(), 1);
+
+    const reassembled = Buffer.concat([
+      Buffer.from(await part1.arrayBuffer()),
+      Buffer.from(await part2.arrayBuffer()),
+      Buffer.from(await part3.arrayBuffer()),
+    ]);
+    assert.equal(crypto.createHash("sha256").update(reassembled).digest("hex"), richZipSha);
+
+    const suffixRes = await app.request("/api/v1/charts/sakura_stream_v330/download", {
+      headers: { Range: "bytes=-128" },
+    });
+    assert.equal(suffixRes.status, 206);
+    assert.equal(
+      suffixRes.headers.get("Content-Range"),
+      `bytes ${richZip.length - 128}-${richZip.length - 1}/${richZip.length}`
+    );
+    assert.deepEqual(Buffer.from(await suffixRes.arrayBuffer()), richZip.subarray(richZip.length - 128));
+    assert.equal(await getDownloadsCount(), 1);
+
+    const staleIfRangeRes = await app.request("/api/v1/market/charts/sakura_stream_v330/download", {
+      headers: { Range: "bytes=200-499", "If-Range": '"stale_outdated_sha256"' },
+    });
+    assert.equal(staleIfRangeRes.status, 200);
+    assert.equal(staleIfRangeRes.headers.get("Content-Length"), String(richZip.length));
+    assert.deepEqual(Buffer.from(await staleIfRangeRes.arrayBuffer()), richZip);
+    assert.equal(await getDownloadsCount(), 2);
+
+    const fullDlRes = await app.request("/api/v1/market/charts/sakura_stream_v330/download");
+    assert.equal(fullDlRes.status, 200);
+    assert.equal(fullDlRes.headers.get("ETag"), `"${richZipSha}"`);
+    assert.equal(await getDownloadsCount(), 3);
+
+    // 6. SQLite pre-v3.3.0 schema migration idempotency & lazy backfill of legacy .sakura packages
+    fs.mkdirSync(path.join(legacyDir, "charts"), { recursive: true });
+    const preV33Db = new DatabaseSync(path.join(legacyDir, "online.db"));
+    preV33Db.exec(`
+      CREATE TABLE users (
+        id TEXT PRIMARY KEY,
+        username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+        password_hash TEXT NOT NULL,
+        is_guest INTEGER NOT NULL DEFAULT 0,
+        dan_badge TEXT NOT NULL DEFAULT '',
+        created_at INTEGER NOT NULL
+      );
+      CREATE TABLE market_charts (
+        id TEXT PRIMARY KEY,
+        chart_slug TEXT NOT NULL,
+        uploader_id TEXT NOT NULL,
+        uploader_name TEXT NOT NULL,
+        title TEXT NOT NULL,
+        artist TEXT NOT NULL,
+        charter TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        bpm REAL NOT NULL,
+        min_level REAL NOT NULL,
+        max_level REAL NOT NULL,
+        tags_json TEXT NOT NULL DEFAULT '[]',
+        difficulties_json TEXT NOT NULL DEFAULT '[]',
+        package_sha256 TEXT NOT NULL,
+        content_hash TEXT NOT NULL,
+        package_size INTEGER NOT NULL,
+        downloads INTEGER NOT NULL DEFAULT 0,
+        rating_sum INTEGER NOT NULL DEFAULT 0,
+        rating_count INTEGER NOT NULL DEFAULT 0,
+        rating_avg REAL NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        FOREIGN KEY(uploader_id) REFERENCES users(id)
+      );
+    `);
+    const legacyJpeg = makeSyntheticJpeg(200);
+    const legacyWav = makeSyntheticWav(900);
+    const legacyZip = createStoreZipArchive({
+      "info.json": JSON.stringify({
+        id: "legacy_bloom_v320",
+        title: "Legacy Bloom",
+        artist: "Old Composer",
+        charter: "LegacyAuthor",
+        bpm: 150,
+        background: "bg.jpg",
+        audio: "track.wav",
+        preview_start_ms: 9200,
+        difficulties: [{ name: "Hard", level: 7.5, chart_file: "hard.json" }],
+      }),
+      "hard.json": JSON.stringify({ keyboard_notes: [{ lane: 2, time: 600, duration: 0 }], mouse_notes: [] }),
+      "bg.jpg": legacyJpeg,
+      "track.wav": legacyWav,
+    });
+    fs.writeFileSync(path.join(legacyDir, "charts", "legacy_bloom_v320.sakura"), legacyZip);
+    const legacySha = crypto.createHash("sha256").update(legacyZip).digest("hex");
+    preV33Db.prepare("INSERT INTO users (id, username, password_hash, is_guest, dan_badge, created_at) VALUES ('u_leg', 'LegacyAuthor', '', 0, '', 1700000000)").run();
+    preV33Db.prepare(`
+      INSERT INTO market_charts (
+        id, chart_slug, uploader_id, uploader_name, title, artist, charter, description,
+        bpm, min_level, max_level, tags_json, difficulties_json, package_sha256,
+        content_hash, package_size, downloads, rating_sum, rating_count, rating_avg, created_at, updated_at
+      ) VALUES (
+        'legacy_bloom_v320', 'legacy_bloom_v320', 'u_leg', 'LegacyAuthor', 'Legacy Bloom', 'Old Composer', 'LegacyAuthor', '',
+        150, 7.5, 7.5, '[]', '[{"name":"Hard","level":7.5,"chartFile":"hard.json","noteCount":1}]',
+        ?, 'hash_leg', ?, 0, 0, 0, 0, 1700000000, 1700000000
+      )
+    `).run(legacySha, legacyZip.length);
+    preV33Db.close();
+
+    const firstMig = new SqliteStorageAdapter(legacyDir);
+    firstMig.close();
+    legacyStorage = new SqliteStorageAdapter(legacyDir);
+    const legacyApp = createApp({ storage: legacyStorage, jwtSecret: "legacy-secret", serverVersion: "v3.3.0" });
+
+    assert.equal(
+      fs.existsSync(path.join(legacyDir, "market_media", "legacy_bloom_v320", "cover.jpg")),
+      false
+    );
+
+    const legCovRes = await legacyApp.request("/api/v1/market/charts/legacy_bloom_v320/cover");
+    assert.equal(legCovRes.status, 200);
+    assert.equal(legCovRes.headers.get("Content-Type"), "image/jpeg");
+    assert.deepEqual(Buffer.from(await legCovRes.arrayBuffer()), legacyJpeg);
+    assert.equal(
+      fs.existsSync(path.join(legacyDir, "market_media", "legacy_bloom_v320", "cover.jpg")),
+      true
+    );
+    assert.equal(
+      fs.existsSync(path.join(legacyDir, "market_media", "legacy_bloom_v320", "preview.wav")),
+      true
+    );
+
+    const legPrevRes = await legacyApp.request("/api/v1/market/charts/legacy_bloom_v320/preview");
+    assert.equal(legPrevRes.status, 200);
+    assert.equal(legPrevRes.headers.get("Content-Type"), "audio/wav");
+    assert.deepEqual(Buffer.from(await legPrevRes.arrayBuffer()), legacyWav);
+
+    const legMetaRes = await legacyApp.request("/api/v1/charts/legacy_bloom_v320");
+    assert.equal(legMetaRes.status, 200);
+    const legMetaJson = (await legMetaRes.json()) as {
+      chart: { has_cover: boolean; cover_url: string; has_preview: boolean; preview_url: string; preview_start_ms: number };
+    };
+    assert.equal(legMetaJson.chart.has_cover, true);
+    assert.equal(legMetaJson.chart.cover_url, "/api/v1/market/charts/legacy_bloom_v320/cover");
+    assert.equal(legMetaJson.chart.has_preview, true);
+    assert.equal(legMetaJson.chart.preview_url, "/api/v1/market/charts/legacy_bloom_v320/preview");
+    assert.equal(legMetaJson.chart.preview_start_ms, 9200);
+  } finally {
+    legacyStorage?.close();
+    storage.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(legacyDir, { recursive: true, force: true });
   }
 });

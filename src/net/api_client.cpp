@@ -443,6 +443,13 @@ ArenaRoomState ParseArenaRoomStateJson(const nlohmann::json& r)
 }
 }
 
+struct APIClient::MediaCacheState
+{
+    std::filesystem::path         userDir;
+    std::shared_ptr<DiskLruCache> coverCache;
+    std::shared_ptr<DiskLruCache> previewCache;
+};
+
 APIClient& APIClient::GetInstance()
 {
     static APIClient instance(SingletonTag{});
@@ -465,13 +472,15 @@ APIClient::APIClient(std::shared_ptr<IHttpTransport> transport,
     namespace fs = std::filesystem;
     if (!authStorePath.empty())
     {
-        m_ownedAuthStore = std::make_shared<sakura::core::AuthStore>(authStorePath);
+        m_ownedAuthStore  = std::make_shared<sakura::core::AuthStore>(authStorePath);
+        m_isolatedUserDir = fs::path(authStorePath).parent_path();
     }
     else if (!m_customQueuePath.empty())
     {
         const fs::path qPath(m_customQueuePath);
         const fs::path derived = qPath.parent_path() / (qPath.stem().string() + "_auth.json");
-        m_ownedAuthStore = std::make_shared<sakura::core::AuthStore>(derived.string());
+        m_ownedAuthStore  = std::make_shared<sakura::core::AuthStore>(derived.string());
+        m_isolatedUserDir = qPath.parent_path();
     }
     else
     {
@@ -488,6 +497,7 @@ APIClient::APIClient(std::shared_ptr<IHttpTransport> transport,
         m_isolatedAuthStorePath    = (tmpDir / (prefix + "_auth.json")).string();
         m_isolatedCachePath        = (tmpDir / (prefix + "_cache.json")).string();
         m_isolatedQueuePath        = (tmpDir / (prefix + "_queue.json")).string();
+        m_isolatedUserDir          = tmpDir / (prefix + "_user");
         m_cleanupIsolatedAuthStore = true;
         m_ownedAuthStore           = std::make_shared<sakura::core::AuthStore>(m_isolatedAuthStorePath);
     }
@@ -498,6 +508,8 @@ APIClient::APIClient(std::shared_ptr<IHttpTransport> transport,
         const fs::path derivedCache = qPath.parent_path() / (qPath.stem().string() + "_online_cache.json");
         m_ownedOnlineCache  = std::make_shared<OnlineCache>(derivedCache.string());
         m_ownedOfflineQueue = std::make_shared<OfflineQueue>(m_customQueuePath, m_customQueuePath);
+        if (m_isolatedUserDir.empty())
+            m_isolatedUserDir = qPath.parent_path();
     }
     else if (!authStorePath.empty())
     {
@@ -522,6 +534,10 @@ APIClient::APIClient(std::shared_ptr<IHttpTransport> transport,
 APIClient::~APIClient()
 {
     Shutdown();
+    {
+        std::lock_guard cacheLock(m_mediaCacheMutex);
+        m_mediaCacheState.reset();
+    }
     m_ownedOnlineCache.reset();
     m_ownedOfflineQueue.reset();
     m_ownedAuthStore.reset();
@@ -534,6 +550,8 @@ APIClient::~APIClient()
             std::filesystem::remove(m_isolatedCachePath, ec);
         if (!m_isolatedQueuePath.empty())
             std::filesystem::remove(m_isolatedQueuePath, ec);
+        if (!m_isolatedUserDir.empty())
+            std::filesystem::remove_all(m_isolatedUserDir, ec);
     }
 }
 
@@ -1183,6 +1201,93 @@ std::string APIClient::GetServerUrl() const
 {
     std::lock_guard lock(m_stateMutex);
     return m_serverUrl;
+}
+
+void APIClient::SetUserDir(const std::filesystem::path& userDir)
+{
+    {
+        std::lock_guard lock(m_stateMutex);
+        m_userDir = userDir;
+    }
+    std::lock_guard cacheLock(m_mediaCacheMutex);
+    m_mediaCacheState.reset();
+}
+
+std::filesystem::path APIClient::GetUserDir() const
+{
+    return ResolveUserDir();
+}
+
+std::filesystem::path APIClient::ResolveUserDir() const
+{
+    {
+        std::lock_guard lock(m_stateMutex);
+        if (!m_userDir.empty())
+            return m_userDir;
+    }
+
+    const std::string pathsRoot = sakura::core::Paths::User();
+    if (!pathsRoot.empty() && pathsRoot != ".")
+    {
+        const std::u8string u8(reinterpret_cast<const char8_t*>(pathsRoot.data()), pathsRoot.size());
+        return std::filesystem::path(u8);
+    }
+
+    if (m_ownedAuthStore != nullptr && !m_isolatedUserDir.empty())
+    {
+        return m_isolatedUserDir;
+    }
+
+    if (pathsRoot.empty())
+        return std::filesystem::path(".");
+    const std::u8string u8(reinterpret_cast<const char8_t*>(pathsRoot.data()), pathsRoot.size());
+    return std::filesystem::path(u8);
+}
+
+std::shared_ptr<DiskLruCache> APIClient::GetOrCreateCoverCache()
+{
+    const std::filesystem::path userDir = ResolveUserDir();
+    std::lock_guard lock(m_mediaCacheMutex);
+    if (!m_mediaCacheState || m_mediaCacheState->userDir != userDir || !m_mediaCacheState->coverCache)
+    {
+        const bool dirChanged = (!m_mediaCacheState || m_mediaCacheState->userDir != userDir);
+        if (!m_mediaCacheState)
+            m_mediaCacheState = std::make_unique<MediaCacheState>();
+        if (dirChanged)
+        {
+            m_mediaCacheState->userDir = userDir;
+            m_mediaCacheState->previewCache.reset();
+        }
+        DiskLruCacheConfig cfg;
+        cfg.cacheDir      = userDir / "cache" / "market_covers";
+        cfg.maxEntries    = 256;
+        cfg.maxTotalBytes = 64ULL * 1024ULL * 1024ULL;
+        m_mediaCacheState->coverCache = std::make_shared<DiskLruCache>(std::move(cfg));
+    }
+    return m_mediaCacheState->coverCache;
+}
+
+std::shared_ptr<DiskLruCache> APIClient::GetOrCreatePreviewCache()
+{
+    const std::filesystem::path userDir = ResolveUserDir();
+    std::lock_guard lock(m_mediaCacheMutex);
+    if (!m_mediaCacheState || m_mediaCacheState->userDir != userDir || !m_mediaCacheState->previewCache)
+    {
+        const bool dirChanged = (!m_mediaCacheState || m_mediaCacheState->userDir != userDir);
+        if (!m_mediaCacheState)
+            m_mediaCacheState = std::make_unique<MediaCacheState>();
+        if (dirChanged)
+        {
+            m_mediaCacheState->userDir = userDir;
+            m_mediaCacheState->coverCache.reset();
+        }
+        DiskLruCacheConfig cfg;
+        cfg.cacheDir      = userDir / "cache" / "market_previews";
+        cfg.maxEntries    = 96;
+        cfg.maxTotalBytes = 192ULL * 1024ULL * 1024ULL;
+        m_mediaCacheState->previewCache = std::make_shared<DiskLruCache>(std::move(cfg));
+    }
+    return m_mediaCacheState->previewCache;
 }
 
 bool APIClient::IsAuthenticated() const
@@ -3414,27 +3519,49 @@ sakura::game::Grade ParseGradeStr(const std::string& s)
 MarketChartItem ParseMarketChartJson(const nlohmann::json& j)
 {
     MarketChartItem item;
-    item.id            = j.value("id", "");
-    item.chartSlug     = j.value("chart_slug", item.id);
-    item.uploaderId    = j.value("uploader_id", "");
-    item.uploaderName  = j.value("uploader_name", "Unknown");
-    item.title         = j.value("title", "Untitled");
-    item.artist        = j.value("artist", "Unknown");
-    item.charter       = j.value("charter", "Unknown");
-    item.description   = j.value("description", "");
-    item.bpm           = j.value("bpm", 120.0f);
-    item.minLevel      = j.value("min_level", 1.0f);
-    item.maxLevel      = j.value("max_level", 1.0f);
-    item.packageSha256 = j.value("package_sha256", "");
-    item.contentHash   = j.value("content_hash", "");
-    item.packageSize   = static_cast<std::size_t>(j.value("package_size", 0ULL));
-    item.downloads     = j.value("downloads", 0);
-    item.ratingAvg     = j.value("rating_avg", 0.0);
-    item.ratingCount   = j.value("rating_count", 0);
+    if (!j.is_object())
+        return item;
+
+    item.id            = SafeJsonStringOr(j, "id", "");
+    item.chartSlug     = SafeJsonStringOr(j, "chart_slug", item.id);
+    item.uploaderId    = SafeJsonStringOr(j, "uploader_id", "");
+    item.uploaderName  = SafeJsonStringOr(j, "uploader_name", "Unknown");
+    item.title         = SafeJsonStringOr(j, "title", "Untitled");
+    item.artist        = SafeJsonStringOr(j, "artist", "Unknown");
+    item.charter       = SafeJsonStringOr(j, "charter", "Unknown");
+    item.description   = SafeJsonStringOr(j, "description", "");
+    item.bpm           = JsonFloatOr(j, "bpm", 120.0f);
+    item.minLevel      = JsonFloatOr(j, "min_level", 1.0f);
+    item.maxLevel      = JsonFloatOr(j, "max_level", 1.0f);
+    item.packageSha256 = SafeJsonStringOr(j, "package_sha256", "");
+    item.contentHash   = SafeJsonStringOr(j, "content_hash", "");
+    const long long rawPkgSize = JsonInt64Or(j, "package_size", 0LL);
+    item.packageSize   = static_cast<std::size_t>(std::max(0LL, rawPkgSize));
+    item.downloads     = JsonIntOr(j, "downloads", 0);
+    item.ratingAvg     = (j.contains("rating_avg") && j["rating_avg"].is_number())
+        ? j["rating_avg"].get<double>()
+        : 0.0;
+    item.ratingCount   = JsonIntOr(j, "rating_count", 0);
     if (j.contains("my_rating") && j["my_rating"].is_number_integer())
         item.myRating = j["my_rating"].get<int>();
-    item.createdAt     = j.value("created_at", 0LL);
-    item.updatedAt     = j.value("updated_at", 0LL);
+    item.createdAt     = JsonInt64Or(j, "created_at", 0LL);
+    item.updatedAt     = JsonInt64Or(j, "updated_at", 0LL);
+
+    item.hasCover = j.contains("has_cover")
+        ? JsonBoolOr(j, "has_cover", false)
+        : JsonBoolOr(j, "hasCover", false);
+    item.coverUrl = j.contains("cover_url")
+        ? SafeJsonStringOr(j, "cover_url", "")
+        : SafeJsonStringOr(j, "coverUrl", "");
+    item.hasPreview = j.contains("has_preview")
+        ? JsonBoolOr(j, "has_preview", false)
+        : JsonBoolOr(j, "hasPreview", false);
+    item.previewUrl = j.contains("preview_url")
+        ? SafeJsonStringOr(j, "preview_url", "")
+        : SafeJsonStringOr(j, "previewUrl", "");
+    item.previewStartMs = std::max(0, j.contains("preview_start_ms")
+        ? JsonIntOr(j, "preview_start_ms", 0)
+        : JsonIntOr(j, "previewStartMs", 0));
 
     if (j.contains("tags") && j["tags"].is_array())
     {
@@ -3445,11 +3572,12 @@ MarketChartItem ParseMarketChartJson(const nlohmann::json& j)
     {
         for (const auto& d : j["difficulties"])
         {
+            if (!d.is_object()) continue;
             MarketDifficultyInfo di;
-            di.name      = d.value("name", "Normal");
-            di.level     = d.value("level", 1.0f);
-            di.chartFile = d.value("chart_file", "");
-            di.noteCount = d.value("note_count", 0);
+            di.name      = SafeJsonStringOr(d, "name", "Normal");
+            di.level     = JsonFloatOr(d, "level", 1.0f);
+            di.chartFile = SafeJsonStringOr(d, "chart_file", "");
+            di.noteCount = JsonIntOr(d, "note_count", 0);
             item.difficulties.push_back(std::move(di));
         }
     }
@@ -3466,6 +3594,71 @@ std::string SanitizeFolderSlug(std::string raw)
             c = '_';
     }
     return raw;
+}
+
+std::string PathToUtf8String(const std::filesystem::path& p)
+{
+    const auto u8 = p.u8string();
+    return std::string(reinterpret_cast<const char*>(u8.data()), u8.size());
+}
+
+std::string NormalizeMimeType(std::string_view rawContentType)
+{
+    const std::size_t semi = rawContentType.find(';');
+    if (semi != std::string_view::npos)
+        rawContentType = rawContentType.substr(0, semi);
+    while (!rawContentType.empty() && std::isspace(static_cast<unsigned char>(rawContentType.front())))
+        rawContentType.remove_prefix(1);
+    while (!rawContentType.empty() && std::isspace(static_cast<unsigned char>(rawContentType.back())))
+        rawContentType.remove_suffix(1);
+    return ToLowerCopy(std::string(rawContentType));
+}
+
+std::string ResolveCoverExtension(std::string_view normalizedMime)
+{
+    if (normalizedMime == "image/png")
+        return ".png";
+    if (normalizedMime == "image/jpeg" || normalizedMime == "image/jpg")
+        return ".jpg";
+    if (normalizedMime == "image/webp")
+        return ".webp";
+    return ".img";
+}
+
+std::string ResolvePreviewExtension(std::string_view normalizedMime)
+{
+    if (normalizedMime == "audio/ogg" || normalizedMime == "application/ogg")
+        return ".ogg";
+    if (normalizedMime == "audio/mpeg" || normalizedMime == "audio/mp3")
+        return ".mp3";
+    if (normalizedMime == "audio/wav" || normalizedMime == "audio/x-wav" || normalizedMime == "audio/wave")
+        return ".wav";
+    if (normalizedMime == "audio/flac" || normalizedMime == "audio/x-flac")
+        return ".flac";
+    return ".ogg";
+}
+
+bool HasPartMetaForUrl(const std::filesystem::path& destPath, const std::string& targetUrl)
+{
+    std::filesystem::path partPath = destPath;
+    partPath += ".part";
+    std::filesystem::path metaPath = destPath;
+    metaPath += ".part.meta";
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(partPath, ec) || !std::filesystem::is_regular_file(metaPath, ec))
+        return false;
+    try
+    {
+        std::ifstream ifs(metaPath, std::ios::binary);
+        if (!ifs)
+            return false;
+        const auto j = nlohmann::json::parse(ifs);
+        return j.is_object() && SafeJsonStringOr(j, "url", "") == targetUrl;
+    }
+    catch (...)
+    {
+        return false;
+    }
 }
 }
 
@@ -3488,12 +3681,16 @@ MarketInstallState APIClient::GetInstalledMarketState(const MarketChartItem& ite
         {
             std::ifstream ifs(metaFile);
             const auto meta = nlohmann::json::parse(ifs);
-            if (meta.value("market_id", "") == item.id)
+            if (SafeJsonStringOr(meta, "market_id", "") == item.id)
             {
                 if (outInstalledChartId)
-                    *outInstalledChartId = meta.value("local_chart_id", item.chartSlug);
-                const std::string localSha = ToLowerCopy(meta.value("package_sha256", ""));
+                    *outInstalledChartId = SafeJsonStringOr(meta, "local_chart_id", item.chartSlug);
+                const std::string localSha = ToLowerCopy(SafeJsonStringOr(meta, "package_sha256", ""));
                 if (!item.packageSha256.empty() && localSha != ToLowerCopy(item.packageSha256))
+                    return MarketInstallState::UpdateAvailable;
+                const std::string localContentHash = ToLowerCopy(SafeJsonStringOr(meta, "content_hash", ""));
+                if (item.packageSha256.empty() && !item.contentHash.empty() &&
+                    !localContentHash.empty() && localContentHash != ToLowerCopy(item.contentHash))
                     return MarketInstallState::UpdateAvailable;
                 return MarketInstallState::Installed;
             }
@@ -3691,6 +3888,153 @@ MarketListResult APIClient::FetchMarketCharts(const MarketQuery& query)
     return FetchMarketChartsInternal(query, nullptr);
 }
 
+CachedMediaResult APIClient::FetchMarketMediaCached(const std::string& chartId,
+                                                   bool isCover,
+                                                   const std::shared_ptr<CancelToken>& cancelToken)
+{
+    CachedMediaResult out;
+    if (chartId.empty())
+    {
+        out.errorMessage = "无效的市场谱面 ID";
+        return out;
+    }
+    if (cancelToken && cancelToken->IsCancelled())
+    {
+        out.errorMessage = "请求已取消";
+        return out;
+    }
+
+    auto cache        = isCover ? GetOrCreateCoverCache() : GetOrCreatePreviewCache();
+    const auto cached = cache ? cache->LookupAndTouch(chartId) : std::nullopt;
+
+    HttpRequest req;
+    req.method      = "GET";
+    req.url         = GetServerUrl() + "/api/v1/market/charts/" + UrlEncode(chartId) + (isCover ? "/cover" : "/preview");
+    req.timeoutMs   = isCover ? 15000 : 25000;
+    req.cancelToken = cancelToken;
+
+    const std::string token = GetAuthToken();
+    if (!token.empty())
+    {
+        req.headers.emplace_back("Authorization", "Bearer " + token);
+    }
+    if (cached && !cached->etag.empty())
+    {
+        req.headers.emplace_back("If-None-Match", cached->etag);
+    }
+
+    auto transport = GetTransport();
+    if (!transport)
+    {
+        if (cached)
+        {
+            return CachedMediaResult{ true, false, true, PathToUtf8String(cached->filePath), cached->mimeType, cached->etag, {} };
+        }
+        out.errorMessage = "HTTP 传输通道未初始化";
+        return out;
+    }
+
+    const auto t0  = std::chrono::steady_clock::now();
+    const auto res = transport->Send(req);
+    const auto t1  = std::chrono::steady_clock::now();
+    if (res.statusCode > 0 && !res.cancelled)
+    {
+        const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(t1 - t0).count();
+        RecordHttpRttSample(static_cast<int>(std::clamp<long long>(elapsedMs, 1LL, 9999LL)));
+    }
+
+    if (res.cancelled || (cancelToken && cancelToken->IsCancelled()))
+    {
+        out.errorMessage = "请求已取消";
+        return out;
+    }
+
+    if (res.statusCode == 304 && cached)
+    {
+        m_status.store(OnlineStatus::Online);
+        return CachedMediaResult{ true, true, true, PathToUtf8String(cached->filePath), cached->mimeType, cached->etag, {} };
+    }
+
+    if (res.statusCode == 0 && !res.cancelled)
+    {
+        MarkOfflinePreserveSession();
+        if (cached)
+        {
+            return CachedMediaResult{ true, false, true, PathToUtf8String(cached->filePath), cached->mimeType, cached->etag, {} };
+        }
+        out.errorMessage = res.error.empty() ? "离线：无法拉取市场媒体资源" : res.error;
+        return out;
+    }
+
+    if (res.statusCode >= 500)
+    {
+        MarkOfflinePreserveSession();
+        out.errorMessage = ExtractHttpErrorReason(res);
+        return out;
+    }
+
+    m_status.store(OnlineStatus::Online);
+    if ((res.statusCode == 200 || res.statusCode == 206) && !res.body.empty())
+    {
+        const std::string rawContentType = res.GetHeader("Content-Type");
+        const std::string normMime       = NormalizeMimeType(rawContentType);
+        const std::string ext            = isCover
+            ? ResolveCoverExtension(normMime)
+            : ResolvePreviewExtension(normMime);
+        const std::string etag           = ExtractETagHeader(res);
+        const std::string mimeToStore    = !normMime.empty() ? normMime : rawContentType;
+
+        const auto stored = cache
+            ? cache->PutBytes(chartId, ext, res.body.data(), res.body.size(), etag, mimeToStore)
+            : std::nullopt;
+        if (stored)
+        {
+            return CachedMediaResult{ true, false, false, PathToUtf8String(stored->filePath), stored->mimeType, stored->etag, {} };
+        }
+        out.errorMessage = "无法写入本地媒体缓存";
+        return out;
+    }
+
+    out.errorMessage = ExtractHttpErrorReason(res);
+    return out;
+}
+
+CachedMediaResult APIClient::FetchMarketChartCover(const std::string& chartId,
+                                                   std::shared_ptr<CancelToken> cancelToken)
+{
+    return FetchMarketMediaCached(chartId, true, cancelToken);
+}
+
+void APIClient::FetchMarketChartCoverAsync(const std::string& chartId,
+                                           Callback<CachedMediaResult> onComplete,
+                                           std::shared_ptr<CancelToken> cancelToken)
+{
+    PostTask([this, chartId, onComplete = std::move(onComplete), cancelToken = std::move(cancelToken)]() mutable
+    {
+        auto res = FetchMarketChartCover(chartId, cancelToken);
+        if (onComplete)
+            PostMainCallback([onComplete = std::move(onComplete), res = std::move(res)]() mutable { onComplete(std::move(res)); });
+    });
+}
+
+CachedMediaResult APIClient::FetchMarketChartPreview(const std::string& chartId,
+                                                     std::shared_ptr<CancelToken> cancelToken)
+{
+    return FetchMarketMediaCached(chartId, false, cancelToken);
+}
+
+void APIClient::FetchMarketChartPreviewAsync(const std::string& chartId,
+                                             Callback<CachedMediaResult> onComplete,
+                                             std::shared_ptr<CancelToken> cancelToken)
+{
+    PostTask([this, chartId, onComplete = std::move(onComplete), cancelToken = std::move(cancelToken)]() mutable
+    {
+        auto res = FetchMarketChartPreview(chartId, cancelToken);
+        if (onComplete)
+            PostMainCallback([onComplete = std::move(onComplete), res = std::move(res)]() mutable { onComplete(std::move(res)); });
+    });
+}
+
 MarketDownloadResult APIClient::DownloadAndInstallChart(const MarketChartItem& item,
                                                         const std::string& chartsRootDir,
                                                         std::function<void(float)> onProgress)
@@ -3717,64 +4061,132 @@ MarketDownloadResult APIClient::DownloadAndInstallChart(const MarketChartItem& i
 
     m_activeTransferProgress.store(0.0f, std::memory_order_release);
 
-    HttpRequest req = MakeRequest("GET", "/api/v1/charts/" + UrlEncode(item.id) + "/download", {}, false);
-    req.timeoutMs = 30000;
-    const std::size_t fallbackTotal = item.packageSize;
-    req.onProgress = [this, onProgress, fallbackTotal](std::size_t dl, std::size_t total)
+    auto transport = GetTransport();
+    if (!transport)
     {
-        const std::size_t denom = total > 0 ? total : fallbackTotal;
+        out.error = "HTTP 传输通道未初始化";
+        return out;
+    }
+
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path userDir          = ResolveUserDir();
+    const fs::path downloadCacheDir = userDir / "cache" / "market_downloads";
+    fs::create_directories(downloadCacheDir, ec);
+
+    const std::string sanitizedId   = SanitizeFolderSlug(item.id);
+    const fs::path    stagedPkgPath = downloadCacheDir / (sanitizedId + ".sakura");
+    const std::string serverUrl     = GetServerUrl();
+    const std::string encodedId     = UrlEncode(item.id);
+    const std::string primaryUrl    = serverUrl + "/api/v1/market/charts/" + encodedId + "/download";
+    const std::string legacyUrl     = serverUrl + "/api/v1/charts/" + encodedId + "/download";
+
+    ResumableDownloadOptions dlOpts;
+    dlOpts.destPath       = stagedPkgPath;
+    dlOpts.expectedSha256 = item.packageSha256;
+    dlOpts.timeoutMs      = 30000;
+    dlOpts.maxAutoRetries = 3;
+    const std::string authToken = GetAuthToken();
+    if (!authToken.empty())
+    {
+        dlOpts.extraHeaders.emplace_back("Authorization", "Bearer " + authToken);
+    }
+    const std::uint64_t fallbackTotal = static_cast<std::uint64_t>(item.packageSize);
+    dlOpts.onProgress = [this, &onProgress, fallbackTotal](std::uint64_t dlBytes, std::uint64_t totalBytes)
+    {
+        const std::uint64_t denom = totalBytes > 0 ? totalBytes : fallbackTotal;
         const float frac = denom > 0
-            ? std::clamp(static_cast<float>(dl) / static_cast<float>(denom), 0.0f, 1.0f)
+            ? std::clamp(static_cast<float>(static_cast<double>(dlBytes) / static_cast<double>(denom)), 0.0f, 1.0f)
             : 0.5f;
         m_activeTransferProgress.store(frac, std::memory_order_release);
         if (onProgress)
             onProgress(frac);
     };
 
-    const auto res = GetTransport()->Send(req);
-    if (res.cancelled)
+    ResumableDownloadResult dl;
+    if (HasPartMetaForUrl(stagedPkgPath, legacyUrl))
+    {
+        dlOpts.url = legacyUrl;
+        dl         = DownloadFileResumable(*transport, dlOpts);
+    }
+    else
+    {
+        dlOpts.url = primaryUrl;
+        dl         = DownloadFileResumable(*transport, dlOpts);
+        if (!dl.ok && !dl.cancelled && dl.httpStatus == 404)
+        {
+            dlOpts.url = legacyUrl;
+            dl         = DownloadFileResumable(*transport, dlOpts);
+        }
+    }
+
+    if (dl.cancelled)
     {
         out.error = "下载已取消";
         return out;
     }
-    if (res.IsNetworkError() || res.statusCode >= 500)
+    if (!dl.ok)
     {
-        MarkOfflinePreserveSession();
-        out.error = res.error.empty() ? "下载失败：网络不可达" : res.error;
+        if (dl.httpStatus == 0 || dl.httpStatus >= 500)
+        {
+            MarkOfflinePreserveSession();
+            out.error = dl.error.empty() ? "下载失败：网络不可达" : dl.error;
+            return out;
+        }
+        m_status.store(OnlineStatus::Online);
+        if (dl.error.find("SHA-256") != std::string::npos || dl.error.find("sha256") != std::string::npos)
+        {
+            out.error = "SHA-256 完整性校验失败，已拦截安装";
+            return out;
+        }
+        out.error = !dl.error.empty()
+            ? ("下载谱面包失败: " + dl.error)
+            : ("下载谱面包失败 (HTTP " + std::to_string(dl.httpStatus) + ")");
         return out;
     }
+
     m_status.store(OnlineStatus::Online);
-    if (!res.IsSuccess() || res.body.empty())
-    {
-        out.error = "下载谱面包失败 (HTTP " + std::to_string(res.statusCode) + ")";
-        return out;
-    }
 
-    std::string expectedSha = res.GetHeader("X-Sakura-Sha256");
-    if (expectedSha.empty())
-        expectedSha = item.packageSha256;
-    const std::string actualSha = sakura::utils::ComputeSha256Hex(res.body);
-    if (!expectedSha.empty() && ToLowerCopy(actualSha) != ToLowerCopy(expectedSha))
-    {
-        out.error = "SHA-256 完整性校验失败，已拦截安装";
-        return out;
-    }
-
-    namespace fs = std::filesystem;
-    std::error_code ec;
     const fs::path rootDir = chartsRootDir.empty()
         ? fs::path(sakura::core::Paths::User("charts"))
         : fs::path(chartsRootDir);
-    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
-    const fs::path stageRoot = rootDir.parent_path() / "imports" / ("mkt-" + std::to_string(stamp));
-    const fs::path pkgFile   = stageRoot / "download.sakura";
+
+    fs::path    existingDestDir;
+    std::string existingLocalChartId;
+    if (fs::is_directory(rootDir, ec))
+    {
+        for (const auto& entry : fs::directory_iterator(rootDir, ec))
+        {
+            if (ec || !entry.is_directory(ec)) continue;
+            const fs::path metaFile = entry.path() / ".market_meta.json";
+            if (!fs::is_regular_file(metaFile, ec)) continue;
+            try
+            {
+                std::ifstream ifs(metaFile);
+                const auto meta = nlohmann::json::parse(ifs);
+                if (SafeJsonStringOr(meta, "market_id", "") == item.id)
+                {
+                    existingDestDir      = entry.path();
+                    existingLocalChartId = SafeJsonStringOr(meta, "local_chart_id", "");
+                    break;
+                }
+            }
+            catch (...) {}
+        }
+    }
+
+    const auto stamp       = std::chrono::steady_clock::now().time_since_epoch().count();
+    const fs::path stageRoot = downloadCacheDir / ("unpack_" + sanitizedId + "_" + std::to_string(stamp));
     const fs::path unpackDir = stageRoot / "unpacked";
     fs::create_directories(unpackDir, ec);
 
-    auto cleanupStage = [&]() { fs::remove_all(stageRoot, ec); };
+    auto cleanupStage = [&]() {
+        std::error_code rmEc;
+        fs::remove(stagedPkgPath, rmEc);
+        fs::remove_all(stageRoot, rmEc);
+    };
 
-    if (!sakura::utils::AtomicWrite(pkgFile, res.body) ||
-        !sakura::utils::ExtractZipArchive(pkgFile, unpackDir))
+    if (!sakura::utils::ExtractZipArchive(stagedPkgPath, unpackDir))
     {
         cleanupStage();
         out.error = ".sakura 谱面包解压失败";
@@ -3794,8 +4206,23 @@ MarketDownloadResult APIClient::DownloadAndInstallChart(const MarketChartItem& i
         }
     }
 
+    if (!existingLocalChartId.empty() && fs::is_regular_file(chartFolder / "info.json", ec))
+    {
+        try
+        {
+            std::ifstream infoIfs(chartFolder / "info.json");
+            auto infoJson = nlohmann::json::parse(infoIfs);
+            if (infoJson.is_object() && SafeJsonStringOr(infoJson, "id", "") != existingLocalChartId)
+            {
+                infoJson["id"] = existingLocalChartId;
+                sakura::utils::AtomicWrite(chartFolder / "info.json", infoJson.dump(2));
+            }
+        }
+        catch (...) {}
+    }
+
     sakura::game::ChartLoader loader;
-    const auto info = loader.LoadChartInfo((chartFolder / "info.json").string());
+    const auto info = loader.LoadChartInfo(PathToUtf8String(chartFolder / "info.json"));
     if (!info || !fs::is_regular_file(chartFolder / info->musicFile, ec))
     {
         cleanupStage();
@@ -3813,18 +4240,41 @@ MarketDownloadResult APIClient::DownloadAndInstallChart(const MarketChartItem& i
         }
     }
 
+    const std::string actualSha = !dl.computedSha256.empty() ? dl.computedSha256 : item.packageSha256;
     const nlohmann::json meta = {
         { "market_id", item.id },
         { "local_chart_id", info->id },
         { "package_sha256", actualSha },
+        { "content_hash", item.contentHash },
         { "updated_at", item.updatedAt }
     };
     sakura::utils::AtomicWrite(chartFolder / ".market_meta.json", meta.dump(2));
 
-    const fs::path destDir = rootDir / ("market_" + SanitizeFolderSlug(item.id));
+    const fs::path destDir = !existingDestDir.empty()
+        ? existingDestDir
+        : (rootDir / ("market_" + sanitizedId));
     fs::create_directories(rootDir, ec);
+
+    fs::path backupDir;
+    bool     hadBackup = false;
     if (fs::exists(destDir, ec))
-        fs::remove_all(destDir, ec);
+    {
+        backupDir = destDir.parent_path() / (destDir.filename().string() + ".bak_" + std::to_string(stamp));
+        fs::remove_all(backupDir, ec);
+        ec.clear();
+        fs::rename(destDir, backupDir, ec);
+        if (!ec)
+        {
+            hadBackup = true;
+        }
+        else
+        {
+            ec.clear();
+            fs::remove_all(destDir, ec);
+        }
+    }
+
+    ec.clear();
     fs::rename(chartFolder, destDir, ec);
     if (ec)
     {
@@ -3832,14 +4282,28 @@ MarketDownloadResult APIClient::DownloadAndInstallChart(const MarketChartItem& i
         fs::copy(chartFolder, destDir, fs::copy_options::recursive | fs::copy_options::overwrite_existing, ec);
         if (ec)
         {
+            if (hadBackup)
+            {
+                std::error_code restoreEc;
+                fs::remove_all(destDir, restoreEc);
+                fs::rename(backupDir, destDir, restoreEc);
+            }
             cleanupStage();
             out.error = "无法写入本地曲库目录";
             return out;
         }
     }
 
+    if (hadBackup)
+    {
+        std::error_code rmBakEc;
+        fs::remove_all(backupDir, rmBakEc);
+    }
+
     cleanupStage();
     m_activeTransferProgress.store(1.0f, std::memory_order_release);
+    if (onProgress)
+        onProgress(1.0f);
     out.ok              = true;
     out.installedFolder = destDir.generic_string();
     out.chartId         = info->id;
@@ -3874,10 +4338,20 @@ MarketDownloadResult APIClient::DownloadMarketChartById(const std::string& marke
         }
     } guard{ trackHere ? this : nullptr, savedInPool };
 
-    const std::string metaPath = "/api/v1/charts/" + UrlEncode(marketChartId);
-    const HttpResponse metaRes = IsAuthenticated()
-        ? SendWithAuthRetry(MakeRequest("GET", metaPath, {}, true))
-        : GetTransport()->Send(MakeRequest("GET", metaPath, {}, false));
+    auto fetchMetaAt = [this](const std::string& path) -> HttpResponse
+    {
+        return IsAuthenticated()
+            ? SendWithAuthRetry(MakeRequest("GET", path, {}, true))
+            : GetTransport()->Send(MakeRequest("GET", path, {}, false));
+    };
+
+    const std::string encodedId = UrlEncode(marketChartId);
+    HttpResponse metaRes        = fetchMetaAt("/api/v1/charts/" + encodedId);
+    if (!metaRes.cancelled && metaRes.statusCode == 404)
+    {
+        metaRes = fetchMetaAt("/api/v1/market/charts/" + encodedId);
+    }
+
     if (metaRes.cancelled)
     {
         out.error = "请求已取消";
@@ -3892,6 +4366,13 @@ MarketDownloadResult APIClient::DownloadMarketChartById(const std::string& marke
 
     m_status.store(OnlineStatus::Online);
     MarketChartItem item;
+    if (metaRes.statusCode == 404)
+    {
+        item.id        = marketChartId;
+        item.chartSlug = marketChartId;
+        return DownloadAndInstallChart(item, chartsRootDir, std::move(onProgress));
+    }
+
     try
     {
         const auto j = nlohmann::json::parse(metaRes.body);

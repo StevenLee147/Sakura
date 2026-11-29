@@ -16,6 +16,8 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace sakura::scene
@@ -57,16 +59,38 @@ private:
     std::unique_ptr<sakura::ui::Button>      m_btnApplyFilter;
 
     // 顶部与底部导航按钮
+    std::unique_ptr<sakura::ui::Button>      m_btnBatchUpdate;
     std::unique_ptr<sakura::ui::Button>      m_btnUploadPackage;
     std::unique_ptr<sakura::ui::Button>      m_btnRefresh;
     std::unique_ptr<sakura::ui::Button>      m_btnGoLibrary;
     std::unique_ptr<sakura::ui::Button>      m_btnBack;
 
     // 右侧详情交互控件
+    std::unique_ptr<sakura::ui::Button>      m_btnPreviewToggle;
     std::array<std::unique_ptr<sakura::ui::Button>, 5> m_starButtons;
     std::unique_ptr<sakura::ui::ProgressBar> m_downloadBar;
     std::unique_ptr<sakura::ui::Button>      m_btnDownload;
     std::unique_ptr<sakura::ui::Button>      m_btnPlayInstalled;
+
+    // 异步封面缩略图缓存与状态
+    std::unordered_map<std::string, sakura::core::TextureHandle> m_coverTextures;
+    std::unordered_set<std::string>                              m_coverPending;
+    std::unordered_set<std::string>                              m_coverFailed;
+    std::shared_ptr<sakura::net::CancelToken>                    m_coverCancelToken;
+
+    // 云端防抖试听预览状态
+    float                                    m_previewDebounceTimer = -1.0f;
+    std::string                              m_previewTargetId;
+    std::string                              m_playingPreviewId;
+    bool                                     m_previewLoading = false;
+    std::shared_ptr<sakura::net::CancelToken> m_previewCancelToken;
+
+    // 已装谱面串行一键批量更新状态
+    std::vector<int>                         m_batchUpdateQueue;
+    int                                      m_batchTotal     = 0;
+    int                                      m_batchCompleted = 0;
+    int                                      m_batchFailed    = 0;
+    bool                                     m_batchUpdating  = false;
 
     // 市场数据状态
     std::string                              m_sortMode = "newest";
@@ -86,7 +110,16 @@ private:
     void SelectItem(int index);
     void UpdateSortButtonStyles();
     void UpdateDetailButtons();
+    void UpdateBatchUpdateButton();
+    void RequestCoverIfNeeded(const sakura::net::MarketChartItem& item);
+    void RequestVisibleCovers();
+    void ReleaseCoverTextures();
+    void StartPreviewForTarget(const std::string& chartId);
+    void TogglePreviewSelected();
+    void StopPreviewPlayback(bool resumeMenuBgm);
     void StartDownloadSelected();
+    void StartBatchUpdate();
+    void ProcessNextBatchUpdate();
     void SubmitRating(int stars);
     void OpenUploadFileDialog();
     void UploadPackageFile(const std::string& filePath);

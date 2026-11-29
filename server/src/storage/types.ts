@@ -141,6 +141,12 @@ export interface MarketDifficultyInfo {
   noteCount: number;
 }
 
+export interface MarketChartMediaAsset {
+  buffer: Buffer;
+  mimeType: string;
+  etag: string;
+}
+
 export interface MarketChartItem {
   id: string;
   chartSlug: string;
@@ -162,9 +168,20 @@ export interface MarketChartItem {
   ratingAvg: number;
   ratingCount: number;
   myRating?: number | null;
+  hasCover?: boolean;
+  coverMime?: string;
+  coverExt?: string;
+  coverEtag?: string;
+  hasPreview?: boolean;
+  previewMime?: string;
+  previewExt?: string;
+  previewEtag?: string;
+  previewStartMs?: number;
   createdAt: number;
   updatedAt: number;
 }
+
+export type MarketChartRecord = MarketChartItem;
 
 export interface MarketSearchQuery {
   q?: string;
@@ -415,7 +432,12 @@ export interface IStorageAdapter {
   publishChart(userId: string, username: string, pkgBuffer: Buffer, description?: string): MarketChartItem;
   listCharts(query: MarketSearchQuery): { total: number; page: number; pageSize: number; charts: MarketChartItem[] };
   getChartById(chartId: string, currentUserId?: string): { chart: MarketChartItem; ratings: MarketRatingEntry[] } | null;
-  downloadChartPackage(chartId: string): { buffer: Buffer; chart: MarketChartItem } | null;
+  downloadChartPackage(
+    chartId: string,
+    options?: { incrementDownloads?: boolean }
+  ): { buffer: Buffer; chart: MarketChartItem } | null;
+  incrementChartDownloads(chartId: string): void;
+  getMarketChartMedia(chartId: string, kind: "cover" | "preview"): MarketChartMediaAsset | null;
   rateChart(chartId: string, userId: string, username: string, rating: number, comment: string): { ratingAvg: number; ratingCount: number; myRating: number };
   pushCloudSync(
     userId: string,

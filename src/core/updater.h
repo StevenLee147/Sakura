@@ -52,14 +52,16 @@ struct UpdateCheckResult
 
 struct StagedUpdateResult
 {
-    bool              ok          = false;
-    UpdateInstallMode mode        = UpdateInstallMode::Portable;
+    bool              ok                      = false;
+    UpdateInstallMode mode                    = UpdateInstallMode::Portable;
     std::string       version;
     std::string       packagePath;
     std::string       payloadPath; // Unpacked root dir for Portable, or setup.exe path for Installer
     std::string       scriptPath;  // Generated PowerShell atomic hot-swap & auto-restart script
     std::string       sha256Hex;
-    bool              sha256Verified = false;
+    bool              sha256Verified          = false;
+    bool              resumedFromPart         = false;
+    bool              restartedOnETagMismatch = false;
     std::string       error;
 };
 
@@ -91,7 +93,8 @@ public:
                                               const std::filesystem::path& stagingDir,
                                               std::shared_ptr<sakura::net::IHttpTransport> customTransport = nullptr,
                                               std::function<void(float)> onProgress = {},
-                                              std::uint32_t currentPid = 0);
+                                              std::uint32_t currentPid = 0,
+                                              std::shared_ptr<sakura::net::CancelToken> cancelToken = nullptr);
 
     void DownloadAndStageUpdateAsync(const UpdateCheckResult& check,
                                      UpdateInstallMode mode,

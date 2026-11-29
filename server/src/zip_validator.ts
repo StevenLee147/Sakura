@@ -1,5 +1,19 @@
+import { spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import zlib from "node:zlib";
+
+export interface ExtractedMediaAsset {
+  buffer: Buffer;
+  mimeType: string;
+  extension: string;
+  etag: string;
+}
+
+export interface ExtractedSakuraMedia {
+  cover: ExtractedMediaAsset | null;
+  preview: ExtractedMediaAsset | null;
+  previewStartMs: number;
+}
 
 export interface DifficultySummary {
   name: string;
@@ -402,5 +416,283 @@ export function validateSakuraPackage(zipBuf: Buffer, customDescription = ""): V
     packageSha256: crypto.createHash("sha256").update(zipBuf).digest("hex"),
     contentHash: contentHasher.digest("hex"),
     packageSize: zipBuf.length,
+  };
+}
+
+const MAX_COVER_BYTES = 8 * 1024 * 1024;
+const MAX_PREVIEW_BYTES = 48 * 1024 * 1024;
+const FFMPEG_TRANSCODE_THRESHOLD_BYTES = Math.floor(1.5 * 1024 * 1024);
+
+const COVER_FALLBACK_NAMES: ReadonlyArray<string> = [
+  "cover.png",
+  "cover.jpg",
+  "cover.jpeg",
+  "cover.webp",
+  "bg.png",
+  "bg.jpg",
+];
+
+const AUDIO_FALLBACK_NAMES: ReadonlyArray<string> = [
+  "preview.ogg",
+  "music.ogg",
+  "audio.ogg",
+  "song.ogg",
+  "music.mp3",
+  "music.wav",
+  "music.flac",
+  "audio.wav",
+];
+
+let cachedFfmpegSupport: boolean | null = null;
+
+function isFfmpegInstalled(): boolean {
+  if (process.env.SAKURA_DISABLE_FFMPEG === "1") return false;
+  if (cachedFfmpegSupport !== null) return cachedFfmpegSupport;
+  try {
+    const res = spawnSync("ffmpeg", ["-version"], {
+      timeout: 3000,
+      windowsHide: true,
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    cachedFfmpegSupport = res.status === 0;
+  } catch {
+    cachedFfmpegSupport = false;
+  }
+  return cachedFfmpegSupport;
+}
+
+function computeMediaETag(buf: Buffer): string {
+  const sha256Hex = crypto.createHash("sha256").update(buf).digest("hex");
+  return `"${sha256Hex.slice(0, 32)}"`;
+}
+
+function detectCoverMagic(buf: Buffer): { mimeType: string; extension: string } | null {
+  if (buf.length >= 4 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
+    return { mimeType: "image/png", extension: ".png" };
+  }
+  if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+    return { mimeType: "image/jpeg", extension: ".jpg" };
+  }
+  if (
+    buf.length >= 12 &&
+    buf.subarray(0, 4).toString("ascii") === "RIFF" &&
+    buf.subarray(8, 12).toString("ascii") === "WEBP"
+  ) {
+    return { mimeType: "image/webp", extension: ".webp" };
+  }
+  return null;
+}
+
+function detectAudioMagic(buf: Buffer): { mimeType: string; extension: string } | null {
+  if (buf.length >= 4 && buf[0] === 0x4f && buf[1] === 0x67 && buf[2] === 0x67 && buf[3] === 0x53) {
+    return { mimeType: "audio/ogg", extension: ".ogg" };
+  }
+  if (
+    buf.length >= 12 &&
+    buf.subarray(0, 4).toString("ascii") === "RIFF" &&
+    buf.subarray(8, 12).toString("ascii") === "WAVE"
+  ) {
+    return { mimeType: "audio/wav", extension: ".wav" };
+  }
+  if (buf.length >= 4 && buf[0] === 0x66 && buf[1] === 0x4c && buf[2] === 0x61 && buf[3] === 0x43) {
+    return { mimeType: "audio/flac", extension: ".flac" };
+  }
+  if (buf.length >= 3 && buf[0] === 0x49 && buf[1] === 0x44 && buf[2] === 0x33) {
+    return { mimeType: "audio/mpeg", extension: ".mp3" };
+  }
+  if (
+    buf.length >= 2 &&
+    buf[0] === 0xff &&
+    (buf[1] === 0xfb ||
+      buf[1] === 0xf3 ||
+      buf[1] === 0xf2 ||
+      buf[1] === 0xfa ||
+      ((buf[1] & 0xe0) === 0xe0 && ((buf[1] >> 3) & 0x03) !== 0x01 && ((buf[1] >> 1) & 0x03) !== 0x00))
+  ) {
+    return { mimeType: "audio/mpeg", extension: ".mp3" };
+  }
+  return null;
+}
+
+function tryTranscodeLargeAudioPreview(audioBuf: Buffer, previewStartMs: number): Buffer | null {
+  if (audioBuf.length <= FFMPEG_TRANSCODE_THRESHOLD_BYTES || !isFfmpegInstalled()) {
+    return null;
+  }
+  const startSec = (Math.max(0, previewStartMs) / 1000).toFixed(3);
+  try {
+    const res = spawnSync(
+      "ffmpeg",
+      [
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-ss",
+        startSec,
+        "-i",
+        "pipe:0",
+        "-t",
+        "22",
+        "-vn",
+        "-ac",
+        "2",
+        "-ar",
+        "44100",
+        "-af",
+        "afade=t=in:st=0:d=0.35,afade=t=out:st=21.65:d=0.35",
+        "-c:a",
+        "libvorbis",
+        "-q:a",
+        "4",
+        "-f",
+        "ogg",
+        "pipe:1",
+      ],
+      {
+        input: audioBuf,
+        maxBuffer: 16 * 1024 * 1024,
+        timeout: 15000,
+        windowsHide: true,
+      }
+    );
+    if (res.status === 0 && Buffer.isBuffer(res.stdout) && res.stdout.length >= 4) {
+      const detected = detectAudioMagic(res.stdout);
+      if (detected?.extension === ".ogg" && res.stdout.length <= MAX_PREVIEW_BYTES) {
+        return res.stdout;
+      }
+    }
+  } catch {
+    // Fall back deterministically to the raw extracted audio buffer
+  }
+  return null;
+}
+
+export function extractSakuraMediaAssets(zipBuf: Buffer): ExtractedSakuraMedia {
+  const entries = extractZipEntries(zipBuf, 96 * 1024 * 1024);
+  const lowerMap = new Map<string, Buffer>();
+  for (const [k, v] of entries.entries()) {
+    const lower = k.toLowerCase();
+    if (!lowerMap.has(lower)) {
+      lowerMap.set(lower, v);
+    }
+  }
+
+  let prefix = "";
+  if (!entries.has("info.json")) {
+    for (const key of entries.keys()) {
+      if (key.endsWith("/info.json")) {
+        prefix = key.slice(0, key.length - "info.json".length);
+        break;
+      }
+    }
+  }
+
+  let info: Record<string, unknown> = {};
+  const infoRaw = entries.get(`${prefix}info.json`) ?? lowerMap.get(`${prefix}info.json`.toLowerCase());
+  if (infoRaw) {
+    try {
+      const parsed = JSON.parse(infoRaw.toString("utf8"));
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        info = parsed as Record<string, unknown>;
+      }
+    } catch {
+      info = {};
+    }
+  }
+
+  const rawPreviewStart =
+    info.preview_start_ms ?? info.previewStartMs ?? info.preview_time_ms ?? info.previewTimeMs ?? 0;
+  const parsedPreviewStart = Number(rawPreviewStart);
+  const previewStartMs =
+    Number.isFinite(parsedPreviewStart) && parsedPreviewStart >= 0
+      ? Math.min(3_600_000, Math.trunc(parsedPreviewStart))
+      : 0;
+
+  const collectCandidateBuffers = (
+    explicitValues: ReadonlyArray<unknown>,
+    fallbackNames: ReadonlyArray<string>
+  ): Buffer[] => {
+    const candidatePaths: string[] = [];
+    const addRelCandidate = (rawRel: string) => {
+      let cleaned = rawRel.trim().replace(/\\/g, "/");
+      if (cleaned.startsWith("./")) cleaned = cleaned.slice(2);
+      if (!cleaned || !isSafeArchivePath(cleaned)) return;
+      if (prefix) {
+        const prefixed = `${prefix}${cleaned}`;
+        if (isSafeArchivePath(prefixed)) candidatePaths.push(prefixed);
+      }
+      candidatePaths.push(cleaned);
+    };
+
+    for (const raw of explicitValues) {
+      if (typeof raw === "string" && raw.trim().length > 0) {
+        addRelCandidate(raw);
+      }
+    }
+    for (const fb of fallbackNames) {
+      addRelCandidate(fb);
+    }
+
+    const seen = new Set<string>();
+    const out: Buffer[] = [];
+    for (const p of candidatePaths) {
+      const keyLower = p.toLowerCase();
+      if (seen.has(keyLower)) continue;
+      seen.add(keyLower);
+      const found = entries.get(p) ?? lowerMap.get(keyLower);
+      if (found) out.push(found);
+    }
+    return out;
+  };
+
+  let cover: ExtractedMediaAsset | null = null;
+  const coverCandidates = collectCandidateBuffers(
+    [info.cover, info.cover_image, info.coverImage, info.background],
+    COVER_FALLBACK_NAMES
+  );
+  for (const buf of coverCandidates) {
+    if (buf.length === 0 || buf.length > MAX_COVER_BYTES) continue;
+    const magic = detectCoverMagic(buf);
+    if (!magic) continue;
+    cover = {
+      buffer: buf,
+      mimeType: magic.mimeType,
+      extension: magic.extension,
+      etag: computeMediaETag(buf),
+    };
+    break;
+  }
+
+  let preview: ExtractedMediaAsset | null = null;
+  const audioCandidates = collectCandidateBuffers(
+    [info.preview_file, info.previewFile, info.preview, info.music, info.audio],
+    AUDIO_FALLBACK_NAMES
+  );
+  for (const buf of audioCandidates) {
+    if (buf.length === 0 || buf.length > MAX_PREVIEW_BYTES) continue;
+    const magic = detectAudioMagic(buf);
+    if (!magic) continue;
+    const transcoded = tryTranscodeLargeAudioPreview(buf, previewStartMs);
+    if (transcoded) {
+      preview = {
+        buffer: transcoded,
+        mimeType: "audio/ogg",
+        extension: ".ogg",
+        etag: computeMediaETag(transcoded),
+      };
+    } else {
+      preview = {
+        buffer: buf,
+        mimeType: magic.mimeType,
+        extension: magic.extension,
+        etag: computeMediaETag(buf),
+      };
+    }
+    break;
+  }
+
+  return {
+    cover,
+    preview,
+    previewStartMs,
   };
 }
