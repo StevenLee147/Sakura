@@ -12,9 +12,11 @@
 #include "ui/scroll_layout_math.h"
 #include "ui/scroll_panel.h"
 #include "ui/text_input.h"
+#include "ui/toggle.h"
 #include "ui/top_bar.h"
 #include "effects/background.h"
 #include "effects/particle_system.h"
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -31,6 +33,9 @@ public:
     ~SceneSelect() override = default;
     sakura::game::PlayMode CurrentMode() const { return m_options.mode; }
     sakura::game::GhostMode CurrentGhostMode() const { return m_options.ghostMode; }
+    std::uint32_t CurrentModFlags() const noexcept { return m_options.modFlags; }
+    std::uint32_t CurrentModSeed() const noexcept { return m_options.modSeed; }
+    bool IsModDrawerOpen() const noexcept { return m_modDrawerOpen; }
     int CurrentRightTab() const noexcept { return m_rightTab; }
     void SetRightTab(int tab);
     const sakura::ui::SelectScreenLayout& CurrentLayout() const noexcept { return m_layout; }
@@ -100,7 +105,13 @@ private:
     std::unique_ptr<sakura::ui::ScrollPanel> m_leaderboardScrollPanel;
     std::unique_ptr<sakura::ui::ScrollPanel> m_replayScrollPanel;
     std::vector<std::unique_ptr<sakura::ui::Button>> m_buttons, m_detailButtons;
+    std::unique_ptr<sakura::ui::Button> m_modsButton;
     std::unique_ptr<sakura::ui::Button> m_startButton;
+    bool m_modDrawerOpen = false;
+    bool m_modSeedAutoRoll = false;
+    std::uint32_t m_modSeedRollCounter = 0;
+    std::vector<std::unique_ptr<sakura::ui::Button>> m_modDrawerButtons;
+    std::unique_ptr<sakura::ui::Toggle> m_apAutoRetryToggle;
 
     struct DialogState { std::mutex mutex; bool ready = false; std::string path; };
     std::shared_ptr<DialogState> m_dialog = std::make_shared<DialogState>();
@@ -120,7 +131,17 @@ private:
 
     void ApplyLayout(int screenW, int screenH);
     void RefreshFilterButtons();
+    void RefreshModsButtonLabel();
     void RefreshStartButtonLabel();
+    bool IsFixedLaneModContext() const noexcept;
+    void SyncModFlags(bool persistToConfig);
+    void OpenModDrawer();
+    void CloseModDrawer();
+    void ToggleModDrawer();
+    void ResetAllMods();
+    void RerollModSeed();
+    void BuildModDrawerControls();
+    void RenderModDrawer(sakura::core::Renderer& renderer);
     void RefreshLocalReplays();
     void SyncSongScrollMetrics();
     void SyncLeaderboardScrollMetrics();

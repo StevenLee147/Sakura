@@ -48,10 +48,40 @@ void SceneResult::OnEnter()
     m_fontScore   = rm.GetDefaultFontHandle();
     m_fontGrade   = rm.GetDefaultFontHandle();
 
+    const auto modElig = sakura::game::EvaluateModEligibility(
+        m_result.modFlags, m_result.playbackRate, m_result.assisted, m_result.failedByMod);
+    m_rankedEligible = !m_result.failedByMod && !m_result.assisted && modElig.rankedEligible;
+    m_seasonEligible = m_rankedEligible && modElig.seasonEligible;
+
+    m_modBadgeText.clear();
+    const std::string shortModBadge = !modElig.modBadge.empty()
+        ? modElig.modBadge
+        : (m_result.modFlags != 0 ? sakura::game::FormatModBadge(m_result.modFlags) : std::string{});
+    if (m_result.failedByMod)
+    {
+        std::string trialTag = "SD/AP";
+        if (sakura::game::HasMod(m_result.modFlags, sakura::game::ModFlags::AllPerfectTrial))
+            trialTag = "AP";
+        else if (sakura::game::HasMod(m_result.modFlags, sakura::game::ModFlags::SuddenDeath))
+            trialTag = "SD";
+        m_modBadgeText = "[试炼未完赛 · " + trialTag + "]";
+        if (!shortModBadge.empty())
+            m_modBadgeText += "  MODS: " + shortModBadge;
+    }
+    else if (!shortModBadge.empty())
+    {
+        m_modBadgeText = "MODS: " + shortModBadge;
+    }
+
     m_scoreTimer   = 0.0f;
     m_displayScore = 0;
-    m_resultPP     = m_result.assisted ? 0 : sakura::game::PPCalculator::CalculatePP(m_result, m_result.difficultyLevel);
+    m_resultPP     = m_rankedEligible
+        ? sakura::game::PPCalculator::CalculatePP(m_result, m_result.difficultyLevel)
+        : 0.0;
     m_elemTimer    = 0.0f;
+    m_newBest      = false;
+    m_savedScore   = false;
+    m_scoreDelta   = 0;
 
     // 评级弹入动画复位
     m_gradeScale      = 0.0f;
@@ -72,9 +102,15 @@ void SceneResult::OnEnter()
 
     m_btnRetry->SetOnClick([this]()
     {
+        auto retryOptions = m_options;
+        if (!sakura::game::HasMod(retryOptions.modFlags, sakura::game::ModFlags::Random) &&
+            retryOptions.mode != sakura::game::PlayMode::Replay)
+        {
+            retryOptions.modSeed = 0;
+        }
         m_manager.SwitchScene(
             std::make_unique<SceneGame>(m_manager, m_chartInfo,
-                                        m_result.difficultyIndex, m_options),
+                                        m_result.difficultyIndex, retryOptions),
             sakura::scene::TransitionType::SakuraSweep, 0.40f);
     });
 
@@ -170,18 +206,18 @@ void SceneResult::OnEnter()
     m_seasonPromoted = false;
     const auto seasonSpec = sakura::game::SeasonEngine::ComputeSeasonSpec(m_options.seasonId);
     const int seasonSlot  = sakura::game::SeasonEngine::MatchSeasonSlot(seasonSpec, m_result.chartId, m_result.difficulty);
-    const auto prevSeasonStanding = (!m_result.assisted && seasonSlot >= 0)
+    const auto prevSeasonStanding = (m_seasonEligible && seasonSlot >= 0)
         ? sakura::game::SeasonEngine::ComputeLocalStanding(seasonSpec, sakura::data::Database::GetInstance().GetAllBestScores())
         : sakura::game::SeasonStanding{};
 
-    if (!m_result.assisted) {
+    if (m_rankedEligible) {
         auto& db=sakura::data::Database::GetInstance();const auto best=db.GetBestScore(m_result.chartId,m_result.difficulty,m_result.chartHash);
         m_newBest=!best || m_result.score>best->score; m_scoreDelta=m_result.score-(best?best->score:0);
         m_savedScore=db.SaveScore(m_result);
         if(!m_savedScore)sakura::ui::ToastManager::Instance().Show("成绩未能保存，请检查数据目录和剩余空间",sakura::ui::ToastType::Error,6);
     }
 
-    if (!m_result.assisted && std::abs(m_options.rate - 1.0f) < 0.01f && seasonSlot >= 0)
+    if (m_seasonEligible && std::abs(m_options.rate - 1.0f) < 0.01f && seasonSlot >= 0)
     {
         const auto nextStanding = sakura::game::SeasonEngine::ComputeLocalStanding(
             seasonSpec, sakura::data::Database::GetInstance().GetAllBestScores());
@@ -208,6 +244,10 @@ void SceneResult::OnEnter()
                 "  ·  「" + nextStanding.tier.tierName + "」 " + std::to_string(nextStanding.totalSP) + " SP";
         }
     }
+    else if ((m_options.isSeasonMatch || seasonSlot >= 0) && m_rankedEligible && !m_seasonEligible)
+    {
+        m_seasonBannerText = "○ 随机轨模组 [RD] 不计入樱华排位固定课题积分";
+    }
 
     if (m_savedScore) for (const auto& achievement : sakura::game::AchievementManager::GetInstance().CheckAndUnlock(m_result))
     {
@@ -222,9 +262,17 @@ void SceneResult::OnEnter()
     // ── 在线排行榜成绩自动异步上报 ─────────────────────────────────────────────
     *m_alive = true;
     m_onlineRankReady = false;
-    if (m_result.assisted)
+    if (m_result.failedByMod)
+    {
+        m_onlineStatusText = "ONLINE · 试炼未完赛，不更新个人最佳与在线排行榜";
+    }
+    else if (m_result.assisted)
     {
         m_onlineStatusText = "ONLINE · 辅助模式不参与全球排名";
+    }
+    else if (!m_rankedEligible)
+    {
+        m_onlineStatusText = "ONLINE · 非标准倍速或非排位模组不参与全球排名";
     }
     else
     {
@@ -253,7 +301,7 @@ void SceneResult::OnEnter()
                 m_onlineStatusText = "○ 未计入全球榜：" + sub.error;
             }
         });
-        if (!m_result.assisted && m_options.isDailyChallenge && sakura::net::APIClient::GetInstance().IsAuthenticated())
+        if (m_options.isDailyChallenge && sakura::net::APIClient::GetInstance().IsAuthenticated())
         {
             sakura::net::APIClient::GetInstance().SubmitDailyScoreAsync(
                 m_options.dailyDate, m_result,
@@ -263,7 +311,7 @@ void SceneResult::OnEnter()
                     m_onlineStatusText += "  ·  今日日榜 #" + std::to_string(dres.rank);
                 });
         }
-        if (!m_result.assisted && std::abs(m_options.rate - 1.0f) < 0.01f && seasonSlot >= 0 &&
+        if (m_seasonEligible && std::abs(m_options.rate - 1.0f) < 0.01f && seasonSlot >= 0 &&
             sakura::net::APIClient::GetInstance().IsAuthenticated())
         {
             sakura::net::APIClient::GetInstance().SubmitSeasonScoreAsync(
@@ -336,8 +384,8 @@ void SceneResult::OnUpdate(float dt)
     if (!m_particlesBurst && ElemAlpha(2) > 0.5f)
     {
         m_particlesBurst = true;
-        if (m_result.isAllPerfect || m_result.isFullCombo ||
-            m_result.grade == sakura::game::Grade::SS || m_result.grade == sakura::game::Grade::S)
+        if (!m_result.failedByMod && (m_result.isAllPerfect || m_result.isFullCombo ||
+            m_result.grade == sakura::game::Grade::SS || m_result.grade == sakura::game::Grade::S))
         {
             auto preset = (m_result.isAllPerfect || m_result.grade == sakura::game::Grade::SS)
                 ? sakura::effects::ParticlePresets::ComboMilestone()
@@ -426,6 +474,25 @@ void SceneResult::OnRender(sakura::core::Renderer& r)
     const float a0 = ElemAlpha(0);
     VisualStyle::DrawBadgePill(r,{0.04f,0.032f,0.165f,0.026f},"PERFORMANCE RECORD",m_fontUI,0.013f,
         Color{48,36,70,static_cast<uint8_t>(205*a0)},Color{250,216,157,static_cast<uint8_t>(160*a0)},gold.WithAlpha(static_cast<uint8_t>(255*a0)));
+    if (!m_modBadgeText.empty())
+    {
+        const bool hasRd = sakura::game::HasMod(m_result.modFlags, sakura::game::ModFlags::Random);
+        const Color pillFill = m_result.failedByMod
+            ? Color{ 72, 28, 44, static_cast<uint8_t>(226 * a0) }
+            : (hasRd ? Color{ 30, 44, 74, static_cast<uint8_t>(218 * a0) }
+                     : Color{ 44, 34, 68, static_cast<uint8_t>(214 * a0) });
+        const Color pillBorder = m_result.failedByMod
+            ? Color{ 255, 126, 152, static_cast<uint8_t>(228 * a0) }
+            : (hasRd ? Color{ 138, 224, 252, static_cast<uint8_t>(210 * a0) }
+                     : Color{ 250, 216, 157, static_cast<uint8_t>(190 * a0) });
+        const Color pillText = m_result.failedByMod
+            ? Color{ 255, 206, 218, static_cast<uint8_t>(255 * a0) }
+            : (hasRd ? Color{ 190, 240, 255, static_cast<uint8_t>(255 * a0) }
+                     : gold.WithAlpha(static_cast<uint8_t>(255 * a0)));
+        VisualStyle::DrawBadgePill(
+            r, { 0.215f, 0.032f, 0.255f, 0.026f }, m_modBadgeText, m_fontUI, 0.0128f,
+            pillFill, pillBorder, pillText);
+    }
     r.DrawText(m_fontUI,"PERFORMANCE / 演奏结算",0.04f,0.062f,0.038f,white.WithAlpha(static_cast<uint8_t>(255*a0)));
     VisualStyle::DrawTextFit(r,m_fontUI,m_result.chartTitle+"   ·   "+sakura::game::FormatDifficultyBadge(m_result.difficulty, m_result.difficultyLevel),0.04f,0.114f,0.023f,0.82f,dim.WithAlpha(static_cast<uint8_t>(240*a0)));
 
@@ -460,10 +527,31 @@ void SceneResult::OnRender(sakura::core::Renderer& r)
                    0.122f * stampScale, grade, TextAlign::Center);
     }
 
-    const std::string badge = m_result.isAllPerfect ? "✦  ALL PERFECT  ✦" : (m_result.isFullCombo ? "◆  FULL COMBO  ◆" : "TRACK COMPLETE");
-    const Color badgeBorder = m_result.isAllPerfect ? gold : (m_result.isFullCombo ? Color{136,216,248,230} : pink.WithAlpha(165));
-    VisualStyle::DrawBadgePill(r, {0.135f, 0.506f, 0.21f, 0.032f}, badge, m_fontUI, 0.015f,
-        {48, 36, 72, 215}, badgeBorder, m_result.isAllPerfect ? gold : white);
+    if (!m_modBadgeText.empty())
+    {
+        const bool hasRd = sakura::game::HasMod(m_result.modFlags, sakura::game::ModFlags::Random);
+        VisualStyle::DrawBadgePill(
+            r, { 0.095f, 0.194f, 0.290f, 0.025f }, m_modBadgeText, m_fontUI, 0.0126f,
+            m_result.failedByMod ? Color{ 74, 28, 46, 232 } : (hasRd ? Color{ 30, 44, 74, 224 } : Color{ 44, 34, 68, 220 }),
+            m_result.failedByMod ? Color{ 255, 132, 156, 235 } : (hasRd ? Color{ 138, 224, 252, 218 } : Color{ 250, 216, 157, 200 }),
+            m_result.failedByMod ? Color{ 255, 212, 222, 255 } : (hasRd ? Color{ 192, 240, 255, 255 } : gold));
+    }
+
+    const std::string abortBadge = sakura::game::HasMod(m_result.modFlags, sakura::game::ModFlags::AllPerfectTrial)
+        ? "[试炼未完赛 · AP]"
+        : (sakura::game::HasMod(m_result.modFlags, sakura::game::ModFlags::SuddenDeath)
+            ? "[试炼未完赛 · SD]"
+            : "[试炼未完赛 · SD/AP]");
+    const std::string badge = m_result.failedByMod
+        ? abortBadge
+        : (m_result.isAllPerfect ? "✦  ALL PERFECT  ✦" : (m_result.isFullCombo ? "◆  FULL COMBO  ◆" : "TRACK COMPLETE"));
+    const Color badgeBorder = m_result.failedByMod
+        ? Color{ 255, 126, 152, 235 }
+        : (m_result.isAllPerfect ? gold : (m_result.isFullCombo ? Color{136,216,248,230} : pink.WithAlpha(165)));
+    VisualStyle::DrawBadgePill(r, {0.125f, 0.506f, 0.23f, 0.032f}, badge, m_fontUI, 0.015f,
+        m_result.failedByMod ? Color{ 72, 28, 46, 228 } : Color{48, 36, 72, 215},
+        badgeBorder,
+        m_result.failedByMod ? Color{ 255, 210, 220, 255 } : (m_result.isAllPerfect ? gold : white));
 
     std::ostringstream scoreStr;
     scoreStr << std::setw(7) << std::setfill('0') << m_displayScore;
@@ -480,7 +568,9 @@ void SceneResult::OnRender(sakura::core::Renderer& r)
     r.DrawText(m_fontUI, "MAX COMBO / 最大连击", 0.3325f, 0.684f, 0.014f, dim, TextAlign::Center);
     r.DrawText(m_fontUI, std::to_string(m_result.maxCombo) + "×", 0.3325f, 0.714f, 0.032f, pink, TextAlign::Center);
 
-    const std::string status = m_result.assisted ? "辅助演奏 · 不记录成绩与 PP"
+    const std::string status = m_result.failedByMod ? "试炼未完赛 · 不覆盖最佳纪录与在线榜单"
+        : m_result.assisted ? "辅助演奏 · 不记录成绩与 PP"
+        : !m_rankedEligible ? "非排位倍率 · 不记录最佳纪录与 PP"
         : !m_savedScore ? "保存失败 · 请检查存储空间"
         : m_newBest ? "✦  NEW BEST  /  新纪录  +" + std::to_string(m_scoreDelta)
         : "成绩已保存  ·  " + number(m_resultPP, 2) + " PP";

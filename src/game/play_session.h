@@ -1,10 +1,13 @@
 #pragma once
 
 #include "chart_utils.h"
+#include "gameplay_mods.h"
 #include "judge.h"
 #include "score.h"
 
 #include <array>
+#include <concepts>
+#include <cstdint>
 #include <functional>
 
 namespace sakura::game
@@ -12,6 +15,7 @@ namespace sakura::game
 
 enum class PlayMode { Standard, Practice, AutoPlay, Replay };
 enum class GhostMode { Off = 0, PersonalBest = 1, OnlineRival = 2 };
+enum class SessionAbortReason { None = 0, SuddenDeath = 1, AllPerfectTrial = 2 };
 
 struct PlayOptions
 {
@@ -33,6 +37,8 @@ struct PlayOptions
     std::string seasonId;
     int seasonSlotIndex = -1;
     std::string replayFile;
+    std::uint32_t modFlags = 0;
+    std::uint32_t modSeed = 0;
 };
 
 enum class InputKind { Tick, LaneDown, LaneUp, Pointer, MouseDown, MouseUp, Resume, PointerScale, RightMouseDown, RightMouseUp };
@@ -78,6 +84,18 @@ class PlaySession
 {
 public:
     void Initialize(ChartData& chart, bool autoPlay = false, int startMs = 0, int endMs = 0);
+    void SetMods(std::uint32_t modFlags, std::uint32_t modSeed = 0);
+    template <typename T>
+        requires std::same_as<T, ModFlags>
+    void SetMods(T modFlags, std::uint32_t modSeed = 0)
+    {
+        SetMods(ModBit(modFlags), modSeed);
+    }
+    std::uint32_t GetModFlags() const { return m_modFlags; }
+    std::uint32_t GetModSeed() const { return m_modSeed; }
+    bool IsAborted() const { return m_abortReason != SessionAbortReason::None; }
+    SessionAbortReason AbortReason() const { return m_abortReason; }
+    void SetOnAbort(std::function<void(SessionAbortReason, const JudgmentEvent&)> cb) { m_onAbort = std::move(cb); }
     void SetPointerScale(float x, float y) { m_scaleX=x; m_scaleY=y; m_judge.SetPointerScale(x,y); }
     void Submit(SessionInput input);
     void Finish();
@@ -118,6 +136,10 @@ private:
     std::vector<SessionInput> m_recording;
     std::vector<LinkHitRecord> m_recentLinks;
     std::function<void(const JudgmentEvent&)> m_onJudge;
+    std::function<void(SessionAbortReason, const JudgmentEvent&)> m_onAbort;
+    std::uint32_t m_modFlags = 0;
+    std::uint32_t m_modSeed = 0;
+    SessionAbortReason m_abortReason = SessionAbortReason::None;
     std::array<bool, kTotalKeyboardLanes> m_lanes{};
     std::array<int, 6> m_modifierDownMs{-100000, -100000, -100000, -100000, -100000, -100000};
     float m_x = 0.5f;

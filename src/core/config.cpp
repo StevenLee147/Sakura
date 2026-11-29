@@ -33,10 +33,15 @@ void Config::ApplyDefaults()
     setDefault(ConfigKeys::kSfxVolume,    1.0f);
     setDefault(ConfigKeys::kAudioOffset,  0);
 
-    // 游戏玩法
-    setDefault(ConfigKeys::kNoteSpeed,    5.0f);
-    setDefault(ConfigKeys::kAutoPlay,     false);
-    setDefault(ConfigKeys::kScrollDir,    std::string("down"));
+    // 游戏玩法与舞台自定义 HUD
+    setDefault(ConfigKeys::kNoteSpeed,         5.0f);
+    setDefault(ConfigKeys::kAutoPlay,          false);
+    setDefault(ConfigKeys::kScrollDir,         std::string("down"));
+    setDefault(ConfigKeys::kGameplayModFlags,  0);
+    setDefault(ConfigKeys::kHudAnchorPreset,   std::string("center_stage"));
+    setDefault(ConfigKeys::kHudShowMsDelta,    true);
+    setDefault(ConfigKeys::kHudTargetPaceMode, std::string("off"));
+    setDefault(ConfigKeys::kHudApAutoRetry,    false);
 
     // 输入绑定（SDL_SCANCODE 数值）
     setDefault(ConfigKeys::kKeyPause,     41);   // SDL_SCANCODE_ESCAPE
@@ -104,6 +109,18 @@ void Config::ApplyDefaults()
     if (Get<std::string>(ConfigKeys::kSkinPath, "").empty())
     {
         Set(ConfigKeys::kSkinPath, std::string("moonlit_sakura"));
+    }
+    if (Get<std::string>(ConfigKeys::kHudAnchorPreset, "").empty())
+    {
+        Set(ConfigKeys::kHudAnchorPreset, std::string("center_stage"));
+    }
+    if (Get<std::string>(ConfigKeys::kHudTargetPaceMode, "").empty())
+    {
+        Set(ConfigKeys::kHudTargetPaceMode, std::string("off"));
+    }
+    if (Get<int>(ConfigKeys::kGameplayModFlags, 0) < 0)
+    {
+        Set(ConfigKeys::kGameplayModFlags, 0);
     }
     auto boundInt = [this](std::string_view key, int fallback, int low, int high)
     { Set(key, std::clamp(Get<int>(key, fallback), low, high)); };

@@ -24,6 +24,7 @@ void PlaySession::Initialize(ChartData& chart, bool autoPlay, int startMs, int e
     m_modifierDownMs.fill(-100000);
     m_mouseDown = false;
     m_rightMouseDown = false;
+    m_abortReason = SessionAbortReason::None;
     m_keyboardCursor = m_mouseCursor = 0;
     for (auto& note : chart.keyboardNotes)
     {
@@ -43,13 +44,34 @@ void PlaySession::Initialize(ChartData& chart, bool autoPlay, int startMs, int e
     m_score.Initialize(m_total);
 }
 
+void PlaySession::SetMods(std::uint32_t modFlags, std::uint32_t modSeed)
+{
+    m_modFlags = modFlags & ModBit(ModFlags::AllKnownMask);
+    m_modSeed = HasMod(m_modFlags, ModFlags::Random) ? EnsureNonZeroModSeed(modSeed) : modSeed;
+}
+
 void PlaySession::Emit(JudgmentEvent event)
 {
+    if (IsAborted()) return;
     const bool isThumb = event.keyboard && event.lane == kThumbLaneIndex;
     const int eventTime = std::max(0, m_time);
     m_score.OnJudge(event.result, event.error, event.timed, event.synergy, isThumb,
                     eventTime, event.keyboard, event.lane);
     if (m_onJudge) m_onJudge(event);
+    if (m_abortReason == SessionAbortReason::None && event.result != JudgeResult::None)
+    {
+        if (HasMod(m_modFlags, ModFlags::AllPerfectTrial) && event.result != JudgeResult::Perfect)
+        {
+            m_abortReason = SessionAbortReason::AllPerfectTrial;
+            if (m_onAbort) m_onAbort(m_abortReason, event);
+        }
+        else if (HasMod(m_modFlags, ModFlags::SuddenDeath) &&
+                 (event.result == JudgeResult::Bad || event.result == JudgeResult::Miss))
+        {
+            m_abortReason = SessionAbortReason::SuddenDeath;
+            if (m_onAbort) m_onAbort(m_abortReason, event);
+        }
+    }
 }
 
 bool PlaySession::IsModifierSatisfied(int requireLane, int now) const
@@ -81,7 +103,7 @@ bool PlaySession::TryConsumeLinkSynergy(int linkId, int now, bool fromKeyboard)
 
 void PlaySession::Submit(SessionInput input)
 {
-    if (!m_chart) return;
+    if (!m_chart || IsAborted()) return;
     input.time = std::max(input.time, m_time);
     if (!m_recording.empty() && input.kind == InputKind::Tick && m_recording.back().kind == InputKind::Tick &&
         m_recording.back().time == input.time) return;
@@ -159,7 +181,7 @@ void PlaySession::PressLane(int lane, int now)
         if (note.time > now + m_judge.GetWindows().miss) break;
         if (note.isJudged || note.lane != lane) continue;
         // Expired heads cannot steal a fresh input from the next note.
-        if (note.time < now - m_judge.GetWindows().miss) { MissKeyboard(note); continue; }
+        if (note.time < now - m_judge.GetWindows().miss) { MissKeyboard(note); if (IsAborted()) return; continue; }
         const auto result = m_judge.JudgeKeyboardNote(note, now);
         if (result == JudgeResult::None) return;
         const bool linkSyn = (result != JudgeResult::Miss && result != JudgeResult::Bad)
@@ -171,6 +193,7 @@ void PlaySession::PressLane(int lane, int now)
                 : (lane == kThumbLaneIndex ? HitEventKind::ThumbTap : HitEventKind::Tap));
         Emit({result, true, lane, 0, 0, note.time - now, true, linkSyn, kind});
         note.isJudged = true;
+        if (IsAborted()) return;
         if (note.type == NoteType::Hold)
         {
             if (result == JudgeResult::Miss)
@@ -242,6 +265,7 @@ void PlaySession::PressMouse(int now, bool rightButton)
             ? HitEventKind::LinkChord
             : (note.type == NoteType::Slider ? HitEventKind::SliderHead : HitEventKind::Circle));
     Emit({result, false, 0, note.x, note.y, note.time - now, true, synergy, kind});
+    if (IsAborted()) return;
     if (note.type == NoteType::Slider)
     {
         note.result = JudgeResult::None;
@@ -259,6 +283,7 @@ void PlaySession::MissKeyboard(KeyboardNote& note)
     note.isJudged = true;
     note.result = JudgeResult::Miss;
     Emit({JudgeResult::Miss, true, note.lane});
+    if (IsAborted()) return;
     if (note.type == NoteType::Hold) Emit({JudgeResult::Miss, true, note.lane});
 }
 
@@ -267,13 +292,18 @@ void PlaySession::MissMouse(MouseNote& note)
     note.isJudged = true;
     note.result = JudgeResult::Miss;
     Emit({JudgeResult::Miss, false, 0, note.x, note.y});
+    if (IsAborted()) return;
     if (note.type == NoteType::Slider)
         for (const auto& point : note.sliderPath)
+        {
             Emit({JudgeResult::Miss, false, 0, point.first, point.second});
+            if (IsAborted()) return;
+        }
 }
 
 void PlaySession::Advance(int now)
 {
+    if (!m_chart || IsAborted()) return;
     if (m_lastAdvanceMs > -90000 && now > m_lastAdvanceMs)
         m_score.AdvanceFeverMs(now - m_lastAdvanceMs);
     m_lastAdvanceMs = now;
@@ -283,27 +313,39 @@ void PlaySession::Advance(int now)
     if (m_autoPlay)
     {
         for (size_t i = m_keyboardCursor; i < keyboard.size() && keyboard[i].time <= now; ++i)
+        {
+            if (IsAborted()) return;
             if (!keyboard[i].isJudged) PressLane(keyboard[i].lane, keyboard[i].time);
+        }
         for (size_t i = m_mouseCursor; i < mouse.size() && mouse[i].time <= now; ++i)
+        {
+            if (IsAborted()) return;
             if (!mouse[i].isJudged)
             {
                 m_x = mouse[i].x;
                 m_y = mouse[i].y;
                 PressMouse(mouse[i].time);
             }
+        }
+        if (IsAborted()) return;
     }
     while (m_keyboardCursor < keyboard.size() && keyboard[m_keyboardCursor].time < cutoff)
     {
+        if (IsAborted()) return;
         auto& note = keyboard[m_keyboardCursor++];
         if (!note.isJudged) MissKeyboard(note);
     }
+    if (IsAborted()) return;
     while (m_mouseCursor < mouse.size() && mouse[m_mouseCursor].time < cutoff)
     {
+        if (IsAborted()) return;
         auto& note = mouse[m_mouseCursor++];
         if (!note.isJudged) MissMouse(note);
     }
+    if (IsAborted()) return;
     for (auto& hold : m_holds)
     {
+        if (IsAborted()) return;
         auto& note = keyboard[hold.noteIndex];
         if (m_autoPlay || m_lanes[note.lane])
         {
@@ -327,14 +369,17 @@ void PlaySession::Advance(int now)
         }
     }
     std::erase_if(m_holds, [](const HoldState& hold) { return hold.finalized; });
+    if (IsAborted()) return;
     for (auto& slider : m_sliders)
     {
+        if (IsAborted()) return;
         auto& note = mouse[slider.noteIndex];
         if (m_mouseDown) slider.lastDownTimeMs = now;
         const bool down = m_autoPlay || m_mouseDown ||
             (slider.lastDownTimeMs >= 0 && now - slider.lastDownTimeMs <= SliderState::INPUT_GAP_TOLERANCE_MS);
         while (!slider.finalized)
         {
+            if (IsAborted()) return;
             float x = m_x, y = m_y;
             if (m_autoPlay && slider.nextWaypointIndex < static_cast<int>(note.sliderPath.size()))
             {
@@ -354,21 +399,34 @@ void PlaySession::Advance(int now)
 
 void PlaySession::Finish()
 {
-    if (!m_chart) return;
-    for (auto& note : m_chart->keyboardNotes) if (!note.isJudged) MissKeyboard(note);
-    for (auto& note : m_chart->mouseNotes) if (!note.isJudged) MissMouse(note);
+    if (!m_chart || IsAborted()) return;
+    for (auto& note : m_chart->keyboardNotes)
+    {
+        if (IsAborted()) return;
+        if (!note.isJudged) MissKeyboard(note);
+    }
+    for (auto& note : m_chart->mouseNotes)
+    {
+        if (IsAborted()) return;
+        if (!note.isJudged) MissMouse(note);
+    }
     for (const auto& hold : m_holds)
     {
+        if (IsAborted()) return;
         auto& note = m_chart->keyboardNotes[hold.noteIndex];
         note.result = JudgeResult::Miss;
         Emit({JudgeResult::Miss, true, note.lane});
     }
     for (const auto& slider : m_sliders)
     {
+        if (IsAborted()) return;
         auto& note = m_chart->mouseNotes[slider.noteIndex];
         note.result = JudgeResult::Miss;
         for (size_t i = slider.nextWaypointIndex; i < note.sliderPath.size(); ++i)
+        {
+            if (IsAborted()) return;
             Emit({JudgeResult::Miss, false, 0, note.sliderPath[i].first, note.sliderPath[i].second});
+        }
     }
     m_holds.clear();
     m_sliders.clear();

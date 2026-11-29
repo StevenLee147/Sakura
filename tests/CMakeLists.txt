@@ -39,6 +39,7 @@ add_executable(SakuraTests
     test_v330_market_preview_and_range.cpp
     test_v340_scroll_ui_and_layout.cpp
     test_v350_stereo_sfx_and_loudness.cpp
+    test_v360_mods_and_hud.cpp
 )
 
 target_compile_definitions(SakuraTests PRIVATE

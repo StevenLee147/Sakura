@@ -11,6 +11,7 @@
 #include "ui/toast.h"
 #include "game/chart.h"
 #include "game/play_session.h"
+#include "game/gameplay_mods.h"
 #include "game/pp_calculator.h"
 #include "game/season.h"
 #include "effects/particle_system.h"
@@ -47,8 +48,11 @@ private:
     sakura::game::ChartInfo  m_chartInfo;
     sakura::game::PlayOptions m_options;
     bool m_newBest = false, m_savedScore = false;
+    bool m_rankedEligible = true;
+    bool m_seasonEligible = true;
     int m_scoreDelta = 0;
     std::shared_ptr<bool> m_alive = std::make_shared<bool>(true);
+    std::string m_modBadgeText;
     std::string m_onlineStatusText;
     std::string m_seasonBannerText;
     bool m_seasonPromoted = false;

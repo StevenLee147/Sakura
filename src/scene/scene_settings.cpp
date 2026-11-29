@@ -9,6 +9,7 @@
 #include "core/skin_manager.h"
 #include "core/theme.h"
 #include "data/database.h"
+#include "game/gameplay_mods.h"
 #include "ui/scroll_layout_math.h"
 #include "ui/visual_style.h"
 #include "ui/slider.h"
@@ -85,6 +86,58 @@ Color SkinToColor(const SkinColor& sc, float alphaScale = 1.0f) noexcept
         sc.b,
         ClampByte(static_cast<float>(sc.a) * std::clamp(alphaScale, 0.0f, 1.0f))
     };
+}
+
+template <typename LayoutT>
+NormPoint ExtractHudAnchorComboNorm(const LayoutT& lay, sakura::game::HudAnchorPreset preset) noexcept
+{
+    if constexpr (requires { static_cast<float>(lay.comboX); static_cast<float>(lay.comboY); })
+    {
+        return { static_cast<float>(lay.comboX), static_cast<float>(lay.comboY) };
+    }
+    else if constexpr (requires { static_cast<float>(lay.comboAnchorX); static_cast<float>(lay.comboAnchorY); })
+    {
+        return { static_cast<float>(lay.comboAnchorX), static_cast<float>(lay.comboAnchorY) };
+    }
+    else if constexpr (requires { static_cast<float>(lay.anchorX); static_cast<float>(lay.anchorY); })
+    {
+        return { static_cast<float>(lay.anchorX), static_cast<float>(lay.anchorY) };
+    }
+    else
+    {
+        switch (preset)
+        {
+        case sakura::game::HudAnchorPreset::AboveKeyboard: return { 0.225f, 0.53f };
+        case sakura::game::HudAnchorPreset::MouseCenter:   return { 0.700f, 0.46f };
+        case sakura::game::HudAnchorPreset::Minimal:       return { 0.425f, 0.085f };
+        case sakura::game::HudAnchorPreset::CenterStage:
+        default:                                           return { 0.425f, 0.42f };
+        }
+    }
+}
+
+const char* HudAnchorShortLabel(sakura::game::HudAnchorPreset preset) noexcept
+{
+    switch (preset)
+    {
+    case sakura::game::HudAnchorPreset::AboveKeyboard: return "键盘上方";
+    case sakura::game::HudAnchorPreset::MouseCenter:   return "鼠标中心";
+    case sakura::game::HudAnchorPreset::Minimal:       return "顶栏极简";
+    case sakura::game::HudAnchorPreset::CenterStage:
+    default:                                           return "舞台中轴";
+    }
+}
+
+const char* PaceTargetShortLabel(sakura::game::PaceTargetMode mode) noexcept
+{
+    switch (mode)
+    {
+    case sakura::game::PaceTargetMode::S:  return "S";
+    case sakura::game::PaceTargetMode::SS: return "SS";
+    case sakura::game::PaceTargetMode::PB: return "PB";
+    case sakura::game::PaceTargetMode::Off:
+    default:                               return "关";
+    }
 }
 
 std::string FormatAudioPipelineSummary()
@@ -497,7 +550,8 @@ void SceneSettings::AddToggle(int page, const std::string& title, const std::str
     auto bounds = ControlBounds(m_pages[static_cast<std::size_t>(page)].size());
     bounds.x = kToggleX;
     bounds.width = kToggleWidth;
-    auto toggle = std::make_unique<Toggle>(bounds, Config::GetInstance().Get<bool>(key, true), m_font, 0.022f);
+    const bool defaultBool = (key != sakura::core::ConfigKeys::kHudApAutoRetry && key != "graphics.reduced_motion");
+    auto toggle = std::make_unique<Toggle>(bounds, Config::GetInstance().Get<bool>(key, defaultBool), m_font, 0.022f);
     toggle->SetOnChange([this, key](bool value)
     {
         Config::GetInstance().Set(key, value);
@@ -540,6 +594,18 @@ void SceneSettings::AddChoice(int page, const std::string& title, const std::str
         if (const auto* matched = SkinManager::GetInstance().FindSkin(curSkin))
             curSkin = matched->id;
         current = curSkin;
+    }
+    else if (key == sakura::core::ConfigKeys::kHudAnchorPreset)
+    {
+        const auto preset = sakura::game::ParseHudAnchorPreset(
+            Config::GetInstance().Get<std::string>(key, "center_stage"));
+        current = std::string(sakura::game::HudAnchorPresetToKey(preset));
+    }
+    else if (key == sakura::core::ConfigKeys::kHudTargetPaceMode)
+    {
+        const auto paceMode = sakura::game::ParsePaceTargetMode(
+            Config::GetInstance().Get<std::string>(key, "off"));
+        current = std::string(sakura::game::PaceTargetModeToKey(paceMode));
     }
     else
     {
@@ -649,6 +715,22 @@ void SceneSettings::BuildPages()
         "hit error bar early late timing offset 判定 偏差 误差条");
     AddToggle(0, "连击数字", "在舞台中显示当前连击", "gameplay.show_combo",
         "combo counter stage 连击 数字 计数");
+    AddChoice(0, "舞台连击/判定位置", "选择连击与判定主视觉在双区舞台上的悬浮锚点",
+        std::string(sakura::core::ConfigKeys::kHudAnchorPreset),
+        {"舞台中轴 / Center", "键盘上方 / Keyboard", "鼠标中心 / Mouse", "顶栏极简 / Minimal"},
+        {"center_stage", "above_keyboard", "mouse_center", "minimal"},
+        "hud anchor combo position 连击 位置 锚点");
+    AddToggle(0, "实时 ±ms 毫秒偏差", "具时命中时在判定文字下方显示带符号毫秒差值",
+        std::string(sakura::core::ConfigKeys::kHudShowMsDelta),
+        "ms delta 毫秒 偏差");
+    AddChoice(0, "实时目标配速条", "与 S / SS 评级线或个人最佳 PB 实时比对领先差值",
+        std::string(sakura::core::ConfigKeys::kHudTargetPaceMode),
+        {"关闭", "目标 S (95%)", "目标 SS (99%)", "挑战个人最佳 PB"},
+        {"off", "s", "ss", "pb"},
+        "pace target 配速 目标 S SS PB");
+    AddToggle(0, "AP 试炼失误秒重开", "开启 All Perfect 试炼模组后出现非完美判定立即无缝重开",
+        std::string(sakura::core::ConfigKeys::kHudApAutoRetry),
+        "ap retry 全完美 重开");
     AddToggle(0, "双语同步歌词", "在舞台底部展示 Chart v4 时间轴歌词", "gameplay.show_lyrics",
         "lyrics subtitle chart v4 歌词 字幕 双语");
     AddToggle(0, "变速锁定音高", "练习与回放变速时采用 WSOLA 保持原调", "audio.pitch_lock",
@@ -1658,6 +1740,70 @@ void SceneSettings::RenderLivePreviewStrip(Renderer& renderer) const
             stripMidY - 0.0085f,
             0.0145f,
             palette.text);
+
+        if (previewPage == 0)
+        {
+            // 3. Mini Dual-Zone Stage HUD Anchor Live Preview Schematic
+            const auto anchorPreset = sakura::game::ParseHudAnchorPreset(
+                cfg.Get<std::string>(sakura::core::ConfigKeys::kHudAnchorPreset, "center_stage"));
+            const auto anchorLayout = sakura::game::ComputeHudAnchorLayout(anchorPreset);
+            const NormPoint comboNorm = ExtractHudAnchorComboNorm(anchorLayout, anchorPreset);
+            const auto paceMode = sakura::game::ParsePaceTargetMode(
+                cfg.Get<std::string>(sakura::core::ConfigKeys::kHudTargetPaceMode, "off"));
+            const bool showMsDelta = cfg.Get<bool>(sakura::core::ConfigKeys::kHudShowMsDelta, true);
+
+            const NormRect stageRect{ kPreviewStripRect.x + 0.376f, kPreviewStripRect.y + 0.004f, 0.090f, 0.030f };
+            renderer.DrawRoundedRect(stageRect, 0.0045f, Color{ 16, 20, 38, 232 }, true, 6);
+            renderer.DrawRoundedRect(
+                { stageRect.x + stageRect.width * 0.06f, stageRect.y + 0.003f, stageRect.width * 0.34f, stageRect.height - 0.006f },
+                0.0025f, Color{ 28, 36, 66, ClampByte(laneOpacity * 220.0f) }, true, 4);
+            renderer.DrawRoundedRect(
+                { stageRect.x + stageRect.width * 0.45f, stageRect.y + 0.004f, stageRect.width * 0.49f, stageRect.height - 0.008f },
+                0.0025f, Color{ 44, 30, 58, 175 }, true, 4);
+            renderer.DrawLine(
+                stageRect.x + stageRect.width * 0.06f,
+                stageRect.y + stageRect.height * 0.82f,
+                stageRect.x + stageRect.width * 0.40f,
+                stageRect.y + stageRect.height * 0.82f,
+                SkinToColor(skin.judgeLine),
+                0.0012f);
+            if (paceMode != sakura::game::PaceTargetMode::Off)
+            {
+                renderer.DrawLine(
+                    stageRect.x + stageRect.width * 0.34f,
+                    stageRect.y + 0.004f,
+                    stageRect.x + stageRect.width * 0.66f,
+                    stageRect.y + 0.004f,
+                    Color{ 110, 242, 197, 235 },
+                    0.0016f);
+            }
+            renderer.DrawRoundedRectOutlineGradient(stageRect, 0.0045f, palette.gildedHairline, palette.surfaceBorder, 0.0010f, 6);
+
+            const float clampedAx = std::clamp(comboNorm.x, 0.08f, 0.92f);
+            const float clampedAy = std::clamp(comboNorm.y, 0.14f, 0.86f);
+            const float markerX   = stageRect.x + clampedAx * stageRect.width;
+            const float markerY   = stageRect.y + clampedAy * stageRect.height;
+            const float pulseR    = reducedMotion
+                ? 0.0045f
+                : (0.0038f + 0.0014f * (0.5f + 0.5f * std::sin(m_previewTime * 5.2f)));
+            renderer.DrawCircleFilled(markerX, markerY, 0.0026f, palette.accent, 16);
+            renderer.DrawCircleOutline(markerX, markerY, pulseR, palette.primary, 0.0011f, 20);
+
+            std::ostringstream hudSummary;
+            hudSummary << "锚点:" << HudAnchorShortLabel(anchorPreset)
+                       << (showMsDelta ? " · ±ms" : "")
+                       << " · 配速:" << PaceTargetShortLabel(paceMode)
+                       << " · 压暗 " << static_cast<int>(std::round(bgDim * 100.0f)) << "%";
+            renderer.DrawText(
+                m_font,
+                hudSummary.str(),
+                kPreviewStripRect.x + kPreviewStripRect.width - 0.012f,
+                stripMidY - 0.0085f,
+                0.0138f,
+                palette.accent,
+                TextAlign::Right);
+            return;
+        }
 
         // 3. Background dim / lane opacity / glow intensity swatch & readout
         const NormRect swatchRect{ kPreviewStripRect.x + 0.388f, kPreviewStripRect.y + 0.006f, 0.068f, 0.026f };

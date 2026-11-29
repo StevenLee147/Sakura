@@ -15,6 +15,7 @@
 #include "game/chart_converter.h"
 #include "game/chart_loader.h"
 #include "game/chart_utils.h"
+#include "game/gameplay_mods.h"
 #include "game/pp_calculator.h"
 #include "game/replay.h"
 #include "data/database.h"
@@ -294,6 +295,78 @@ constexpr Color mint{ 152, 236, 194, 255 };
 constexpr Color cyan{ 142, 232, 255, 255 };
 constexpr Color dim{ 168, 178, 204, 255 };
 constexpr Color white{ 248, 242, 248, 255 };
+
+constexpr NormRect kModDrawerRect{ 0.18f, 0.20f, 0.64f, 0.56f };
+constexpr NormRect kModApRetryRowRect{ 0.620f, 0.556f, 0.168f, 0.058f };
+
+std::uint32_t NextModEntropyHint(std::uint32_t salt) noexcept {
+    const std::uint64_t ns = SDL_GetTicksNS();
+    const std::uint32_t folded = static_cast<std::uint32_t>((ns ^ (ns >> 32)) & 0xFFFFFFFFULL);
+    return folded ^ (salt * 0x9E3779B9u + 0x7F4A7C15u);
+}
+
+template <typename SeedT = std::uint32_t>
+std::uint32_t SafeEnsureNonZeroModSeed(SeedT seed, std::uint32_t hint) noexcept {
+    if constexpr (requires(SeedT s, std::uint32_t h) { sakura::game::EnsureNonZeroModSeed(s, h); }) {
+        return sakura::game::EnsureNonZeroModSeed(seed, hint);
+    } else {
+        const std::uint32_t mixed = static_cast<std::uint32_t>(seed) ^ hint;
+        return mixed != 0u ? mixed : 0x9E3779B9u;
+    }
+}
+
+template <typename FlagsT = std::uint32_t>
+std::uint32_t SafeSanitizeModFlags(FlagsT rawFlags, bool forFixedLaneMatch) noexcept {
+    if constexpr (requires(FlagsT f, bool s) { sakura::game::SanitizeModFlags(f, s); }) {
+        return sakura::game::SanitizeModFlags(rawFlags, forFixedLaneMatch);
+    } else {
+        return static_cast<std::uint32_t>(rawFlags) & static_cast<std::uint32_t>(ModFlags::AllKnownMask);
+    }
+}
+
+template <typename FlagsT = std::uint32_t>
+std::string SafeFormatModBadge(FlagsT modFlags, const char* sep = "+") {
+    if constexpr (requires(FlagsT f, const char* s) { sakura::game::FormatModBadge(f, s); }) {
+        return sakura::game::FormatModBadge(modFlags, sep);
+    } else {
+        return sakura::game::FormatModBadge(modFlags);
+    }
+}
+
+template <typename FlagsT = std::uint32_t>
+auto QueryModEligibility(FlagsT modFlags, float playbackRate, bool assisted, bool failedByMod = false) {
+    if constexpr (requires(FlagsT f, float r, bool a, bool fm) {
+        sakura::game::EvaluateModEligibility(f, r, a, fm);
+    }) {
+        return sakura::game::EvaluateModEligibility(modFlags, playbackRate, assisted, failedByMod);
+    } else {
+        return sakura::game::EvaluateModEligibility(modFlags, playbackRate, assisted);
+    }
+}
+
+template <typename Elig>
+bool IsRankedEligibleVal(const Elig& e) noexcept {
+    if constexpr (requires { static_cast<bool>(e.rankedEligible); }) {
+        return static_cast<bool>(e.rankedEligible);
+    } else {
+        return true;
+    }
+}
+
+template <typename Elig>
+bool HasRandomBadgeVal(const Elig& e) noexcept {
+    if constexpr (requires { static_cast<bool>(e.hasRandomBadge); }) {
+        return static_cast<bool>(e.hasRandomBadge);
+    } else {
+        return false;
+    }
+}
+
+std::string FormatSeedHex(std::uint32_t seed) {
+    std::ostringstream oss;
+    oss << std::uppercase << std::hex << std::setw(8) << std::setfill('0') << seed;
+    return oss.str();
+}
 } // namespace
 
 std::unique_ptr<Button> SceneSelect::Button(NormRect rect, const std::string& label,
@@ -398,8 +471,14 @@ void SceneSelect::ApplyLayout(int screenW, int screenH) {
         m_buttons[12]->SetBounds(SubRect(sl, 0.872f, 0.936f, 0.110f, 0.048f)); // 设置
     }
 
+    if (m_modsButton) {
+        m_modsButton->SetBounds(SubRect(m_layout.startButtonArea, 0.0f, 0.06f, 0.395f, 0.88f));
+    }
     if (m_startButton) {
-        m_startButton->SetBounds(SubRect(m_layout.startButtonArea, 0.0f, 0.06f, 1.0f, 0.88f));
+        m_startButton->SetBounds(SubRect(m_layout.startButtonArea, 0.415f, 0.06f, 0.585f, 0.88f));
+    }
+    if (m_modDrawerOpen) {
+        BuildModDrawerControls();
     }
 
     SyncSongScrollMetrics();
@@ -453,7 +532,269 @@ void SceneSelect::RefreshFilterButtons() {
     VisualStyle::ApplyButton(m_buttons[5].get(), m_sort != 0 ? ButtonVariant::Primary : ButtonVariant::Secondary);
 }
 
+bool SceneSelect::IsFixedLaneModContext() const noexcept {
+    const bool dailyFixed = (m_options.mode == PlayMode::Standard && m_playAsDaily && IsSelectedMatchingDaily());
+    return m_options.isSeasonMatch || dailyFixed;
+}
+
+void SceneSelect::SyncModFlags(bool persistToConfig) {
+    const bool fixedLanes = IsFixedLaneModContext();
+    const bool hadRandom  = HasMod(m_options.modFlags, ModFlags::Random);
+    const std::uint32_t sanitized = SafeSanitizeModFlags(m_options.modFlags, fixedLanes);
+    const bool strippedRandom = (fixedLanes && hadRandom && !HasMod(sanitized, ModFlags::Random));
+    m_options.modFlags = sanitized;
+    if (HasMod(m_options.modFlags, ModFlags::Random)) {
+        if (m_options.modSeed == 0u) {
+            m_options.modSeed = SafeEnsureNonZeroModSeed(0u, NextModEntropyHint(++m_modSeedRollCounter));
+        }
+    } else {
+        m_options.modSeed = 0u;
+    }
+    if (persistToConfig) {
+        Config::GetInstance().Set(
+            ConfigKeys::kGameplayModFlags,
+            static_cast<int>(m_options.modFlags & 0x7FFFFFFFu));
+    }
+    if (strippedRandom && !m_restoringContext) {
+        ToastManager::Instance().Show("课题/排位锁定固定轨序，已自动关闭随机轨 [RD]", ToastType::Info, 2.8f);
+    }
+    RefreshModsButtonLabel();
+    if (m_modDrawerOpen) {
+        BuildModDrawerControls();
+    }
+}
+
+void SceneSelect::RefreshModsButtonLabel() {
+    if (!m_modsButton) return;
+    if (m_options.modFlags == 0u) {
+        m_modsButton->SetText("模组 Mods [F4]");
+        m_modsButton->SetFontSize(0.0158f);
+        VisualStyle::ApplyButton(m_modsButton.get(),
+                                 m_modDrawerOpen ? ButtonVariant::Primary : ButtonVariant::Secondary);
+        return;
+    }
+    const std::string badge = SafeFormatModBadge(m_options.modFlags, "+");
+    const bool assisted     = (m_options.mode != PlayMode::Standard);
+    const float effRate     = (m_options.mode == PlayMode::Standard) ? 1.0f : m_options.rate;
+    const auto elig         = QueryModEligibility(m_options.modFlags, effRate, assisted, false);
+    std::string rankTag     = " · ★Ranked";
+    if (!IsRankedEligibleVal(elig)) {
+        rankTag = " · 练习";
+    } else if (HasRandomBadgeVal(elig) || HasMod(m_options.modFlags, ModFlags::Random)) {
+        rankTag = " · Ranked[RD]";
+    }
+    m_modsButton->SetText("Mods: " + badge + rankTag);
+    m_modsButton->SetFontSize(0.0142f);
+    VisualStyle::ApplyButton(m_modsButton.get(), ButtonVariant::Accent);
+}
+
+void SceneSelect::OpenModDrawer() {
+    if (m_modDrawerOpen) return;
+    if (m_search) m_search->SetFocused(false);
+    if (m_startInput) m_startInput->SetFocused(false);
+    if (m_endInput) m_endInput->SetFocused(false);
+    m_modDrawerOpen = true;
+    SyncModFlags(false);
+    BuildModDrawerControls();
+    RefreshModsButtonLabel();
+    sakura::audio::AudioManager::GetInstance().PlayUISFX(sakura::audio::UISFXType::TabSwitch);
+}
+
+void SceneSelect::CloseModDrawer() {
+    if (!m_modDrawerOpen) return;
+    m_modDrawerOpen = false;
+    m_modDrawerButtons.clear();
+    m_apAutoRetryToggle.reset();
+    RefreshModsButtonLabel();
+    sakura::audio::AudioManager::GetInstance().PlayUISFX(sakura::audio::UISFXType::ButtonClick);
+}
+
+void SceneSelect::ToggleModDrawer() {
+    if (m_modDrawerOpen) CloseModDrawer();
+    else OpenModDrawer();
+}
+
+void SceneSelect::ResetAllMods() {
+    m_options.modFlags = 0u;
+    m_options.modSeed  = 0u;
+    m_modSeedAutoRoll  = false;
+    Config::GetInstance().Set(ConfigKeys::kGameplayModFlags, 0);
+    RefreshStartButtonLabel();
+    if (m_modDrawerOpen) BuildModDrawerControls();
+}
+
+void SceneSelect::RerollModSeed() {
+    const std::uint32_t prev = m_options.modSeed;
+    std::uint32_t next = SafeEnsureNonZeroModSeed(0u, NextModEntropyHint(++m_modSeedRollCounter));
+    if (next == prev) {
+        next = SafeEnsureNonZeroModSeed(0u, NextModEntropyHint(++m_modSeedRollCounter ^ 0xA5A55A5Au));
+    }
+    m_options.modSeed = next;
+    m_modSeedAutoRoll = false;
+    if (m_modDrawerOpen) BuildModDrawerControls();
+}
+
+void SceneSelect::BuildModDrawerControls() {
+    m_modDrawerButtons.clear();
+    m_apAutoRetryToggle.reset();
+    if (!m_modDrawerOpen) return;
+
+    const bool hasMR = HasMod(m_options.modFlags, ModFlags::Mirror);
+    const bool hasRD = HasMod(m_options.modFlags, ModFlags::Random);
+    const bool hasHD = HasMod(m_options.modFlags, ModFlags::Hidden);
+    const bool hasFI = HasMod(m_options.modFlags, ModFlags::FadeIn);
+    const bool hasSD = HasMod(m_options.modFlags, ModFlags::SuddenDeath);
+    const bool hasAP = HasMod(m_options.modFlags, ModFlags::AllPerfectTrial);
+    const bool fixedLanes = IsFixedLaneModContext();
+
+    // Top-right close button
+    m_modDrawerButtons.push_back(Button(
+        { 0.764f, 0.216f, 0.036f, 0.038f },
+        "×",
+        [this] { CloseModDrawer(); },
+        false, 0.020f));
+
+    // Column 1: 谱面变换 (Mirror vs Random mutually exclusive)
+    auto mrBtn = Button(
+        { 0.212f, 0.354f, 0.168f, 0.062f },
+        hasMR ? "✓ Mirror 镜像 [MR]" : "Mirror 镜像 [MR]",
+        [this] {
+            if (HasMod(m_options.modFlags, ModFlags::Mirror)) {
+                m_options.modFlags &= ~ModBit(ModFlags::Mirror);
+            } else {
+                m_options.modFlags &= ~ModBit(ModFlags::Random);
+                m_options.modFlags |= ModBit(ModFlags::Mirror);
+            }
+            SyncModFlags(true);
+            RefreshStartButtonLabel();
+        },
+        hasMR, 0.0150f);
+    if (hasMR) VisualStyle::ApplyButton(mrBtn.get(), ButtonVariant::Accent);
+    m_modDrawerButtons.push_back(std::move(mrBtn));
+
+    auto rdBtn = Button(
+        { 0.212f, 0.448f, 0.168f, 0.062f },
+        fixedLanes ? "Random 随机 4K [锁定]" : (hasRD ? "✓ Random 随机 4K [RD]" : "Random 随机 4K [RD]"),
+        [this] {
+            if (IsFixedLaneModContext()) {
+                ToastManager::Instance().Show("今日课题与赛季排位锁定固定 4K 轨序，不可启用 Random [RD]", ToastType::Warning, 2.8f);
+                return;
+            }
+            if (HasMod(m_options.modFlags, ModFlags::Random)) {
+                m_options.modFlags &= ~ModBit(ModFlags::Random);
+                m_options.modSeed = 0u;
+            } else {
+                m_options.modFlags &= ~ModBit(ModFlags::Mirror);
+                m_options.modFlags |= ModBit(ModFlags::Random);
+                if (m_options.modSeed == 0u) {
+                    m_options.modSeed = SafeEnsureNonZeroModSeed(0u, NextModEntropyHint(++m_modSeedRollCounter));
+                }
+            }
+            SyncModFlags(true);
+            RefreshStartButtonLabel();
+        },
+        hasRD, 0.0145f);
+    if (hasRD) VisualStyle::ApplyButton(rdBtn.get(), ButtonVariant::Accent);
+    m_modDrawerButtons.push_back(std::move(rdBtn));
+
+    if (hasRD && !fixedLanes) {
+        m_modDrawerButtons.push_back(Button(
+            { 0.212f, 0.592f, 0.081f, 0.044f },
+            "重掷种子",
+            [this] { RerollModSeed(); },
+            false, 0.0138f));
+        m_modDrawerButtons.push_back(Button(
+            { 0.299f, 0.592f, 0.081f, 0.044f },
+            m_modSeedAutoRoll ? "策略:每局" : "策略:锁定",
+            [this] {
+                m_modSeedAutoRoll = !m_modSeedAutoRoll;
+                BuildModDrawerControls();
+            },
+            m_modSeedAutoRoll, 0.0135f));
+    }
+
+    // Column 2: 视觉读谱 (Hidden & FadeIn independent)
+    auto hdBtn = Button(
+        { 0.416f, 0.354f, 0.168f, 0.062f },
+        hasHD ? "✓ Hidden 下隐 [HD]" : "Hidden 下隐 [HD]",
+        [this] {
+            m_options.modFlags ^= ModBit(ModFlags::Hidden);
+            SyncModFlags(true);
+            RefreshStartButtonLabel();
+        },
+        hasHD, 0.0150f);
+    if (hasHD) VisualStyle::ApplyButton(hdBtn.get(), ButtonVariant::Accent);
+    m_modDrawerButtons.push_back(std::move(hdBtn));
+
+    auto fiBtn = Button(
+        { 0.416f, 0.448f, 0.168f, 0.062f },
+        hasFI ? "✓ FadeIn 上隐 [FI]" : "FadeIn 上隐 [FI]",
+        [this] {
+            m_options.modFlags ^= ModBit(ModFlags::FadeIn);
+            SyncModFlags(true);
+            RefreshStartButtonLabel();
+        },
+        hasFI, 0.0150f);
+    if (hasFI) VisualStyle::ApplyButton(fiBtn.get(), ButtonVariant::Accent);
+    m_modDrawerButtons.push_back(std::move(fiBtn));
+
+    // Column 3: 严苛试炼 (SuddenDeath vs AllPerfectTrial mutually exclusive + AP auto retry)
+    auto sdBtn = Button(
+        { 0.620f, 0.354f, 0.168f, 0.062f },
+        hasSD ? "✓ Sudden Death 暴死 [SD]" : "Sudden Death 暴死 [SD]",
+        [this] {
+            if (HasMod(m_options.modFlags, ModFlags::SuddenDeath)) {
+                m_options.modFlags &= ~ModBit(ModFlags::SuddenDeath);
+            } else {
+                m_options.modFlags &= ~ModBit(ModFlags::AllPerfectTrial);
+                m_options.modFlags |= ModBit(ModFlags::SuddenDeath);
+            }
+            SyncModFlags(true);
+            RefreshStartButtonLabel();
+        },
+        hasSD, 0.0142f);
+    if (hasSD) VisualStyle::ApplyButton(sdBtn.get(), ButtonVariant::Accent);
+    m_modDrawerButtons.push_back(std::move(sdBtn));
+
+    auto apBtn = Button(
+        { 0.620f, 0.448f, 0.168f, 0.062f },
+        hasAP ? "✓ All Perfect 试炼 [AP]" : "All Perfect 试炼 [AP]",
+        [this] {
+            if (HasMod(m_options.modFlags, ModFlags::AllPerfectTrial)) {
+                m_options.modFlags &= ~ModBit(ModFlags::AllPerfectTrial);
+            } else {
+                m_options.modFlags &= ~ModBit(ModFlags::SuddenDeath);
+                m_options.modFlags |= ModBit(ModFlags::AllPerfectTrial);
+            }
+            SyncModFlags(true);
+            RefreshStartButtonLabel();
+        },
+        hasAP, 0.0142f);
+    if (hasAP) VisualStyle::ApplyButton(apBtn.get(), ButtonVariant::Accent);
+    m_modDrawerButtons.push_back(std::move(apBtn));
+
+    const bool apRetry = Config::GetInstance().Get<bool>(ConfigKeys::kHudApAutoRetry, false);
+    m_apAutoRetryToggle = std::make_unique<Toggle>(
+        NormRect{ 0.738f, 0.568f, 0.044f, 0.034f }, apRetry, m_font, 0.016f);
+    m_apAutoRetryToggle->SetOnChange([](bool val) {
+        Config::GetInstance().Set(ConfigKeys::kHudApAutoRetry, val);
+    });
+
+    // Footer Reset & Done buttons
+    m_modDrawerButtons.push_back(Button(
+        { 0.530f, 0.692f, 0.126f, 0.048f },
+        "全部重置 [R]",
+        [this] { ResetAllMods(); },
+        false, 0.0148f));
+    m_modDrawerButtons.push_back(Button(
+        { 0.666f, 0.692f, 0.132f, 0.048f },
+        "完成确认",
+        [this] { CloseModDrawer(); },
+        true, 0.0152f));
+}
+
 void SceneSelect::RefreshStartButtonLabel() {
+    RefreshModsButtonLabel();
     if (!m_startButton) return;
     m_startButton->SetEnabled(m_selected >= 0);
     if (m_selected < 0) {
@@ -632,8 +973,18 @@ void SceneSelect::OnEnter() {
 
     auto& cfg = Config::GetInstance();
     const auto favorites = cfg.Get<std::vector<std::string>>("library.favorites", {});
-    m_favorites   = { favorites.begin(), favorites.end() };
-    m_collections = CollectionManager::LoadFromConfig();
+    m_favorites     = { favorites.begin(), favorites.end() };
+    m_collections   = CollectionManager::LoadFromConfig();
+    m_modDrawerOpen = false;
+    m_modSeedAutoRoll = false;
+    m_modDrawerButtons.clear();
+    m_apAutoRetryToggle.reset();
+    const int savedModFlags = cfg.Get<int>(ConfigKeys::kGameplayModFlags, 0);
+    m_options.modFlags = SafeSanitizeModFlags(
+        static_cast<std::uint32_t>(std::max(0, savedModFlags)), IsFixedLaneModContext());
+    m_options.modSeed = HasMod(m_options.modFlags, ModFlags::Random)
+        ? SafeEnsureNonZeroModSeed(m_options.modSeed, NextModEntropyHint(++m_modSeedRollCounter))
+        : 0u;
     m_buttons.clear();
     m_detailButtons.clear();
 
@@ -750,8 +1101,11 @@ void SceneSelect::OnEnter() {
         m_manager.SwitchScene(std::make_unique<SceneSettings>(m_manager), TransitionType::SilkShutter, 0.38f);
     }, false, 0.0145f));
 
-    m_startButton = Button(SubRect(m_layout.startButtonArea, 0.0f, 0.06f, 1.0f, 0.88f),
-                           "开始演奏   →", [this] { Start(m_options.mode); }, true, 0.022f);
+    m_modsButton = Button(SubRect(m_layout.startButtonArea, 0.0f, 0.06f, 0.395f, 0.88f),
+                          "模组 Mods [F4]", [this] { ToggleModDrawer(); }, false, 0.0158f);
+    m_startButton = Button(SubRect(m_layout.startButtonArea, 0.415f, 0.06f, 0.585f, 0.88f),
+                           "开始演奏   →", [this] { Start(m_options.mode); }, true, 0.020f);
+    RefreshModsButtonLabel();
 
     m_particles.Clear();
     m_petalEmitter = m_particles.EmitContinuous(0.5f, -0.02f, 2.6f, sakura::effects::ParticlePresets::SakuraPetal());
@@ -980,6 +1334,9 @@ void SceneSelect::Select(int index, int difficulty) {
         m_leaderboardDebounce     = 0.18f;
     }
 
+    if (IsFixedLaneModContext() && HasMod(m_options.modFlags, ModFlags::Random)) {
+        SyncModFlags(true);
+    }
     RefreshFilterButtons();
     RefreshStartButtonLabel();
     m_rebuild = true;
@@ -1304,7 +1661,7 @@ void SceneSelect::BuildDetail() {
             auto dToggle = Button(
                 { tc.x, quickY, tc.width * 0.315f, quickH },
                 m_playAsDaily ? "今日课题：开" : "今日课题：关",
-                [this] { m_playAsDaily = !m_playAsDaily; RefreshStartButtonLabel(); m_rebuild = true; },
+                [this] { m_playAsDaily = !m_playAsDaily; SyncModFlags(true); RefreshStartButtonLabel(); m_rebuild = true; },
                 m_playAsDaily, 0.0150f);
             if (m_playAsDaily) VisualStyle::ApplyButton(dToggle.get(), ButtonVariant::Accent);
             m_detailButtons.push_back(std::move(dToggle));
@@ -1390,7 +1747,7 @@ void SceneSelect::BuildDetail() {
             auto dailyOptBtn = Button(
                 SubRect(tc, 0.728f, 0.008f, 0.272f, 0.104f),
                 m_playAsDaily ? "课题挑战：开" : "课题挑战：关",
-                [this] { m_playAsDaily = !m_playAsDaily; RefreshStartButtonLabel(); m_rebuild = true; },
+                [this] { m_playAsDaily = !m_playAsDaily; SyncModFlags(true); RefreshStartButtonLabel(); m_rebuild = true; },
                 m_playAsDaily, 0.0148f);
             if (m_playAsDaily) VisualStyle::ApplyButton(dailyOptBtn.get(), ButtonVariant::Accent);
             m_detailButtons.push_back(std::move(dailyOptBtn));
@@ -1489,6 +1846,8 @@ void SceneSelect::Start(PlayMode mode) {
         options.dailyDate.clear();
     }
     if (mode == PlayMode::Replay) {
+        options.modFlags = 0u;
+        options.modSeed  = 0u;
         const auto key = "library.replay_" + m_charts[m_selected].id + "_" + std::to_string(m_difficulty);
         options.replayFile = Config::GetInstance().Get<std::string>(key, "");
         if (options.replayFile.empty() && !m_localReplays.empty()) {
@@ -1497,6 +1856,19 @@ void SceneSelect::Start(PlayMode mode) {
         if (options.replayFile.empty()) {
             ToastManager::Instance().Show("这张谱面还没有回放，完成一次正式演奏后即可保存", ToastType::Info);
             return;
+        }
+    } else {
+        const bool fixedLaneLaunch = options.isSeasonMatch || options.isDailyChallenge;
+        options.modFlags = SafeSanitizeModFlags(m_options.modFlags, fixedLaneLaunch);
+        if (HasMod(options.modFlags, ModFlags::Random)) {
+            if (m_modSeedAutoRoll || m_options.modSeed == 0u) {
+                m_options.modSeed = SafeEnsureNonZeroModSeed(0u, NextModEntropyHint(++m_modSeedRollCounter));
+            } else {
+                m_options.modSeed = SafeEnsureNonZeroModSeed(m_options.modSeed, NextModEntropyHint(++m_modSeedRollCounter));
+            }
+            options.modSeed = m_options.modSeed;
+        } else {
+            options.modSeed = 0u;
         }
     }
     if (mode == PlayMode::Practice) {
@@ -1718,9 +2090,13 @@ void SceneSelect::OnExit() {
     if (m_search) m_search->SetFocused(false);
     if (m_startInput) m_startInput->SetFocused(false);
     if (m_endInput) m_endInput->SetFocused(false);
+    m_modDrawerOpen = false;
+    m_modDrawerButtons.clear();
+    m_apAutoRetryToggle.reset();
     m_songScrollPanel.reset();
     m_leaderboardScrollPanel.reset();
     m_replayScrollPanel.reset();
+    m_modsButton.reset();
     m_startButton.reset();
     m_profileModal.reset();
     m_topBar.reset();
@@ -1800,7 +2176,15 @@ void SceneSelect::OnUpdate(float dt) {
     m_particles.Update(dt);
     for (auto& b : m_buttons) b->Update(dt);
     for (auto& b : m_detailButtons) b->Update(dt);
+    if (m_modsButton) m_modsButton->Update(dt);
     if (m_startButton) m_startButton->Update(dt);
+    if (m_modDrawerOpen) {
+        for (auto& b : m_modDrawerButtons) b->Update(dt);
+        if (m_apAutoRetryToggle) {
+            m_apAutoRetryToggle->SetOn(Config::GetInstance().Get<bool>(ConfigKeys::kHudApAutoRetry, false), false);
+            m_apAutoRetryToggle->Update(dt);
+        }
+    }
 
     auto& audio = sakura::audio::AudioManager::GetInstance();
     if (m_selected >= 0) {
@@ -2366,13 +2750,153 @@ void SceneSelect::OnRender(Renderer& r) {
     }
 
     for (auto& b : m_buttons) b->Render(r);
+    if (m_modsButton) m_modsButton->Render(r);
     if (m_startButton) m_startButton->Render(r);
     m_particles.Render(r);
+    if (m_modDrawerOpen) RenderModDrawer(r);
     if (m_profileModal) m_profileModal->Render(r);
     if (m_topBar) {
         m_topBar->Render(r);
         m_topBar->RenderDrawer(r);
     }
+}
+
+void SceneSelect::RenderModDrawer(Renderer& r) {
+    VisualStyle::DrawScrim(r, 0.66f);
+    VisualStyle::DrawPanel(r, kModDrawerRect, true, true);
+
+    r.DrawText(m_font, "GAMEPLAY MODS  ·  双区模组变奏抽屉",
+               0.204f, 0.216f, 0.0235f, white);
+    r.DrawText(m_font, "定制 4K+横梁 与 鼠标双区 轨道变换、读谱遮蔽与严苛试炼",
+               0.204f, 0.247f, 0.0138f, dim);
+
+    const bool assisted = (m_options.mode != PlayMode::Standard);
+    const float effRate = (m_options.mode == PlayMode::Standard) ? 1.0f : m_options.rate;
+    const auto elig     = QueryModEligibility(m_options.modFlags, effRate, assisted, false);
+    std::string eligTxt = "原谱标准 · ★ Ranked";
+    Color eligCol       = mint;
+    if (m_options.modFlags != 0u) {
+        if (!IsRankedEligibleVal(elig)) {
+            eligTxt = "练习/演示 · 不计排行";
+            eligCol = dim;
+        } else if (HasRandomBadgeVal(elig) || HasMod(m_options.modFlags, ModFlags::Random)) {
+            eligTxt = "★ Ranked · 附 [RD] 铭牌";
+            eligCol = cyan;
+        } else {
+            eligTxt = "★ 100% Ranked 有效";
+            eligCol = mint;
+        }
+    }
+    VisualStyle::DrawBadgePill(
+        r, { 0.566f, 0.217f, 0.188f, 0.036f },
+        eligTxt, m_font, 0.0132f,
+        { 26, 36, 56, 226 }, eligCol, eligCol);
+
+    VisualStyle::DrawGildedDivider(r, 0.202f, 0.798f, 0.274f, 0.76f);
+
+    const NormRect col1{ 0.202f, 0.288f, 0.188f, 0.388f };
+    const NormRect col2{ 0.406f, 0.288f, 0.188f, 0.388f };
+    const NormRect col3{ 0.610f, 0.288f, 0.188f, 0.388f };
+    VisualStyle::DrawGlassCard(r, col1, { 26, 32, 58, 214 }, { 16, 20, 40, 228 },
+                               { 250, 216, 157, 130 }, { 150, 160, 204, 48 }, 0.012f, 0.34f);
+    VisualStyle::DrawGlassCard(r, col2, { 26, 34, 62, 214 }, { 16, 22, 42, 228 },
+                               { 142, 232, 255, 130 }, { 150, 160, 204, 48 }, 0.012f, 0.34f);
+    VisualStyle::DrawGlassCard(r, col3, { 34, 28, 58, 214 }, { 20, 16, 40, 228 },
+                               { 246, 178, 206, 135 }, { 150, 160, 204, 48 }, 0.012f, 0.34f);
+
+    const bool fixedLanes = IsFixedLaneModContext();
+    const bool hasRD      = HasMod(m_options.modFlags, ModFlags::Random);
+    const bool hasHD      = HasMod(m_options.modFlags, ModFlags::Hidden);
+    const bool hasFI      = HasMod(m_options.modFlags, ModFlags::FadeIn);
+    const bool apRetry    = Config::GetInstance().Get<bool>(ConfigKeys::kHudApAutoRetry, false);
+
+    // Column 1 labels
+    r.DrawText(m_font, "谱面变换", col1.x + 0.012f, 0.299f, 0.0185f, gold);
+    VisualStyle::DrawTextFit(
+        r, m_font,
+        fixedLanes ? "排位/课题锁定固定轨序" : "互斥单选 · 保留横梁原位",
+        col1.x + 0.012f, 0.325f, 0.0128f, col1.width - 0.024f, fixedLanes ? pink : dim);
+    VisualStyle::DrawTextFit(r, m_font, "4K 左右镜像 + 鼠标 X 镜像",
+                             col1.x + 0.012f, 0.421f, 0.0122f, col1.width - 0.024f, dim);
+    VisualStyle::DrawTextFit(r, m_font, "确定性 4K 全排列 · 附 [RD] 标",
+                             col1.x + 0.012f, 0.515f, 0.0122f, col1.width - 0.024f, dim);
+    if (hasRD && !fixedLanes) {
+        const std::string seedText = m_modSeedAutoRoll
+            ? ("每局重掷 · #" + FormatSeedHex(m_options.modSeed))
+            : ("种子 #" + FormatSeedHex(m_options.modSeed));
+        VisualStyle::DrawBadgePill(
+            r, { 0.212f, 0.548f, 0.168f, 0.036f },
+            seedText, m_font, 0.0124f,
+            { 28, 36, 62, 224 }, gold, gold);
+    } else {
+        VisualStyle::DrawBadgePill(
+            r, { 0.212f, 0.562f, 0.168f, 0.040f },
+            fixedLanes ? "当前课题/排位锁定固定轨序" : "开启 [RD] 后可重掷种子",
+            m_font, 0.0122f,
+            { 20, 26, 46, 198 }, { 148, 158, 198, 72 }, fixedLanes ? pink : dim);
+    }
+
+    // Column 2 labels
+    r.DrawText(m_font, "视觉读谱", col2.x + 0.012f, 0.299f, 0.0185f, cyan);
+    const bool narrowWindow = (hasHD && hasFI);
+    VisualStyle::DrawTextFit(
+        r, m_font,
+        narrowWindow ? "中段窄窗读谱已激活" : "可独立开启或双开叠加",
+        col2.x + 0.012f, 0.325f, 0.0130f, col2.width - 0.024f, narrowWindow ? gold : dim);
+    VisualStyle::DrawTextFit(r, m_font, "音符下半程与缩圈后段渐隐",
+                             col2.x + 0.012f, 0.421f, 0.0122f, col2.width - 0.024f, dim);
+    VisualStyle::DrawTextFit(r, m_font, "音符上半程隐形，中段渐显",
+                             col2.x + 0.012f, 0.515f, 0.0122f, col2.width - 0.024f, dim);
+
+    const NormRect visPreview{ 0.416f, 0.556f, 0.168f, 0.092f };
+    r.DrawRoundedRect(visPreview, 0.008f, { 14, 18, 34, 212 }, true, 6);
+    r.DrawRoundedRectOutlineGradient(visPreview, 0.008f, { 142, 232, 255, 110 }, { 140, 150, 196, 42 }, 0.0010f, 6);
+    const float barX  = visPreview.x + 0.012f;
+    const float barW  = visPreview.width - 0.024f;
+    const float barY  = visPreview.y + 0.048f;
+    const float visX0 = hasFI ? (barX + barW * 0.30f) : barX;
+    const float visX1 = hasHD ? (barX + barW * 0.68f) : (barX + barW);
+    r.DrawRoundedRect({ barX, barY, barW, 0.016f }, 0.004f, { 26, 32, 56, 220 }, true, 4);
+    if (visX1 > visX0 + 0.004f) {
+        r.DrawRoundedGradientRect(
+            { visX0, barY, visX1 - visX0, 0.016f },
+            0.004f, cyan, gold, cyan, pink, 4, true);
+    }
+    VisualStyle::DrawTextFit(
+        r, m_font,
+        narrowWindow ? "✦ 中段窄窗读谱已激活" : (hasHD ? "视野：上半程可见 → 下隐" : (hasFI ? "视野：上隐 → 下半程可见" : "视野：全轨道完整可见")),
+        barX, visPreview.y + 0.014f, 0.0122f, barW, narrowWindow ? gold : white);
+
+    // Column 3 labels
+    r.DrawText(m_font, "严苛试炼", col3.x + 0.012f, 0.299f, 0.0185f, pink);
+    VisualStyle::DrawTextFit(r, m_font, "互斥单选 · 熔断局不入最高分",
+                             col3.x + 0.012f, 0.325f, 0.0128f, col3.width - 0.024f, dim);
+    VisualStyle::DrawTextFit(r, m_font, "出现 Bad / Miss 立即中止",
+                             col3.x + 0.012f, 0.421f, 0.0122f, col3.width - 0.024f, dim);
+    VisualStyle::DrawTextFit(r, m_font, "非 Perfect 立即触发熔断",
+                             col3.x + 0.012f, 0.515f, 0.0122f, col3.width - 0.024f, dim);
+
+    r.DrawRoundedRect(kModApRetryRowRect, 0.008f,
+                      apRetry ? Color{ 56, 36, 70, 222 } : Color{ 18, 24, 44, 206 }, true, 6);
+    r.DrawRoundedRectOutlineGradient(
+        kModApRetryRowRect, 0.008f,
+        apRetry ? pink : Color{ 152, 162, 202, 82 },
+        { 120, 130, 172, 42 }, 0.0010f, 6);
+    VisualStyle::DrawTextFit(
+        r, m_font, "AP 失误立即重开",
+        kModApRetryRowRect.x + 0.009f, kModApRetryRowRect.y + 0.018f,
+        0.0132f, 0.112f, apRetry ? gold : white);
+
+    // Footer status
+    const std::string footerTxt = (m_options.modFlags == 0u)
+        ? "当前未启用任何变奏模组  ·  Esc / 点击外部收起"
+        : ("当前激活：" + SafeFormatModBadge(m_options.modFlags, " + ") + "  ·  Esc 收起");
+    VisualStyle::DrawTextFit(
+        r, m_font, footerTxt,
+        0.204f, 0.704f, 0.0145f, 0.314f, m_options.modFlags == 0u ? dim : gold);
+
+    for (auto& b : m_modDrawerButtons) b->Render(r);
+    if (m_apAutoRetryToggle) m_apAutoRetryToggle->Render(r);
 }
 
 void SceneSelect::OnEvent(const SDL_Event& e) {
@@ -2381,6 +2905,49 @@ void SceneSelect::OnEvent(const SDL_Event& e) {
     if (e.type == SDL_EVENT_DROP_FILE && e.drop.data) { AcceptImport(e.drop.data); return; }
 
     const auto mouse = Input::GetMousePosition();
+
+    if (m_modDrawerOpen) {
+        if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat) {
+            if (e.key.scancode == SDL_SCANCODE_ESCAPE ||
+                e.key.scancode == SDL_SCANCODE_F4 ||
+                e.key.scancode == SDL_SCANCODE_M) {
+                CloseModDrawer();
+                return;
+            }
+            if (e.key.scancode == SDL_SCANCODE_R) {
+                sakura::audio::AudioManager::GetInstance().PlayUISFX(sakura::audio::UISFXType::ButtonClick);
+                ResetAllMods();
+                return;
+            }
+            return;
+        }
+        if (m_apAutoRetryToggle && m_apAutoRetryToggle->HandleEvent(e)) {
+            return;
+        }
+        for (auto& b : m_modDrawerButtons) {
+            if (b->HandleEvent(e)) return;
+        }
+        if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN && e.button.button == SDL_BUTTON_LEFT) {
+            if (!HitNormRect(kModDrawerRect, mouse.x, mouse.y)) {
+                CloseModDrawer();
+                return;
+            }
+            if (HitNormRect(kModApRetryRowRect, mouse.x, mouse.y)) {
+                const bool nextVal = !Config::GetInstance().Get<bool>(ConfigKeys::kHudApAutoRetry, false);
+                Config::GetInstance().Set(ConfigKeys::kHudApAutoRetry, nextVal);
+                if (m_apAutoRetryToggle) m_apAutoRetryToggle->SetOn(nextVal, true);
+                sakura::audio::AudioManager::GetInstance().PlayUISFX(sakura::audio::UISFXType::ButtonClick);
+                return;
+            }
+        }
+        if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN && e.button.button == SDL_BUTTON_RIGHT) {
+            if (!HitNormRect(kModDrawerRect, mouse.x, mouse.y)) {
+                CloseModDrawer();
+            }
+            return;
+        }
+        return;
+    }
 
     if (e.type == SDL_EVENT_MOUSE_BUTTON_UP && e.button.button == SDL_BUTTON_LEFT) {
         m_draggingPracticeHandle = 0;
@@ -2467,6 +3034,11 @@ void SceneSelect::OnEvent(const SDL_Event& e) {
         if (e.key.scancode == SDL_SCANCODE_ESCAPE) { Back(); return; }
         if (e.key.scancode == SDL_SCANCODE_F5) { Scan(); return; }
         if (e.key.scancode == SDL_SCANCODE_F2) { TriggerRandomRoulette(); return; }
+        if (e.key.scancode == SDL_SCANCODE_F4 ||
+            (e.key.scancode == SDL_SCANCODE_M && (e.key.mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT)) == 0)) {
+            ToggleModDrawer();
+            return;
+        }
         if (e.key.scancode == SDL_SCANCODE_F && (e.key.mod & SDL_KMOD_CTRL)) {
             if (m_search) m_search->SetFocused(true);
             return;
@@ -2494,6 +3066,7 @@ void SceneSelect::OnEvent(const SDL_Event& e) {
         }
     }
 
+    if (m_modsButton && m_modsButton->HandleEvent(e)) return;
     if (m_startButton && m_startButton->HandleEvent(e)) return;
     for (auto& b : m_buttons) if (b->HandleEvent(e)) return;
     if (m_selected >= 0) {

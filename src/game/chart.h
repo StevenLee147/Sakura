@@ -4,6 +4,7 @@
 
 #include "note.h"
 #include <array>
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -153,6 +154,9 @@ struct GameResult
     bool assisted = false;         // demonstration / practice / replay never enter personal records
     float playbackRate = 1.0f;
     std::string replayFile;
+    std::uint32_t modFlags = 0;
+    std::uint32_t modSeed = 0;
+    bool failedByMod = false;
 };
 
 } // namespace sakura::game

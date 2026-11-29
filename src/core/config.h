@@ -37,9 +37,16 @@ namespace ConfigKeys
     inline constexpr std::string_view kAutoLoudnessNorm  = "audio.auto_loudness_norm";// bool
 
     // ── 游戏玩法 ──────────────────────────────────────────────────────────────
-    inline constexpr std::string_view kNoteSpeed      = "gameplay.note_speed";     // float 1.0~10.0
-    inline constexpr std::string_view kAutoPlay       = "gameplay.auto_play";       // bool
-    inline constexpr std::string_view kScrollDir      = "gameplay.scroll_dir";      // string "down"/"up"
+    inline constexpr std::string_view kNoteSpeed         = "gameplay.note_speed";         // float 1.0~10.0
+    inline constexpr std::string_view kAutoPlay          = "gameplay.auto_play";          // bool
+    inline constexpr std::string_view kScrollDir         = "gameplay.scroll_dir";         // string "down"/"up"
+    inline constexpr std::string_view kGameplayModFlags  = "gameplay.mod_flags";          // int (ModFlags bitmask)
+
+    // ── 舞台自定义 HUD (v3.6.0) ──────────────────────────────────────────────
+    inline constexpr std::string_view kHudAnchorPreset   = "hud.anchor_preset";           // center_stage | above_keyboard | mouse_center | minimal
+    inline constexpr std::string_view kHudShowMsDelta    = "hud.show_ms_delta";           // bool
+    inline constexpr std::string_view kHudTargetPaceMode = "hud.target_pace_mode";        // off | s | ss | pb
+    inline constexpr std::string_view kHudApAutoRetry    = "hud.ap_trial_auto_retry";     // bool
 
     // ── 输入绑定 ──────────────────────────────────────────────────────────────
     inline constexpr std::string_view kKeyThumb       = "input.key_thumb";         // int (SDL_Scancode, default SPACE=44)

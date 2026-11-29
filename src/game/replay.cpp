@@ -49,18 +49,27 @@ std::string Replay::Hash(const ChartData& chart, int offsetMs)
 
 bool Replay::Save(const std::string& path) const
 {
-    int version = 1;
-    for (const auto& input : inputs)
+    const bool hasMods = (modFlags != 0u || modSeed != 0u);
+    int version = hasMods ? 3 : 1;
+    if (!hasMods)
     {
-        if (input.lane >= kStandardLaneCount || input.kind >= InputKind::RightMouseDown)
+        for (const auto& input : inputs)
         {
-            version = 2;
-            break;
+            if (input.lane >= kStandardLaneCount || input.kind >= InputKind::RightMouseDown)
+            {
+                version = 2;
+                break;
+            }
         }
     }
     nlohmann::json data = {{"format", "sakura-replay"}, {"version", version}, {"chart_id", chartId},
         {"chart_hash", chartHash}, {"difficulty", difficulty}, {"rate", rate}, {"start_ms", startMs},
         {"pointer_scale_x",pointerScaleX}, {"pointer_scale_y",pointerScaleY}};
+    if (version >= 3)
+    {
+        data["mod_flags"] = modFlags;
+        data["mod_seed"] = modSeed;
+    }
     auto& events = data["inputs"] = nlohmann::json::array();
     for (const auto& input : inputs)
         events.push_back({input.time, static_cast<int>(input.kind), input.lane, input.x, input.y});
@@ -75,13 +84,36 @@ std::optional<Replay> Replay::Load(const std::string& path)
         std::ifstream file(path);
         const auto data = nlohmann::json::parse(file);
         const int version = data.at("version").get<int>();
-        if (data.at("format") != "sakura-replay" || (version != 1 && version != 2)) return std::nullopt;
+        if (data.at("format") != "sakura-replay" || (version != 1 && version != 2 && version != 3)) return std::nullopt;
         Replay replay;
         replay.chartId = data.at("chart_id").get<std::string>();
         replay.chartHash = data.at("chart_hash").get<std::string>();
         replay.difficulty = data.at("difficulty").get<int>();
         replay.rate = data.at("rate").get<float>();
         replay.startMs = data.at("start_ms").get<int>();
+        if (version >= 3)
+        {
+            if (data.contains("mod_flags"))
+            {
+                const auto& rawFlagsNode = data.at("mod_flags");
+                if (!rawFlagsNode.is_number_integer() && !rawFlagsNode.is_number_unsigned()) return std::nullopt;
+                if (rawFlagsNode.is_number_integer() && rawFlagsNode.get<std::int64_t>() < 0) return std::nullopt;
+                const auto rawFlags64 = rawFlagsNode.get<std::uint64_t>();
+                if (rawFlags64 > 0xFFFFFFFFull) return std::nullopt;
+                const auto rawFlags = static_cast<std::uint32_t>(rawFlags64);
+                if ((rawFlags & ~ModBit(ModFlags::AllKnownMask)) != 0u) return std::nullopt;
+                replay.modFlags = rawFlags;
+            }
+            if (data.contains("mod_seed"))
+            {
+                const auto& rawSeedNode = data.at("mod_seed");
+                if (!rawSeedNode.is_number_integer() && !rawSeedNode.is_number_unsigned()) return std::nullopt;
+                if (rawSeedNode.is_number_integer() && rawSeedNode.get<std::int64_t>() < 0) return std::nullopt;
+                const auto rawSeed64 = rawSeedNode.get<std::uint64_t>();
+                if (rawSeed64 > 0xFFFFFFFFull) return std::nullopt;
+                replay.modSeed = static_cast<std::uint32_t>(rawSeed64);
+            }
+        }
         replay.pointerScaleX=data.value("pointer_scale_x",1.0f); replay.pointerScaleY=data.value("pointer_scale_y",1.0f);
         if(!std::isfinite(replay.pointerScaleX)||!std::isfinite(replay.pointerScaleY)||replay.pointerScaleX<0.1f||replay.pointerScaleX>10||replay.pointerScaleY<0.1f||replay.pointerScaleY>10) return std::nullopt;
         if (!std::isfinite(replay.rate) || replay.rate < 0.5f || replay.rate > 2.0f ||
