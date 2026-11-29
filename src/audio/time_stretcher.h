@@ -11,7 +11,11 @@ namespace sakura::audio
 class TimeStretcher
 {
 public:
-    // Stretches interleaved float32 PCM by playbackRate (0.5x ~ 2.0x) without altering pitch.
+    static constexpr float kMinRate = 0.25f;
+    static constexpr float kMaxRate = 4.0f;
+
+    // Stretches interleaved float32 PCM by playbackRate (0.25x ~ 2.0x, clamped to [0.25x, 4.0x])
+    // without altering pitch.
     // playbackRate < 1.0f slows down (produces more output frames);
     // playbackRate > 1.0f speeds up (produces fewer output frames).
     static std::vector<float> StretchInterleaved(

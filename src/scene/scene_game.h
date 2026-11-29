@@ -12,6 +12,7 @@
 #include "game/play_session.h"
 #include "game/gameplay_mods.h"
 #include "game/replay.h"
+#include "game/replay_theater.h"
 #include "game/ghost_runner.h"
 #include "net/api_client.h"
 #include "net/ws_client.h"
@@ -149,6 +150,17 @@ private:
     static constexpr float MOUSE_W      = 0.50f;
     static constexpr float MOUSE_H      = 0.66f;
 
+    // 全息回放剧场控制栏与实时 InputOverlay 遥测区（全归一化 0.0~1.0）
+    static constexpr sakura::core::NormRect THEATER_BAR_RECT         { 0.10f,  0.91f,  0.80f,  0.07f  };
+    static constexpr sakura::core::NormRect THEATER_PLAY_PILL_RECT   { 0.114f, 0.923f, 0.074f, 0.044f };
+    static constexpr sakura::core::NormRect THEATER_SCRUB_HIT_RECT   { 0.304f, 0.916f, 0.440f, 0.056f };
+    static constexpr sakura::core::NormRect THEATER_SCRUB_TRACK_RECT { 0.310f, 0.946f, 0.428f, 0.010f };
+    static constexpr sakura::core::NormRect THEATER_SPEED_DEC_RECT   { 0.754f, 0.925f, 0.024f, 0.040f };
+    static constexpr sakura::core::NormRect THEATER_SPEED_BADGE_RECT { 0.780f, 0.925f, 0.056f, 0.040f };
+    static constexpr sakura::core::NormRect THEATER_SPEED_INC_RECT   { 0.838f, 0.925f, 0.024f, 0.040f };
+    static constexpr sakura::core::NormRect THEATER_OVERLAY_BTN_RECT { 0.866f, 0.925f, 0.026f, 0.040f };
+    static constexpr sakura::core::NormRect INPUT_OVERLAY_RECT       { 0.008f, 0.56f,  0.036f, 0.28f  };
+
     // 音符渲染参数
     static constexpr float NOTE_H        = 0.022f;  // Tap 音符高度
     static constexpr float BASE_APPROACH_RANGE = 2000.0f;  // ms, 屏幕高度跨度
@@ -168,6 +180,16 @@ private:
 
     // 轨道按键状态（用于轨道按下发光效果）
     std::array<bool, KEY_BIND_COUNT> m_lanePressed = {};
+
+    // ── 全息回放剧场与实时 InputOverlay 遥测状态 (v3.7.0) ────────────────────
+    std::unique_ptr<sakura::game::ReplayTheater> m_replayTheater;
+    bool  m_theaterPaused               = false;
+    bool  m_theaterScrubbing            = false;
+    bool  m_theaterWasPausedBeforeScrub = false;
+    float m_theaterSpeed                = 1.0f;
+    bool  m_showInputOverlay            = false;
+    std::array<bool, KEY_BIND_COUNT>             m_prevLiveLanes{};
+    std::array<std::vector<int>, KEY_BIND_COUNT> m_liveLanePressTimesMs{};
 
     // ── 背景渲染 ─────────────────────────────────────────────────────────────
     sakura::effects::VideoRenderer      m_videoRenderer; // 原生硬件解码动态视频舞台
@@ -206,12 +228,22 @@ private:
                        bool isSynergy = false,
                        sakura::game::HitEventKind noteKind = sakura::game::HitEventKind::Tap);
 
+    // 回放剧场控制与输入遥测辅助
+    void ToggleTheaterPause();
+    void PerformTheaterSeek(int targetMs);
+    void StepTheaterSpeed(int deltaSteps);
+    void SetTheaterSpeed(float targetRate);
+    int  TheaterScrubXToTimeMs(float normX) const;
+    sakura::game::InputTelemetryState BuildCurrentInputTelemetry(int windowMs = 1200) const;
+
     // 渲染各部分
     void RenderBackground(sakura::core::Renderer& renderer);
     void RenderTrack(sakura::core::Renderer& renderer);
     void RenderKeyboardNotes(sakura::core::Renderer& renderer);
     void RenderMouseNotes(sakura::core::Renderer& renderer);
     void RenderHUD(sakura::core::Renderer& renderer);
+    void RenderInputOverlay(sakura::core::Renderer& renderer);
+    void RenderTheaterControlBar(sakura::core::Renderer& renderer);
     void RenderCountdown(sakura::core::Renderer& renderer);
     void RenderJudgeFlashes(sakura::core::Renderer& renderer);
 

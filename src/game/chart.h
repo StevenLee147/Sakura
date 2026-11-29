@@ -116,6 +116,8 @@ struct JudgmentSample
     bool        isSynergy  = false;
     int         comboAfter = 0;
     bool        timed      = false;
+    float       x          = 0.5f;
+    float       y          = 0.5f;
 };
 
 // GameResult — 一局游戏的完整结果，用于传递给结算界面和数据库

@@ -399,47 +399,85 @@ bool AudioManager::InitDeckFromFile(MusicDeck& deck, const std::string& path, bo
     if (useWsola)
     {
         constexpr int kTargetSr = 48000;
-        ma_decoder tempDec{};
-        auto decCfg = ma_decoder_config_init(ma_format_f32, 2, kTargetSr);
-        ma_result decRes = MA_ERROR;
-        std::vector<unsigned char> oggBytes;
-        if (ext == ".ogg" || ext == ".oga")
+        if (m_cachedWsolaPath != path || m_cachedWsolaRawPcm.empty())
         {
-            const auto fsz = std::filesystem::file_size(path);
-            if (fsz > 0 && fsz <= 256 * 1024 * 1024)
+            std::vector<float>{}.swap(m_cachedWsolaRawPcm);
+            m_cachedWsolaPath.clear();
+
+            const std::filesystem::path fsPath(path);
+            ma_decoder tempDec{};
+            auto decCfg = ma_decoder_config_init(ma_format_f32, 2, static_cast<ma_uint32>(kTargetSr));
+            ma_result decRes = MA_ERROR;
+            std::vector<unsigned char> fileBytes;
+
+            auto initFromMemory = [&]() -> ma_result
             {
-                oggBytes.resize(static_cast<std::size_t>(fsz));
-                std::ifstream src(path, std::ios::binary);
-                if (src.read(reinterpret_cast<char*>(oggBytes.data()), static_cast<std::streamsize>(fsz)))
-                    decRes = ma_decoder_init_memory(oggBytes.data(), oggBytes.size(), &decCfg, &tempDec);
+                std::error_code sizeEc;
+                const auto fsz = std::filesystem::file_size(fsPath, sizeEc);
+                if (sizeEc || fsz == 0 || fsz > 256ULL * 1024ULL * 1024ULL)
+                    return MA_ERROR;
+                fileBytes.resize(static_cast<std::size_t>(fsz));
+                std::ifstream src(fsPath, std::ios::binary);
+                if (!src.read(reinterpret_cast<char*>(fileBytes.data()), static_cast<std::streamsize>(fsz)))
+                    return MA_ERROR;
+                return ma_decoder_init_memory(fileBytes.data(), fileBytes.size(), &decCfg, &tempDec);
+            };
+
+            if (ext == ".ogg" || ext == ".oga")
+            {
+                decRes = initFromMemory();
+            }
+            else
+            {
+#if defined(_WIN32)
+                decRes = ma_decoder_init_file_w(fsPath.wstring().c_str(), &decCfg, &tempDec);
+#else
+                decRes = ma_decoder_init_file(fsPath.string().c_str(), &decCfg, &tempDec);
+#endif
+                if (decRes != MA_SUCCESS)
+                    decRes = initFromMemory();
+            }
+
+            if (decRes == MA_SUCCESS)
+            {
+                std::vector<float> rawPcm;
+                rawPcm.reserve(static_cast<std::size_t>(kTargetSr) * 2 * 90);
+                std::vector<float> chunk(8192 * 2);
+                constexpr std::size_t kMaxSamples = static_cast<std::size_t>(kTargetSr) * 2 * 900;
+                while (rawPcm.size() < kMaxSamples)
+                {
+                    ma_uint64 framesRead = 0;
+                    const ma_result readRes = ma_decoder_read_pcm_frames(&tempDec, chunk.data(), 8192, &framesRead);
+                    if ((readRes != MA_SUCCESS && readRes != MA_AT_END) || framesRead == 0)
+                        break;
+                    const std::size_t samplesRead = static_cast<std::size_t>(framesRead) * 2;
+                    rawPcm.insert(rawPcm.end(), chunk.begin(), chunk.begin() + static_cast<std::ptrdiff_t>(samplesRead));
+                    if (readRes == MA_AT_END)
+                        break;
+                }
+                ma_decoder_uninit(&tempDec);
+                if (!rawPcm.empty())
+                {
+                    m_cachedWsolaPath   = path;
+                    m_cachedWsolaRawPcm = std::move(rawPcm);
+                }
             }
         }
-        else
+
+        if (!m_cachedWsolaRawPcm.empty())
         {
-            decRes = ma_decoder_init_file(path.c_str(), &decCfg, &tempDec);
-        }
-        if (decRes == MA_SUCCESS)
-        {
-            std::vector<float> rawPcm;
-            rawPcm.reserve(kTargetSr * 2 * 90);
-            std::vector<float> chunk(8192 * 2);
-            ma_uint64 framesRead = 0;
-            constexpr std::size_t kMaxSamples = static_cast<std::size_t>(kTargetSr) * 2 * 900;
-            while (rawPcm.size() < kMaxSamples &&
-                   ma_decoder_read_pcm_frames(&tempDec, chunk.data(), 8192, &framesRead) == MA_SUCCESS &&
-                   framesRead > 0)
+            deck.stretchedPcm = TimeStretcher::StretchInterleaved(m_cachedWsolaRawPcm, 2, kTargetSr, m_playbackSpeed);
+            if (!deck.stretchedPcm.empty())
             {
-                rawPcm.insert(rawPcm.end(), chunk.begin(), chunk.begin() + static_cast<std::ptrdiff_t>(framesRead * 2));
-            }
-            ma_decoder_uninit(&tempDec);
-            if (!rawPcm.empty())
-            {
-                deck.stretchedPcm = TimeStretcher::StretchInterleaved(rawPcm, 2, kTargetSr, m_playbackSpeed);
                 auto* audioBuf = new ma_audio_buffer();
                 deck.stretchedBuffer = audioBuf;
                 auto bufCfg = ma_audio_buffer_config_init(
-                    ma_format_f32, 2, deck.stretchedPcm.size() / 2, deck.stretchedPcm.data(), nullptr);
-                bufCfg.sampleRate = kTargetSr;
+                    ma_format_f32,
+                    2,
+                    static_cast<ma_uint64>(deck.stretchedPcm.size() / 2),
+                    deck.stretchedPcm.data(),
+                    nullptr);
+                bufCfg.sampleRate = static_cast<ma_uint32>(kTargetSr);
                 if (ma_audio_buffer_init(&bufCfg, audioBuf) == MA_SUCCESS)
                 {
                     result = ma_sound_init_from_data_source(
@@ -497,7 +535,13 @@ bool AudioManager::InitDeckFromFile(MusicDeck& deck, const std::string& path, bo
     ma_sound_set_pitch(deck.sound, m_playbackSpeed / deck.activeStretchRate);
 
     if (startSec > 0.0)
-        ma_sound_seek_to_second(deck.sound, static_cast<float>(startSec / static_cast<double>(deck.activeStretchRate)));
+    {
+        float targetSec = static_cast<float>(startSec / static_cast<double>(deck.activeStretchRate));
+        float lenSec    = 0.0f;
+        if (ma_sound_get_length_in_seconds(deck.sound, &lenSec) == MA_SUCCESS && lenSec > 0.0f)
+            targetSec = std::clamp(targetSec, 0.0f, lenSec);
+        ma_sound_seek_to_second(deck.sound, targetSec);
+    }
 
     if (!m_offlineClock)
     {
@@ -546,6 +590,12 @@ bool AudioManager::CrossfadeMusic(const std::string& path, double startSec,
 {
     if (!m_initialized || !m_engine || !std::filesystem::exists(path))
         return false;
+
+    if (m_cachedWsolaPath != path)
+    {
+        std::vector<float>{}.swap(m_cachedWsolaRawPcm);
+        m_cachedWsolaPath.clear();
+    }
 
     const int clampedFade = std::clamp(fadeMs, 40, 2000);
     const int oldIdx      = m_activeDeck;
@@ -643,6 +693,8 @@ void AudioManager::StopMusic()
 {
     ClearDeck(m_decks[0]);
     ClearDeck(m_decks[1]);
+    std::vector<float>{}.swap(m_cachedWsolaRawPcm);
+    m_cachedWsolaPath.clear();
     m_musicPath        = "";
     m_musicPaused      = false;
     m_fadingOut        = false;
@@ -746,15 +798,19 @@ bool AudioManager::SetMusicPosition(double seconds)
     const auto& active = m_decks[static_cast<std::size_t>(m_activeDeck)];
     if (!active.sound || !std::isfinite(seconds))
         return false;
-    seconds = std::clamp(seconds, 0.0, std::max(0.0, GetMusicDuration()));
+    const double duration = GetMusicDuration();
+    seconds = (duration > 0.0) ? std::clamp(seconds, 0.0, duration) : std::max(0.0, seconds);
     if (m_offlineClock)
     {
         m_virtualCursor = seconds;
         m_virtualAtEnd  = false;
         return true;
     }
-    return ma_sound_seek_to_second(
-        active.sound, static_cast<float>(seconds / static_cast<double>(active.activeStretchRate))) == MA_SUCCESS;
+    float targetSec = static_cast<float>(seconds / static_cast<double>(active.activeStretchRate));
+    float lenSec    = 0.0f;
+    if (ma_sound_get_length_in_seconds(active.sound, &lenSec) == MA_SUCCESS && lenSec > 0.0f)
+        targetSec = std::clamp(targetSec, 0.0f, lenSec);
+    return ma_sound_seek_to_second(active.sound, targetSec) == MA_SUCCESS;
 }
 
 double AudioManager::GetMusicPosition() const
@@ -1062,12 +1118,72 @@ bool AudioManager::SetOutputDevice(std::string_view deviceId)
 
 void AudioManager::SetPlaybackSpeed(float speed)
 {
-    m_playbackSpeed = std::clamp(speed, 0.1f, 4.0f);
+    if (!std::isfinite(speed))
+        speed = 1.0f;
+    m_playbackSpeed = std::clamp(speed, 0.25f, 4.0f);
     for (auto& deck : m_decks)
     {
         if (deck.sound)
             ma_sound_set_pitch(deck.sound, m_playbackSpeed / deck.activeStretchRate);
     }
+}
+
+bool AudioManager::ChangePlaybackSpeedPreservePosition(float speed)
+{
+    if (!std::isfinite(speed))
+        speed = 1.0f;
+    speed = std::clamp(speed, 0.25f, 4.0f);
+    if (std::abs(speed - m_playbackSpeed) < 0.005f)
+        return true;
+
+    auto& active                = m_decks[static_cast<std::size_t>(m_activeDeck)];
+    const bool hasActiveSound   = (active.sound != nullptr);
+    const double posSec         = hasActiveSound ? GetMusicPosition() : m_virtualCursor;
+    const bool wasPaused        = m_musicPaused;
+    const std::string path      = !m_musicPath.empty() ? m_musicPath : active.path;
+    const bool shouldLoop       = m_offlineClock
+        ? m_virtualLooping
+        : (active.sound != nullptr && ma_sound_is_looping(active.sound) == MA_TRUE);
+    const double savedLoopStart = active.loopStartSec;
+    const double savedLoopEnd   = active.loopEndSec;
+    const float prevStretchRate = active.activeStretchRate;
+
+    m_playbackSpeed = speed;
+
+    if (m_offlineClock)
+    {
+        m_virtualCursor = posSec;
+        m_musicPaused   = wasPaused;
+        return true;
+    }
+
+    if (!m_initialized || !m_engine || !hasActiveSound || path.empty())
+        return true;
+
+    const bool pitchLock = sakura::core::Config::GetInstance().Get<bool>("audio.pitch_lock", true);
+    std::error_code ec;
+    if ((pitchLock || std::abs(prevStretchRate - 1.0f) >= 0.01f) && std::filesystem::exists(path, ec))
+    {
+        ClearDeck(m_decks[static_cast<std::size_t>(1 - m_activeDeck)]);
+        const int fadeInMs = wasPaused ? 0 : 12;
+        if (!InitDeckFromFile(active, path, shouldLoop, std::max(0.0, posSec), wasPaused, fadeInMs))
+            return false;
+
+        active.loopStartSec = savedLoopStart;
+        active.loopEndSec   = savedLoopEnd;
+        m_musicPath         = path;
+        m_musicPaused       = wasPaused;
+        m_fadingOut         = false;
+        return true;
+    }
+
+    for (auto& deck : m_decks)
+    {
+        if (deck.sound)
+            ma_sound_set_pitch(deck.sound, m_playbackSpeed / deck.activeStretchRate);
+    }
+    m_musicPaused = wasPaused;
+    return true;
 }
 
 bool AudioManager::EnsureSliderLoopSound()

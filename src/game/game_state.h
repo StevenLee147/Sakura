@@ -47,6 +47,12 @@ public:
     void Pause();
     void Resume();
 
+    // 回放剧场：瞬时跳转与原位无弹窗暂停/恢复
+    void SeekToTimeMs(int targetMs);
+    void SetTheaterPaused(bool paused);
+    bool IsTheaterPaused() const { return m_theaterPaused; }
+    void SetPlaybackRate(float rate);
+
     // 重置到初始状态
     void Reset();
 
@@ -139,6 +145,7 @@ private:
     bool m_resumeCountdown = false;
     bool m_resumed = false;
     bool m_pausedInitialCountdown = false;
+    bool m_theaterPaused = false;
     int m_chartEndMs = 0;
     double m_tailTimeMs = 0.0;
     sakura::audio::AudioClockSync m_clockSync;

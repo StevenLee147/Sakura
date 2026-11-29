@@ -63,7 +63,8 @@ void ScoreCalculator::AdvanceFeverMs(int deltaMs)
 
 void ScoreCalculator::OnJudge(JudgeResult result, int hitError, bool recordTiming,
                               bool isSynergy, bool isThumb,
-                              int timeMs, bool isKeyboard, int lane)
+                              int timeMs, bool isKeyboard, int lane,
+                              float normX, float normY)
 {
     if (GetJudgedCount() >= m_totalNoteCount) return;
     // 记录偏差（仅记录实际命中的音符，Miss 不记录）
@@ -163,8 +164,10 @@ void ScoreCalculator::OnJudge(JudgeResult result, int hitError, bool recordTimin
 
     // 累积准确率权重与逐判定遥测
     m_accuracySum += accuracyWeight;
+    const float safeX = std::isfinite(normX) ? normX : 0.5f;
+    const float safeY = std::isfinite(normY) ? normY : 0.5f;
     m_samples.push_back(JudgmentSample{
-        timeMs, hitError, result, isKeyboard, lane, isSynergy, m_combo, recordTiming
+        timeMs, hitError, result, isKeyboard, lane, isSynergy, m_combo, recordTiming, safeX, safeY
     });
 }
 
@@ -234,6 +237,58 @@ GameResult ScoreCalculator::GetResult(const std::string& chartId,
     result.samples      = m_samples;
 
     return result;
+}
+
+ScoreSnapshot ScoreCalculator::CaptureSnapshot() const
+{
+    ScoreSnapshot snap;
+    snap.totalNoteCount   = m_totalNoteCount;
+    snap.baseScorePerNote = m_baseScorePerNote;
+    snap.exactScore       = m_exactScore;
+    snap.score            = m_score;
+    snap.accuracySum      = m_accuracySum;
+    snap.combo            = m_combo;
+    snap.maxCombo         = m_maxCombo;
+    snap.perfectCount     = m_perfectCount;
+    snap.greatCount       = m_greatCount;
+    snap.goodCount        = m_goodCount;
+    snap.badCount         = m_badCount;
+    snap.missCount        = m_missCount;
+    snap.feverEnergy      = m_feverEnergy;
+    snap.feverActive      = m_feverActive;
+    snap.feverRemainingMs = m_feverRemainingMs;
+    snap.feverCount       = m_feverCount;
+    snap.feverBonus       = m_feverBonus;
+    snap.synergyCount     = m_synergyCount;
+    snap.thumbHitCount    = m_thumbHitCount;
+    snap.hitErrors        = m_hitErrors;
+    snap.samples          = m_samples;
+    return snap;
+}
+
+void ScoreCalculator::RestoreSnapshot(const ScoreSnapshot& snapshot)
+{
+    m_totalNoteCount   = snapshot.totalNoteCount;
+    m_baseScorePerNote = snapshot.baseScorePerNote;
+    m_exactScore       = snapshot.exactScore;
+    m_score            = snapshot.score;
+    m_accuracySum      = snapshot.accuracySum;
+    m_combo            = snapshot.combo;
+    m_maxCombo         = snapshot.maxCombo;
+    m_perfectCount     = snapshot.perfectCount;
+    m_greatCount       = snapshot.greatCount;
+    m_goodCount        = snapshot.goodCount;
+    m_badCount         = snapshot.badCount;
+    m_missCount        = snapshot.missCount;
+    m_feverEnergy      = snapshot.feverEnergy;
+    m_feverActive      = snapshot.feverActive;
+    m_feverRemainingMs = snapshot.feverRemainingMs;
+    m_feverCount       = snapshot.feverCount;
+    m_feverBonus       = snapshot.feverBonus;
+    m_synergyCount     = snapshot.synergyCount;
+    m_thumbHitCount    = snapshot.thumbHitCount;
+    m_hitErrors        = snapshot.hitErrors;
+    m_samples          = snapshot.samples;
 }
 
 } // namespace sakura::game

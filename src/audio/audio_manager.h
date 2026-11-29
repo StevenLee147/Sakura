@@ -168,10 +168,12 @@ public:
     float GetEstimatedOutputLatencyMs() const;
     void NotifyDeviceReroute();
 
-    // ── 播放速度（编辑器/练习用）──────────────────────────────────────────────
+    // ── 播放速度（编辑器/练习/回放剧场用）────────────────────────────────────
 
-    // 设置音乐播放速度（1.0 = 正常，0.5 = 半速，2.0 = 2x）
+    // 设置音乐播放速度（1.0 = 正常，支持 0.25x ~ 2.0x，安全钳制 [0.25, 4.0]）
     void SetPlaybackSpeed(float speed);
+    // 动态切换播放速度并保持当前播放位置、暂停状态与 WSOLA 锁调（0.25x ~ 2.0x）
+    bool ChangePlaybackSpeedPreservePosition(float speed);
     float GetPlaybackSpeed() const { return m_playbackSpeed; }
 
     // ── Hitsound 系统 ─────────────────────────────────────────────────────────
@@ -267,6 +269,8 @@ private:
     std::deque<std::uint64_t> m_recentHitTimestampsMs;
     void CacheSFX(const std::string& path, bool isUi = false);
     std::string m_musicPath;
+    std::string m_cachedWsolaPath;
+    std::vector<float> m_cachedWsolaRawPcm;
 
     std::string m_latencyMode      = "balanced";
     std::string m_outputDeviceId   = "default";

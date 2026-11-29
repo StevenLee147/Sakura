@@ -78,6 +78,60 @@ struct JudgmentEvent
     HitEventKind noteKind = HitEventKind::Tap;
 };
 
+struct ClickErrorSample
+{
+    int timeMs = 0;
+    float clickX = 0.5f;
+    float clickY = 0.5f;
+    float targetX = 0.5f;
+    float targetY = 0.5f;
+    JudgeResult result = JudgeResult::Perfect;
+    int hitErrorMs = 0;
+};
+
+struct LinkHitRecord
+{
+    int linkId = 0;
+    int timeMs = -100000;
+    bool fromKeyboard = true;
+};
+
+struct NoteJudgeState
+{
+    bool isJudged = false;
+    JudgeResult result = JudgeResult::None;
+};
+
+struct PlaySessionSnapshot
+{
+    ScoreSnapshot score;
+    std::vector<HoldState> holds;
+    std::vector<SliderState> sliders;
+    std::vector<LinkHitRecord> recentLinks;
+    std::vector<ClickErrorSample> clickVectors;
+    bool hasLastInput = false;
+    SessionInput lastInput{};
+    std::uint32_t modFlags = 0;
+    std::uint32_t modSeed = 0;
+    SessionAbortReason abortReason = SessionAbortReason::None;
+    std::array<bool, kTotalKeyboardLanes> lanes{};
+    std::array<int, 6> modifierDownMs{-100000, -100000, -100000, -100000, -100000, -100000};
+    float x = 0.5f;
+    float y = 0.5f;
+    float scaleX = 1.0f;
+    float scaleY = 1.0f;
+    bool mouseDown = false;
+    bool rightMouseDown = false;
+    bool autoPlay = false;
+    int time = -10000;
+    int lastAdvanceMs = -100000;
+    int total = 0;
+    std::size_t keyboardCursor = 0;
+    std::size_t mouseCursor = 0;
+    std::vector<NoteJudgeState> keyboardNotes;
+    std::vector<NoteJudgeState> mouseNotes;
+};
+
 // The same deterministic engine drives human play, demonstration, replay and tests.
 // It owns no audio, window, filesystem, or rendering resources.
 class PlaySession
@@ -99,26 +153,24 @@ public:
     void SetPointerScale(float x, float y) { m_scaleX=x; m_scaleY=y; m_judge.SetPointerScale(x,y); }
     void Submit(SessionInput input);
     void Finish();
+    PlaySessionSnapshot CaptureSnapshot() const;
+    void RestoreSnapshot(const PlaySessionSnapshot& snapshot);
     void SetOnJudge(std::function<void(const JudgmentEvent&)> callback) { m_onJudge = std::move(callback); }
     const ScoreCalculator& Score() const { return m_score; }
     const std::vector<HoldState>& Holds() const { return m_holds; }
     const std::vector<SliderState>& Sliders() const { return m_sliders; }
     const std::vector<SessionInput>& Recording() const { return m_recording; }
+    const std::vector<ClickErrorSample>& ClickVectors() const { return m_clickVectors; }
     bool Complete() const { return m_score.GetJudgedCount() == m_total; }
     int Total() const { return m_total; }
+    int CurrentTimeMs() const { return m_time; }
     std::array<bool, kTotalKeyboardLanes> Lanes() const { return m_lanes; }
+    bool MouseDown() const { return m_mouseDown; }
     bool RightMouseDown() const { return m_rightMouseDown; }
     float MouseX() const { return m_x; }
     float MouseY() const { return m_y; }
 
 private:
-    struct LinkHitRecord
-    {
-        int linkId = 0;
-        int timeMs = -100000;
-        bool fromKeyboard = true;
-    };
-
     void Advance(int now);
     void PressLane(int lane, int now);
     void PressMouse(int now, bool rightButton = false);
@@ -135,6 +187,7 @@ private:
     std::vector<SliderState> m_sliders;
     std::vector<SessionInput> m_recording;
     std::vector<LinkHitRecord> m_recentLinks;
+    std::vector<ClickErrorSample> m_clickVectors;
     std::function<void(const JudgmentEvent&)> m_onJudge;
     std::function<void(SessionAbortReason, const JudgmentEvent&)> m_onAbort;
     std::uint32_t m_modFlags = 0;

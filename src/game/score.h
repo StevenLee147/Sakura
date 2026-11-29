@@ -11,12 +11,41 @@
 namespace sakura::game
 {
 
+struct ScoreSnapshot
+{
+    int    totalNoteCount   = 0;
+    double baseScorePerNote = 0.0;
+    double exactScore       = 0.0;
+    int    score            = 0;
+    float  accuracySum      = 0.0f;
+    int    combo            = 0;
+    int    maxCombo         = 0;
+    int    perfectCount     = 0;
+    int    greatCount       = 0;
+    int    goodCount        = 0;
+    int    badCount         = 0;
+    int    missCount        = 0;
+    float  feverEnergy      = 0.0f;
+    bool   feverActive      = false;
+    int    feverRemainingMs = 0;
+    int    feverCount       = 0;
+    int    feverBonus       = 0;
+    int    synergyCount     = 0;
+    int    thumbHitCount    = 0;
+    std::vector<int>            hitErrors;
+    std::vector<JudgmentSample> samples;
+};
+
 // ScoreCalculator — 管理一局游戏的得分与统计
 class ScoreCalculator
 {
 public:
     ScoreCalculator()  = default;
     ~ScoreCalculator() = default;
+    ScoreCalculator(const ScoreCalculator&)            = default;
+    ScoreCalculator& operator=(const ScoreCalculator&) = default;
+    ScoreCalculator(ScoreCalculator&&) noexcept            = default;
+    ScoreCalculator& operator=(ScoreCalculator&&) noexcept = default;
 
     // ── 初始化 ────────────────────────────────────────────────────────────────
 
@@ -30,8 +59,12 @@ public:
     // hitError: 偏差（毫秒，可选，用于偏差图）
     void OnJudge(JudgeResult result, int hitError = 0, bool recordTiming = true,
                  bool isSynergy = false, bool isThumb = false,
-                 int timeMs = 0, bool isKeyboard = true, int lane = 0);
+                 int timeMs = 0, bool isKeyboard = true, int lane = 0,
+                 float normX = 0.5f, float normY = 0.5f);
     void AdvanceFeverMs(int deltaMs);
+
+    ScoreSnapshot CaptureSnapshot() const;
+    void RestoreSnapshot(const ScoreSnapshot& snapshot);
 
     // ── 查询 ──────────────────────────────────────────────────────────────────
 

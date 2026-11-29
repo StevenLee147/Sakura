@@ -20,6 +20,7 @@ void PlaySession::Initialize(ChartData& chart, bool autoPlay, int startMs, int e
     m_recording.clear();
     m_recording.reserve(30000);
     m_recentLinks.clear();
+    m_clickVectors.clear();
     m_lanes.fill(false);
     m_modifierDownMs.fill(-100000);
     m_mouseDown = false;
@@ -56,7 +57,17 @@ void PlaySession::Emit(JudgmentEvent event)
     const bool isThumb = event.keyboard && event.lane == kThumbLaneIndex;
     const int eventTime = std::max(0, m_time);
     m_score.OnJudge(event.result, event.error, event.timed, event.synergy, isThumb,
-                    eventTime, event.keyboard, event.lane);
+                    eventTime, event.keyboard, event.lane, event.x, event.y);
+    if (!event.keyboard && event.timed && event.result != JudgeResult::None)
+    {
+        const float cx = std::isfinite(m_x) ? std::clamp(m_x, 0.0f, 1.0f) : 0.5f;
+        const float cy = std::isfinite(m_y) ? std::clamp(m_y, 0.0f, 1.0f) : 0.5f;
+        const float tx = std::isfinite(event.x) ? std::clamp(event.x, 0.0f, 1.0f) : 0.5f;
+        const float ty = std::isfinite(event.y) ? std::clamp(event.y, 0.0f, 1.0f) : 0.5f;
+        m_clickVectors.push_back(ClickErrorSample{
+            eventTime, cx, cy, tx, ty, event.result, event.error
+        });
+    }
     if (m_onJudge) m_onJudge(event);
     if (m_abortReason == SessionAbortReason::None && event.result != JudgeResult::None)
     {
@@ -430,6 +441,105 @@ void PlaySession::Finish()
     }
     m_holds.clear();
     m_sliders.clear();
+}
+
+PlaySessionSnapshot PlaySession::CaptureSnapshot() const
+{
+    PlaySessionSnapshot snapshot;
+    snapshot.score = m_score.CaptureSnapshot();
+    snapshot.holds = m_holds;
+    snapshot.sliders = m_sliders;
+    snapshot.recentLinks = m_recentLinks;
+    snapshot.clickVectors = m_clickVectors;
+    snapshot.hasLastInput = !m_recording.empty();
+    if (snapshot.hasLastInput)
+    {
+        snapshot.lastInput = m_recording.back();
+    }
+    snapshot.modFlags = m_modFlags;
+    snapshot.modSeed = m_modSeed;
+    snapshot.abortReason = m_abortReason;
+    snapshot.lanes = m_lanes;
+    snapshot.modifierDownMs = m_modifierDownMs;
+    snapshot.x = m_x;
+    snapshot.y = m_y;
+    snapshot.scaleX = m_scaleX;
+    snapshot.scaleY = m_scaleY;
+    snapshot.mouseDown = m_mouseDown;
+    snapshot.rightMouseDown = m_rightMouseDown;
+    snapshot.autoPlay = m_autoPlay;
+    snapshot.time = m_time;
+    snapshot.lastAdvanceMs = m_lastAdvanceMs;
+    snapshot.total = m_total;
+    snapshot.keyboardCursor = m_keyboardCursor;
+    snapshot.mouseCursor = m_mouseCursor;
+
+    if (m_chart)
+    {
+        snapshot.keyboardNotes.reserve(m_chart->keyboardNotes.size());
+        for (const auto& note : m_chart->keyboardNotes)
+        {
+            snapshot.keyboardNotes.push_back(NoteJudgeState{ note.isJudged, note.result });
+        }
+        snapshot.mouseNotes.reserve(m_chart->mouseNotes.size());
+        for (const auto& note : m_chart->mouseNotes)
+        {
+            snapshot.mouseNotes.push_back(NoteJudgeState{ note.isJudged, note.result });
+        }
+    }
+    return snapshot;
+}
+
+void PlaySession::RestoreSnapshot(const PlaySessionSnapshot& snapshot)
+{
+    m_score.RestoreSnapshot(snapshot.score);
+    m_holds = snapshot.holds;
+    m_sliders = snapshot.sliders;
+    m_recentLinks = snapshot.recentLinks;
+    m_clickVectors = snapshot.clickVectors;
+    m_recording.clear();
+    if (snapshot.hasLastInput)
+    {
+        m_recording.push_back(snapshot.lastInput);
+    }
+    m_modFlags = snapshot.modFlags;
+    m_modSeed = snapshot.modSeed;
+    m_abortReason = snapshot.abortReason;
+    m_lanes = snapshot.lanes;
+    m_modifierDownMs = snapshot.modifierDownMs;
+    m_x = snapshot.x;
+    m_y = snapshot.y;
+    SetPointerScale(snapshot.scaleX, snapshot.scaleY);
+    m_mouseDown = snapshot.mouseDown;
+    m_rightMouseDown = snapshot.rightMouseDown;
+    m_autoPlay = snapshot.autoPlay;
+    m_time = snapshot.time;
+    m_lastAdvanceMs = snapshot.lastAdvanceMs;
+    m_total = snapshot.total;
+    m_keyboardCursor = snapshot.keyboardCursor;
+    m_mouseCursor = snapshot.mouseCursor;
+
+    if (m_chart)
+    {
+        const std::size_t kbCount = std::min(m_chart->keyboardNotes.size(), snapshot.keyboardNotes.size());
+        for (std::size_t i = 0; i < kbCount; ++i)
+        {
+            auto& note = m_chart->keyboardNotes[i];
+            note.isJudged = snapshot.keyboardNotes[i].isJudged;
+            note.result = snapshot.keyboardNotes[i].result;
+            note.renderY = 0.0f;
+            note.alpha = (note.isJudged && note.result != JudgeResult::None) ? 0.0f : 1.0f;
+        }
+        const std::size_t msCount = std::min(m_chart->mouseNotes.size(), snapshot.mouseNotes.size());
+        for (std::size_t i = 0; i < msCount; ++i)
+        {
+            auto& note = m_chart->mouseNotes[i];
+            note.isJudged = snapshot.mouseNotes[i].isJudged;
+            note.result = snapshot.mouseNotes[i].result;
+            note.approachScale = 2.0f;
+            note.alpha = (note.isJudged && note.result != JudgeResult::None) ? 0.0f : 1.0f;
+        }
+    }
 }
 
 } // namespace sakura::game

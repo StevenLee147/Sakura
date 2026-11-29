@@ -41,7 +41,7 @@ bool GameState::Start(const ChartInfo& chartInfo, int difficultyIndex, PlayOptio
         options.loop = false;
     }
     m_options = options;
-    m_options.rate = std::clamp(options.rate, 0.5f, 2.0f);
+    m_options.rate = std::clamp(options.rate, 0.25f, 2.0f);
     m_chartEndMs = ChartEndTime(m_chartData);
     m_options.startMs = std::clamp(options.startMs, 0, m_chartEndMs);
     m_globalOffset = sakura::core::Config::GetInstance().Get<int>(sakura::core::ConfigKeys::kAudioOffset, 0);
@@ -66,6 +66,7 @@ bool GameState::Start(const ChartInfo& chartInfo, int difficultyIndex, PlayOptio
     m_countdownTimer = COUNTDOWN_DURATION;
     m_resumeCountdown = false;
     m_resumed = false;
+    m_theaterPaused = false;
     m_phase = GamePhase::Countdown;
     m_kbActiveBegin = m_kbActiveEnd = m_msActiveBegin = m_msActiveEnd = 0;
     m_forcedMissCount = 0;
@@ -78,6 +79,11 @@ bool GameState::Start(const ChartInfo& chartInfo, int difficultyIndex, PlayOptio
 
 void GameState::Update(float dt)
 {
+    if (m_theaterPaused)
+    {
+        sakura::audio::AudioClockSync::PublishGlobalDiagnostics(0.0, sakura::audio::ClockSyncMode::Idle);
+        return;
+    }
     auto& audio = sakura::audio::AudioManager::GetInstance();
     if (m_phase == GamePhase::Countdown)
     {
@@ -132,9 +138,121 @@ void GameState::Pause()
 void GameState::Resume()
 {
     if (m_phase != GamePhase::Paused) return;
+    m_theaterPaused = false;
     m_resumeCountdown = !m_pausedInitialCountdown;
     m_countdownTimer = COUNTDOWN_DURATION;
     m_phase = GamePhase::Countdown;
+}
+
+void GameState::SeekToTimeMs(int targetMs)
+{
+    if (m_phase == GamePhase::Idle)
+        return;
+
+    if (m_phase == GamePhase::Countdown || (m_phase == GamePhase::Finished && targetMs <= m_chartEndMs + 200))
+    {
+        m_countdownTimer  = 0.0f;
+        m_resumeCountdown = false;
+        m_phase           = GamePhase::Playing;
+    }
+
+    m_currentTimeMs = targetMs;
+    m_tailTimeMs    = static_cast<double>(targetMs);
+
+    auto& audio = sakura::audio::AudioManager::GetInstance();
+    if (m_musicStarted)
+    {
+        const double targetSec = std::max(
+            0.0,
+            (static_cast<double>(targetMs) + static_cast<double>(m_chartInfo.offset) + static_cast<double>(m_globalOffset)) / 1000.0);
+        audio.SetMusicPosition(targetSec);
+        const bool withinAudio = (m_musicDuration <= 0.0) || (targetSec + 0.005 < m_musicDuration);
+        if (m_phase == GamePhase::Playing)
+        {
+            if (m_theaterPaused)
+            {
+                audio.PauseMusic();
+            }
+            else if (withinAudio && !audio.IsPlaying())
+            {
+                audio.PauseMusic();
+                audio.ResumeMusic();
+            }
+        }
+    }
+
+    m_clockSync.Reset(static_cast<double>(targetMs));
+    sakura::audio::AudioClockSync::PublishGlobalDiagnostics(0.0, sakura::audio::ClockSyncMode::Idle);
+
+    m_kbActiveBegin = 0;
+    m_kbActiveEnd   = 0;
+    m_msActiveBegin = 0;
+    m_msActiveEnd   = 0;
+    UpdateActiveWindows();
+}
+
+void GameState::SetTheaterPaused(bool paused)
+{
+    if (m_theaterPaused == paused)
+        return;
+    m_theaterPaused = paused;
+
+    auto& audio = sakura::audio::AudioManager::GetInstance();
+    if (m_theaterPaused)
+    {
+        sakura::audio::AudioClockSync::PublishGlobalDiagnostics(0.0, sakura::audio::ClockSyncMode::Idle);
+        if (m_musicStarted)
+            audio.PauseMusic();
+        return;
+    }
+
+    if (m_phase == GamePhase::Playing)
+    {
+        if (m_musicStarted)
+        {
+            const double targetSec = std::max(
+                0.0,
+                (static_cast<double>(m_currentTimeMs) + static_cast<double>(m_chartInfo.offset) + static_cast<double>(m_globalOffset)) / 1000.0);
+            const bool withinAudio = (m_musicDuration <= 0.0) || (targetSec + 0.005 < m_musicDuration);
+            if (withinAudio)
+            {
+                audio.SetMusicPosition(targetSec);
+                if (!audio.IsPlaying())
+                {
+                    audio.PauseMusic();
+                    audio.ResumeMusic();
+                }
+            }
+            if (audio.IsPlaying())
+            {
+                const double rawMs = audio.GetMusicPosition() * 1000.0 - m_chartInfo.offset - m_globalOffset;
+                m_clockSync.Reset(rawMs);
+            }
+            else
+            {
+                m_clockSync.Reset(static_cast<double>(m_currentTimeMs));
+            }
+        }
+        m_tailTimeMs = static_cast<double>(m_currentTimeMs);
+    }
+}
+
+void GameState::SetPlaybackRate(float rate)
+{
+    m_options.rate = std::clamp(rate, 0.25f, 2.0f);
+    if (m_phase == GamePhase::Playing)
+    {
+        auto& audio = sakura::audio::AudioManager::GetInstance();
+        if (m_musicStarted && audio.IsPlaying())
+        {
+            const double rawMs = audio.GetMusicPosition() * 1000.0 - m_chartInfo.offset - m_globalOffset;
+            m_clockSync.Reset(rawMs);
+        }
+        else
+        {
+            m_clockSync.Reset(static_cast<double>(m_currentTimeMs));
+        }
+    }
 }
 
 void GameState::Reset()

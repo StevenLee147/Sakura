@@ -11,6 +11,7 @@
 #include "ui/toast.h"
 #include "game/chart.h"
 #include "game/play_session.h"
+#include "game/analytics.h"
 #include "game/gameplay_mods.h"
 #include "game/pp_calculator.h"
 #include "game/season.h"
@@ -79,17 +80,23 @@ private:
     // 元素淡入计时
     float m_elemTimer = 0.0f;
 
-    // 按钮与深度结算分析弹层
+    // 按钮与深度结算分析弹层 (PerformanceAnalytics v2)
     std::unique_ptr<sakura::ui::Button> m_btnRetry;
     std::unique_ptr<sakura::ui::Button> m_btnBack;
     std::unique_ptr<sakura::ui::Button> m_btnDetail;
+    std::unique_ptr<sakura::ui::Button> m_btnQuickPractice;
     std::unique_ptr<sakura::ui::Button> m_btnCloseDetail;
     std::unique_ptr<sakura::ui::Button> m_btnPracticeWeak;
-    bool m_showDetail = false;
-    int  m_weakStartMs = 0;
-    int  m_weakEndMs   = 0;
-    std::array<float, 4> m_sectionAcc{ 100.0f, 100.0f, 100.0f, 100.0f };
-    int  m_weakestSection = 0;
+    std::unique_ptr<sakura::ui::Button> m_btnOverlayReplay;
+    bool m_showDetail     = false;
+    int  m_songDurationMs = 1000;
+    sakura::game::ScatterTimelineReport m_scatterReport{};
+    sakura::game::LaneAnalyticsReport   m_laneReport{};
+    sakura::game::SpatialHeatmapReport  m_heatmapReport{};
+    sakura::game::WeakWindowResult      m_weakWindow{};
+
+    void LaunchWeakPractice();
+    void LaunchReplayTheater();
     void RenderDetailOverlay(sakura::core::Renderer& renderer);
 
     sakura::effects::BackgroundRenderer m_bgCover;
