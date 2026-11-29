@@ -115,8 +115,13 @@ void Renderer::DrawPetal(float cx, float cy, float size, float rotation, Color c
 
 void Renderer::BeginFrame()
 {
+    ResetClipRects();
     m_lastFrameStats = m_currFrameStats;
     m_currFrameStats = {};
+    if (!m_renderer)
+    {
+        return;
+    }
     int width = 0, height = 0;
     SDL_GetCurrentRenderOutputSize(m_renderer, &width, &height);
     if (width != m_width || height != m_height)
@@ -131,7 +136,12 @@ void Renderer::BeginFrame()
 
 void Renderer::EndFrame()
 {
+    ResetClipRects();
     Flush();
+    if (!m_renderer)
+    {
+        return;
+    }
     // 渲染结束：重置 viewport 再提交
     SDL_SetRenderViewport(m_renderer, nullptr);
     SDL_RenderPresent(m_renderer);
@@ -253,7 +263,81 @@ void Renderer::SetBlendMode(BlendMode mode)
         case BlendMode::Multiply:  sdlMode = SDL_BLENDMODE_MUL;   break;
     }
     Flush();
-    SDL_SetRenderDrawBlendMode(m_renderer, sdlMode);
+    if (m_renderer)
+    {
+        SDL_SetRenderDrawBlendMode(m_renderer, sdlMode);
+    }
+}
+
+void Renderer::ApplyClipRect(sakura::ui::LayoutRect rect)
+{
+    if (!m_renderer)
+    {
+        return;
+    }
+
+    SDL_Rect pxRect{ 0, 0, 0, 0 };
+    if (!rect.IsEmpty() && m_width > 0 && m_height > 0)
+    {
+        const int x0 = static_cast<int>(std::lround(rect.x * static_cast<float>(m_width))) + m_shakeOffsetX;
+        const int y0 = static_cast<int>(std::lround(rect.y * static_cast<float>(m_height))) + m_shakeOffsetY;
+        const int x1 = static_cast<int>(std::lround((rect.x + rect.width) * static_cast<float>(m_width))) + m_shakeOffsetX;
+        const int y1 = static_cast<int>(std::lround((rect.y + rect.height) * static_cast<float>(m_height))) + m_shakeOffsetY;
+        pxRect.x = x0;
+        pxRect.y = y0;
+        pxRect.w = std::max(0, x1 - x0);
+        pxRect.h = std::max(0, y1 - y0);
+    }
+    SDL_SetRenderClipRect(m_renderer, &pxRect);
+}
+
+void Renderer::PushClipRect(NormRect normRect)
+{
+    Flush();
+    const sakura::ui::LayoutRect cur = m_clipStack.Push(
+        sakura::ui::LayoutRect{ normRect.x, normRect.y, normRect.width, normRect.height });
+    ApplyClipRect(cur);
+}
+
+void Renderer::PopClipRect()
+{
+    Flush();
+    m_clipStack.Pop();
+    if (m_clipStack.Empty())
+    {
+        if (m_renderer)
+        {
+            SDL_SetRenderClipRect(m_renderer, nullptr);
+        }
+    }
+    else
+    {
+        ApplyClipRect(m_clipStack.Current());
+    }
+}
+
+void Renderer::ResetClipRects()
+{
+    if (!m_clipStack.Empty())
+    {
+        Flush();
+        m_clipStack.Reset();
+        if (m_renderer)
+        {
+            SDL_SetRenderClipRect(m_renderer, nullptr);
+        }
+    }
+}
+
+bool Renderer::HasActiveClipRect() const noexcept
+{
+    return !m_clipStack.Empty();
+}
+
+NormRect Renderer::GetCurrentClipRect() const noexcept
+{
+    const sakura::ui::LayoutRect cur = m_clipStack.Current();
+    return NormRect{ cur.x, cur.y, cur.width, cur.height };
 }
 
 // ── 屏幕信息 ──────────────────────────────────────────────────────────────────

@@ -17,7 +17,9 @@
 #include "core/config.h"
 #include "core/paths.h"
 #include "game/chart_loader.h"
-#include "game/season.h"
+#include "game/chart_utils.h"
+#include "game/select_context.h"
+#include "net/api_client.h"
 #include "utils/logger.h"
 #include "utils/easing.h"
 #include "effects/particle_system.h"
@@ -32,8 +34,10 @@
 #endif
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <filesystem>
+#include <functional>
 #include <iomanip>
 #include <memory>
 #include <sstream>
@@ -61,6 +65,15 @@ constexpr float EDITOR_DIFF_Y         = 0.690f;
 constexpr float EDITOR_DIFF_W         = 0.392f;
 constexpr float EDITOR_DIFF_H         = 0.032f;
 
+constexpr float PARALLAX_BG_AMP    = 0.0065f;
+constexpr float PARALLAX_MG_AMP    = 0.0035f;
+constexpr float PARALLAX_SHEEN_AMP = 0.0020f;
+
+constexpr sakura::core::NormRect ToNormRect(const sakura::ui::LayoutRect& r) noexcept
+{
+    return { r.x, r.y, r.width, r.height };
+}
+
 std::string FormatEditorNumber(float value, int precision = 0)
 {
     std::ostringstream oss;
@@ -74,6 +87,122 @@ std::string FormatEditorLevel(float level)
     if (std::abs(level - rounded) < 0.05f)
         return FormatEditorNumber(rounded, 0);
     return FormatEditorNumber(level, 1);
+}
+
+std::string FormatFixedDouble(double value, int precision)
+{
+    std::ostringstream oss;
+    oss << std::fixed << std::setprecision(precision) << value;
+    return oss.str();
+}
+
+std::string FormatThousandsInt(int value)
+{
+    const bool neg         = (value < 0);
+    const long long absVal = neg ? -static_cast<long long>(value) : static_cast<long long>(value);
+    const std::string raw  = std::to_string(absVal);
+    std::string out;
+    out.reserve(raw.size() + raw.size() / 3 + 2);
+    int group = 0;
+    for (auto it = raw.rbegin(); it != raw.rend(); ++it)
+    {
+        if (group == 3)
+        {
+            out.push_back(',');
+            group = 0;
+        }
+        out.push_back(*it);
+        ++group;
+    }
+    if (neg)
+        out.push_back('-');
+    std::reverse(out.begin(), out.end());
+    return out;
+}
+
+std::string ToLowerAscii(std::string text)
+{
+    for (char& ch : text)
+    {
+        const unsigned char uc = static_cast<unsigned char>(ch);
+        if (uc < 128u)
+            ch = static_cast<char>(std::tolower(uc));
+    }
+    return text;
+}
+
+struct HubCardButtonLayout
+{
+    sakura::core::NormRect primary{};
+    sakura::core::NormRect secondary{};
+    float                  fontSize = 0.0165f;
+};
+
+HubCardButtonLayout ComputeSingleCardActionLayout(const sakura::ui::LayoutRect& card)
+{
+    HubCardButtonLayout out;
+    if (card.IsEmpty())
+        return out;
+
+    const float padX = std::clamp(card.width * 0.036f, 0.010f, 0.018f);
+    const float padY = std::clamp(card.height * 0.090f, 0.008f, 0.014f);
+    const float ix   = card.x + padX;
+    const float iy   = card.y + padY;
+    const float iw   = std::max(0.04f, card.width - 2.0f * padX);
+    const float ih   = std::max(0.03f, card.height - 2.0f * padY);
+
+    if (card.width >= card.height * 1.65f)
+    {
+        const float btnW = std::clamp(iw * 0.250f, 0.086f, 0.122f);
+        const float btnH = std::clamp(ih * 0.360f, 0.032f, 0.044f);
+        out.primary      = { ix + iw - btnW, iy + ih - btnH, btnW, btnH };
+        out.fontSize     = std::clamp(btnH * 0.44f, 0.0148f, 0.0182f);
+    }
+    else
+    {
+        const float btnH = std::clamp(ih * 0.210f, 0.032f, 0.042f);
+        out.primary      = { ix, iy + ih - btnH, iw, btnH };
+        out.fontSize     = std::clamp(btnH * 0.44f, 0.0148f, 0.0182f);
+    }
+    return out;
+}
+
+HubCardButtonLayout ComputeTwinCardActionLayout(const sakura::ui::LayoutRect& card)
+{
+    HubCardButtonLayout out;
+    if (card.IsEmpty())
+        return out;
+
+    const float padX = std::clamp(card.width * 0.036f, 0.010f, 0.018f);
+    const float padY = std::clamp(card.height * 0.090f, 0.008f, 0.014f);
+    const float ix   = card.x + padX;
+    const float iy   = card.y + padY;
+    const float iw   = std::max(0.06f, card.width - 2.0f * padX);
+    const float ih   = std::max(0.03f, card.height - 2.0f * padY);
+
+    if (card.width >= card.height * 1.65f)
+    {
+        const float gapX = std::clamp(iw * 0.018f, 0.006f, 0.010f);
+        const float btnW = std::clamp(iw * 0.215f, 0.078f, 0.106f);
+        const float btnH = std::clamp(ih * 0.360f, 0.032f, 0.044f);
+        const float y    = iy + ih - btnH;
+        const float x2   = ix + iw - btnW;
+        const float x1   = x2 - gapX - btnW;
+        out.primary      = { x1, y, btnW, btnH };
+        out.secondary    = { x2, y, btnW, btnH };
+        out.fontSize     = std::clamp(btnH * 0.43f, 0.0145f, 0.0178f);
+    }
+    else
+    {
+        const float gapX = std::clamp(iw * 0.030f, 0.006f, 0.010f);
+        const float btnW = std::max(0.03f, (iw - gapX) * 0.5f);
+        const float btnH = std::clamp(ih * 0.210f, 0.032f, 0.042f);
+        const float y    = iy + ih - btnH;
+        out.primary      = { ix, y, btnW, btnH };
+        out.secondary    = { ix + btnW + gapX, y, btnW, btnH };
+        out.fontSize     = std::clamp(btnH * 0.42f, 0.0142f, 0.0175f);
+    }
+    return out;
 }
 } // namespace
 
@@ -89,27 +218,47 @@ SceneMenu::SceneMenu(SceneManager& mgr)
 void SceneMenu::OnEnter()
 {
     LOG_INFO("[SceneMenu] 进入主菜单");
+    *m_alive = true;
 
-    // 获取字体
-    auto& rm      = sakura::core::ResourceManager::GetInstance();
-    m_fontTitle   = rm.GetDefaultFontHandle();
-    m_fontSub     = rm.GetDefaultFontHandle();
-    m_fontButton  = rm.GetDefaultFontHandle();
-    m_topBar      = std::make_unique<sakura::ui::TopBar>("SAKURA  ·  月夜墨樱", m_fontSub);
+    auto& rm        = sakura::core::ResourceManager::GetInstance();
+    m_fontTitle     = rm.GetDefaultFontHandle();
+    m_fontSub       = rm.GetDefaultFontHandle();
+    m_fontButton    = rm.GetDefaultFontHandle();
+    m_topBar        = std::make_unique<sakura::ui::TopBar>("SAKURA  ·  月夜墨樱", m_fontSub);
+    m_wasDrawerOpen = false;
     sakura::audio::AudioManager::GetInstance().EnsureMenuBgm();
 
-    // 初始化入场动画
-    m_enterTimer            = 0.0f;
-    m_anim.titleOffsetX     = -0.15f;
-    m_anim.titleTimer       = 0.0f;
-    m_anim.done             = false;
-    for (int i = 0; i < BUTTON_COUNT; ++i)
+    auto& cfg = sakura::core::Config::GetInstance();
+    m_screenW = std::max(1, cfg.Get<int>(sakura::core::ConfigKeys::kWindowWidth, 1600));
+    m_screenH = std::max(1, cfg.Get<int>(sakura::core::ConfigKeys::kWindowHeight, 900));
+    if (SDL_Window* focusWin = SDL_GetKeyboardFocus())
     {
-        m_anim.btnOffsetX[i] = -0.25f;
-        m_anim.btnTimers[i]  = 0.0f;
+        int ww = 0;
+        int wh = 0;
+        SDL_GetWindowSize(focusWin, &ww, &wh);
+        if (ww > 0 && wh > 0)
+        {
+            m_screenW = ww;
+            m_screenH = wh;
+        }
     }
 
-    // 重置状态
+    const bool reducedMotion = cfg.Get<bool>("graphics.reduced_motion", false);
+    m_enterTimer             = 0.0f;
+    m_anim.titleOffsetX      = reducedMotion ? 0.0f : -0.15f;
+    m_anim.titleTimer        = reducedMotion ? EnterAnim::TITLE_DURATION : 0.0f;
+    m_anim.hubProgress       = reducedMotion ? 1.0f : 0.0f;
+    m_anim.done              = reducedMotion;
+    for (int i = 0; i < BUTTON_COUNT; ++i)
+        m_anim.btnOffsetX[i] = reducedMotion ? 0.0f : -0.25f;
+
+    const auto [initMx, initMy] = sakura::core::Input::GetMousePosition();
+    m_mouseNormX     = std::clamp(initMx, 0.0f, 1.0f);
+    m_mouseNormY     = std::clamp(initMy, 0.0f, 1.0f);
+    m_parallaxX      = 0.0f;
+    m_parallaxY      = 0.0f;
+    m_hoveredHubCard = -1;
+
     m_showExitConfirm       = false;
     m_showEditorMenu        = false;
     m_selectedChartIdx      = -1;
@@ -120,12 +269,10 @@ void SceneMenu::OnEnter()
     m_draggingEditorScroll  = false;
     m_customCharts.clear();
 
-    // ── 特效初始化 ────────────────────────────────────────────────────────────
     m_particles.Clear();
     m_glowPhase = 0.0f;
     m_clickRings.clear();
 
-    // 樱花飘落（伪3D三层）
     auto cfgFG = sakura::effects::ParticlePresets::SakuraPetalForeground();
     m_sakuraPetalEmitterFG = m_particles.EmitContinuous(0.5f, -0.05f, 2.0f, cfgFG);
 
@@ -135,15 +282,16 @@ void SceneMenu::OnEnter()
     auto cfgBG = sakura::effects::ParticlePresets::SakuraPetalBackground();
     m_sakuraPetalEmitterBG = m_particles.EmitContinuous(0.5f, -0.05f, 10.0f, cfgBG);
 
-    // 背景微粒：全屏随机漂浮（3/s，低透明度）
     auto bgCfg = sakura::effects::ParticlePresets::BackgroundFloat();
     m_bgFloatEmitter = m_particles.EmitContinuous(0.5f, 0.5f, 3.0f, bgCfg);
 
-    // 创建按钮
+    m_layout = sakura::ui::ComputeMenuHubLayout(m_screenW, m_screenH);
     SetupButtons();
     SetupConfirmButtons();
     SetupEditorMenuButtons();
-    SetupOnlineEntryButtons();
+    SetupLiveHubButtons();
+    RefreshLiveHubData();
+    ApplyHubLayout();
 }
 
 // ── SetupButtons ──────────────────────────────────────────────────────────────
@@ -151,15 +299,19 @@ void SceneMenu::OnEnter()
 void SceneMenu::SetupButtons()
 {
     const char* labels[BUTTON_COUNT] = {
-        "开始旅程   /   PLAY", "初次见面   /   教程", "我的记录   /   统计", "谱面工房   /   编辑器", "偏好设置   /   SETTINGS", "离开游戏"
+        "开始旅程   /   PLAY",
+        "初次见面   /   教程",
+        "我的记录   /   统计",
+        "谱面工房   /   编辑器",
+        "偏好设置   /   SETTINGS",
+        "离开游戏"
     };
 
     for (int i = 0; i < BUTTON_COUNT; ++i)
     {
-        float y = BTN_Y0 + i * BTN_GAP;
-        sakura::core::NormRect bounds = { BTN_X, y, BTN_W, BTN_H };
+        sakura::core::NormRect bounds = { 0.075f, 0.405f + static_cast<float>(i) * 0.068f, 0.28f, 0.052f };
         m_buttons[i] = std::make_unique<sakura::ui::Button>(
-            bounds, labels[i], m_fontButton, 0.028f, 0.012f);
+            bounds, labels[i], m_fontButton, 0.025f, 0.012f);
         sakura::ui::VisualStyle::ApplyButton(
             m_buttons[i].get(),
             i == 0 ? sakura::ui::ButtonVariant::Primary
@@ -487,39 +639,266 @@ void SceneMenu::SetupConfirmButtons()
     });
 }
 
-// ── SetupOnlineEntryButtons ───────────────────────────────────────────────────
+// ── Live Hub 按钮与实时数据摘要 ────────────────────────────────────────────────
 
-void SceneMenu::SetupOnlineEntryButtons()
+void SceneMenu::SetupLiveHubButtons()
 {
-    m_btnMarket = std::make_unique<sakura::ui::Button>(
-        sakura::core::NormRect{ 0.695f, 0.088f, 0.253f, 0.042f },
-        "✦ 在线谱面市场  /  MARKET", m_fontButton, 0.019f, 0.012f);
-    sakura::ui::VisualStyle::ApplyButton(m_btnMarket.get(), sakura::ui::ButtonVariant::Accent);
-    m_btnMarket->SetTextAlign(sakura::core::TextAlign::Center);
-    m_btnMarket->SetOnClick([this]()
+    auto makeBtn = [this](const char* label, sakura::ui::ButtonVariant variant, std::function<void()> cb)
     {
-        m_manager.SwitchScene(std::make_unique<SceneMarket>(m_manager), TransitionType::SakuraSweep, 0.42f);
-    });
+        auto btn = std::make_unique<sakura::ui::Button>(
+            sakura::core::NormRect{ 0.78f, 0.24f, 0.10f, 0.038f },
+            label, m_fontButton, 0.0165f, 0.010f);
+        sakura::ui::VisualStyle::ApplyButton(btn.get(), variant);
+        btn->SetTextAlign(sakura::core::TextAlign::Center);
+        btn->SetOnClick(std::move(cb));
+        return btn;
+    };
 
-    m_btnDojo = std::make_unique<sakura::ui::Button>(
-        sakura::core::NormRect{ 0.695f, 0.138f, 0.253f, 0.042f },
-        "✦ 樱华道场  /  DAN DOJO", m_fontButton, 0.019f, 0.012f);
-    sakura::ui::VisualStyle::ApplyButton(m_btnDojo.get(), sakura::ui::ButtonVariant::Primary);
-    m_btnDojo->SetTextAlign(sakura::core::TextAlign::Center);
-    m_btnDojo->SetOnClick([this]()
-    {
-        m_manager.SwitchScene(std::make_unique<SceneCourse>(m_manager), TransitionType::SakuraSweep, 0.42f);
-    });
-
-    m_btnArena = std::make_unique<sakura::ui::Button>(
-        sakura::core::NormRect{ 0.695f, 0.188f, 0.253f, 0.042f },
-        "✦ 排位竞技  /  SEASON & ARENA", m_fontButton, 0.0180f, 0.012f);
-    sakura::ui::VisualStyle::ApplyButton(m_btnArena.get(), sakura::ui::ButtonVariant::Accent);
-    m_btnArena->SetTextAlign(sakura::core::TextAlign::Center);
-    m_btnArena->SetOnClick([this]()
+    m_btnHubSeason = makeBtn("排位对战", sakura::ui::ButtonVariant::Accent, [this]()
     {
         m_manager.SwitchScene(std::make_unique<SceneArena>(m_manager), TransitionType::SakuraSweep, 0.42f);
     });
+    m_btnHubDaily = makeBtn("挑战课题", sakura::ui::ButtonVariant::Primary, [this]()
+    {
+        LaunchDailyChallenge();
+    });
+    m_btnHubMarket = makeBtn("谱面市场", sakura::ui::ButtonVariant::Accent, [this]()
+    {
+        m_manager.SwitchScene(std::make_unique<SceneMarket>(m_manager), TransitionType::SakuraSweep, 0.42f);
+    });
+    m_btnHubDojo = makeBtn("段位道场", sakura::ui::ButtonVariant::Secondary, [this]()
+    {
+        m_manager.SwitchScene(std::make_unique<SceneCourse>(m_manager), TransitionType::SakuraSweep, 0.42f);
+    });
+    m_btnHubB30 = makeBtn("战绩档案", sakura::ui::ButtonVariant::Primary, [this]()
+    {
+        m_manager.SwitchScene(std::make_unique<SceneStats>(m_manager), TransitionType::SilkShutter, 0.42f);
+    });
+}
+
+void SceneMenu::LaunchDailyChallenge()
+{
+    auto& cfg = sakura::core::Config::GetInstance();
+    auto mem  = sakura::game::SelectContextManager::Load(cfg);
+    if (!m_hubData.dailyChartId.empty())
+    {
+        mem.chartId          = m_hubData.dailyChartId;
+        mem.difficultyIndex  = std::max(0, m_hubData.dailyDiffIdx);
+        mem.difficultyName   = m_hubData.dailyDiffName;
+        mem.collectionFilter = 0;
+        mem.minLevel         = 1.0f;
+        mem.maxLevel         = 15.0f;
+        mem.lampFilter       = sakura::game::SelectLampFilter::All;
+        sakura::game::SelectContextManager::Save(cfg, mem, false);
+    }
+    m_manager.SwitchScene(std::make_unique<SceneSelect>(m_manager), TransitionType::SakuraSweep, 0.42f);
+}
+
+void SceneMenu::RefreshLiveHubData()
+{
+    auto& db  = sakura::data::Database::GetInstance();
+    auto& cfg = sakura::core::Config::GetInstance();
+    auto& api = sakura::net::APIClient::GetInstance();
+
+    const auto bestScores   = db.GetAllBestScores();
+    const auto recentScores = db.GetRecentScores(10);
+
+    // 1) 赛季排位进度
+    m_hubData.seasonSpec     = sakura::game::SeasonEngine::ComputeSeasonSpec();
+    m_hubData.seasonStanding = sakura::game::SeasonEngine::ComputeLocalStanding(m_hubData.seasonSpec, bestScores);
+    int effSP                = m_hubData.seasonStanding.totalSP;
+    if (cfg.Get<std::string>("online.season_id", "") == m_hubData.seasonSpec.seasonId)
+        effSP = std::max(effSP, cfg.Get<int>("online.season_total_sp", 0));
+    m_hubData.seasonEffectiveSP = effSP;
+    m_hubData.seasonTier        = sakura::game::SeasonEngine::EvaluateTier(effSP);
+
+    int clearedStages = 0;
+    for (int sp : m_hubData.seasonStanding.stageSP)
+    {
+        if (sp > 0) ++clearedStages;
+    }
+    m_hubData.seasonClearedStages = clearedStages;
+
+    // 本地曲库与自制谱统计
+    sakura::game::ChartLoader loader;
+    auto allCharts = loader.ScanCharts("resources/charts");
+    std::error_code ec;
+    const std::string userDir = sakura::core::Paths::User("charts");
+    std::vector<sakura::game::ChartInfo> customCharts;
+    if (std::filesystem::exists(userDir, ec) && !ec)
+        customCharts = loader.ScanCharts(userDir);
+
+    m_hubData.communityChartCount = static_cast<int>(customCharts.size());
+    for (auto& c : customCharts)
+    {
+        auto it = std::find_if(allCharts.begin(), allCharts.end(),
+            [&](const sakura::game::ChartInfo& e) { return e.id == c.id; });
+        if (it == allCharts.end()) allCharts.push_back(std::move(c));
+        else *it = std::move(c);
+    }
+    m_hubData.localChartCount = static_cast<int>(allCharts.size());
+
+    // 2) 今日挑战速启
+    m_hubData.dailySpec       = sakura::game::ComputeOfflineDailyChallenge(sakura::game::GetCurrentDateUtc8());
+    m_hubData.dailyChartId    = m_hubData.dailySpec.chartId;
+    m_hubData.dailyChartTitle = m_hubData.dailySpec.chartTitle.empty() ? m_hubData.dailySpec.chartId : m_hubData.dailySpec.chartTitle;
+    m_hubData.dailyDiffName   = m_hubData.dailySpec.difficultyName.empty() ? "Normal" : m_hubData.dailySpec.difficultyName;
+    m_hubData.dailyDiffIdx    = 0;
+    m_hubData.dailyLevel      = m_hubData.dailySpec.difficultyLevel;
+
+    if (!allCharts.empty())
+    {
+        int matched = -1;
+        for (int i = 0; i < static_cast<int>(allCharts.size()); ++i)
+        {
+            if (allCharts[static_cast<std::size_t>(i)].id == m_hubData.dailySpec.chartId) { matched = i; break; }
+        }
+        if (matched < 0 && !m_hubData.dailySpec.chartTitle.empty())
+        {
+            const std::string want = ToLowerAscii(m_hubData.dailySpec.chartTitle);
+            for (int i = 0; i < static_cast<int>(allCharts.size()); ++i)
+            {
+                if (ToLowerAscii(allCharts[static_cast<std::size_t>(i)].title) == want) { matched = i; break; }
+            }
+        }
+        if (matched < 0) matched = 0;
+
+        const auto& mc = allCharts[static_cast<std::size_t>(matched)];
+        m_hubData.dailyChartId    = mc.id;
+        m_hubData.dailyChartTitle = mc.title.empty() ? mc.id : mc.title;
+        m_hubData.dailyDiffIdx    = std::max(0, sakura::game::ResolveMatchingDifficultyIndex(
+            mc, m_hubData.dailySpec.difficultyName, m_hubData.dailySpec.difficultyLevel));
+        if (!mc.difficulties.empty() && m_hubData.dailyDiffIdx < static_cast<int>(mc.difficulties.size()))
+        {
+            const auto& d           = mc.difficulties[static_cast<std::size_t>(m_hubData.dailyDiffIdx)];
+            m_hubData.dailyDiffName = d.name;
+            m_hubData.dailyLevel    = d.level;
+        }
+
+        if (!m_hubData.hasOnlineSpotlight)
+        {
+            const auto& sc            = customCharts.empty() ? mc : customCharts.front();
+            m_hubData.spotlightTitle  = sc.title.empty() ? sc.id : sc.title;
+            m_hubData.spotlightAuthor = sc.charter.empty() ? (sc.artist.empty() ? "Sakura Atelier" : sc.artist) : sc.charter;
+        }
+    }
+
+    const auto dailyPB         = db.GetBestScore(m_hubData.dailyChartId, m_hubData.dailyDiffName);
+    m_hubData.dailyHasPB       = dailyPB.has_value();
+    m_hubData.dailyBestScore   = dailyPB ? dailyPB->score : 0;
+    m_hubData.dailyBestAcc     = dailyPB ? dailyPB->accuracy : 0.0f;
+    m_hubData.dailyGoalCleared = dailyPB.has_value() && (dailyPB->score >= m_hubData.dailySpec.targetScore);
+
+    // 3) 社区市场与道场摘要
+    m_hubData.totalCourses = std::max(1, static_cast<int>(sakura::game::GetOfficialCourses().size()));
+    int clearedCourses     = 0;
+    for (const auto& rec : db.GetAllCourseRecords())
+    {
+        if (rec.cleared) ++clearedCourses;
+    }
+    m_hubData.clearedCourses = clearedCourses;
+
+    if (api.GetStatus() == sakura::net::OnlineStatus::Online)
+    {
+        sakura::net::MarketQuery q;
+        q.sort     = "popular";
+        q.page     = 1;
+        q.pageSize = 4;
+        auto alive = m_alive;
+        api.FetchMarketChartsAsync(q, [this, alive](sakura::net::MarketListResult res)
+        {
+            if (!*alive || !res.ok) return;
+            m_hubData.onlineMarketTotal = res.total;
+            if (!res.charts.empty())
+            {
+                const auto& top              = res.charts.front();
+                m_hubData.hasOnlineSpotlight = true;
+                m_hubData.spotlightTitle     = top.title.empty() ? top.chartSlug : top.title;
+                m_hubData.spotlightAuthor    = top.charter.empty() ? top.uploaderName : top.charter;
+                m_hubData.spotlightRating    = top.ratingAvg;
+            }
+        });
+    }
+
+    // 4) 个人 B30 战力与段位铭牌
+    sakura::game::PPCalculator ppCalc;
+    ppCalc.RecalculateTotal(bestScores);
+    m_hubData.totalPP       = ppCalc.GetTotalPP();
+    m_hubData.ratingSummary = sakura::game::PPCalculator::CalculateSakuraRating(bestScores, recentScores);
+    m_hubData.displayRating = m_hubData.ratingSummary.sakuraRating;
+    if (api.IsAuthenticated())
+        m_hubData.displayRating = std::max(m_hubData.displayRating, api.GetCurrentUser().sakuraRating);
+    m_hubData.ratingTierName = sakura::game::PPCalculator::GetRatingTierName(m_hubData.displayRating);
+
+    if (const auto highestDan = db.GetHighestClearedCourse(); highestDan && !highestDan->badgeText.empty())
+    {
+        m_hubData.danBadge      = highestDan->badgeText;
+        m_hubData.hasDanCleared = true;
+    }
+    else
+    {
+        std::string badge = cfg.Get<std::string>("online.dan_badge", "");
+        if (badge.empty()) badge = api.GetCurrentUser().danBadge;
+        m_hubData.hasDanCleared = !badge.empty();
+        m_hubData.danBadge      = m_hubData.hasDanCleared ? badge : "未段位";
+    }
+}
+
+void SceneMenu::ApplyHubLayout()
+{
+    m_layout = sakura::ui::ComputeMenuHubLayout(m_screenW, m_screenH);
+
+    const auto& nav = m_layout.navColumn;
+    if (!nav.IsEmpty())
+    {
+        const float navPadX  = std::clamp(nav.width * 0.042f, 0.008f, 0.014f);
+        const float stagger  = std::min(0.006f, nav.width * 0.022f);
+        const float btnW     = std::max(0.08f, nav.width - 2.0f * navPadX - stagger);
+        const float btnH     = std::clamp(nav.height / 7.2f, 0.034f, 0.054f);
+        const float maxSpan  = std::max(btnH, nav.height - 0.016f);
+        const float rawStep  = (maxSpan - btnH) / static_cast<float>(BUTTON_COUNT - 1);
+        const float stepY    = std::min(rawStep, btnH * 1.32f);
+        const float usedSpan = btnH + stepY * static_cast<float>(BUTTON_COUNT - 1);
+        const float startY   = nav.y + std::max(0.0f, (nav.height - usedSpan) * 0.5f);
+        const float btnFont  = std::clamp(btnH * 0.47f, 0.0165f, 0.0245f);
+
+        for (int i = 0; i < BUTTON_COUNT; ++i)
+        {
+            if (!m_buttons[i]) continue;
+            const float x = nav.x + navPadX + ((i % 2 == 1) ? stagger : 0.0f);
+            const float y = startY + static_cast<float>(i) * stepY;
+            m_buttons[i]->SetBounds({ x, y, btnW, btnH });
+            m_buttons[i]->SetFontSize(btnFont);
+            m_buttons[i]->SetTextPadding(std::clamp(btnW * 0.065f, 0.012f, 0.020f));
+        }
+    }
+
+    if (m_btnHubSeason)
+    {
+        const auto l = ComputeSingleCardActionLayout(m_layout.seasonCard);
+        m_btnHubSeason->SetBounds(l.primary);
+        m_btnHubSeason->SetFontSize(l.fontSize);
+    }
+    if (m_btnHubDaily)
+    {
+        const auto l = ComputeSingleCardActionLayout(m_layout.dailyCard);
+        m_btnHubDaily->SetBounds(l.primary);
+        m_btnHubDaily->SetFontSize(l.fontSize);
+    }
+    if (m_btnHubMarket && m_btnHubDojo)
+    {
+        const auto l = ComputeTwinCardActionLayout(m_layout.marketCard);
+        m_btnHubMarket->SetBounds(l.primary);
+        m_btnHubMarket->SetFontSize(l.fontSize);
+        m_btnHubDojo->SetBounds(l.secondary);
+        m_btnHubDojo->SetFontSize(l.fontSize);
+    }
+    if (m_btnHubB30)
+    {
+        const auto l = ComputeSingleCardActionLayout(m_layout.b30Card);
+        m_btnHubB30->SetBounds(l.primary);
+        m_btnHubB30->SetFontSize(l.fontSize);
+    }
 }
 
 // ── OnExit ────────────────────────────────────────────────────────────────────
@@ -527,6 +906,7 @@ void SceneMenu::SetupOnlineEntryButtons()
 void SceneMenu::OnExit()
 {
     LOG_INFO("[SceneMenu] 退出主菜单");
+    *m_alive = false;
     m_particles.StopEmitter(m_sakuraPetalEmitterFG);
     m_particles.StopEmitter(m_sakuraPetalEmitterMG);
     m_particles.StopEmitter(m_sakuraPetalEmitterBG);
@@ -534,12 +914,14 @@ void SceneMenu::OnExit()
     m_sakuraPetalEmitterFG = -1;
     m_sakuraPetalEmitterMG = -1;
     m_sakuraPetalEmitterBG = -1;
-    m_bgFloatEmitter     = -1;
+    m_bgFloatEmitter       = -1;
     m_particles.Clear();
     for (auto& btn : m_buttons) btn.reset();
-    m_btnMarket.reset();
-    m_btnDojo.reset();
-    m_btnArena.reset();
+    m_btnHubSeason.reset();
+    m_btnHubDaily.reset();
+    m_btnHubMarket.reset();
+    m_btnHubDojo.reset();
+    m_btnHubB30.reset();
     m_btnConfirmYes.reset();
     m_btnConfirmNo.reset();
     m_btnEditorOpen.reset();
@@ -555,20 +937,18 @@ void SceneMenu::UpdateEnterAnimation(float dt)
     if (m_anim.done) return;
 
     m_enterTimer += dt;
-
-    // 标题滑入（0.3s EaseOutBack）
     m_anim.titleTimer += dt;
-    float t = std::min(1.0f, m_anim.titleTimer / EnterAnim::TITLE_DURATION);
+    const float t       = std::min(1.0f, m_anim.titleTimer / EnterAnim::TITLE_DURATION);
     m_anim.titleOffsetX = -0.15f * (1.0f - sakura::utils::EaseOutBack(t));
 
-    // 按钮依次从左往右滑入（间隔 0.08s，EaseOutCubic）
-    bool allDone = (t >= 1.0f);
+    const float hubT   = std::clamp((m_enterTimer - 0.06f) / EnterAnim::HUB_DURATION, 0.0f, 1.0f);
+    m_anim.hubProgress = sakura::utils::EaseOutCubic(hubT);
+
+    bool allDone = (t >= 1.0f) && (hubT >= 1.0f);
     for (int i = 0; i < BUTTON_COUNT; ++i)
     {
-        // 第 i 个按钮在 titleDuration + i*stagger 后开始
-        float startTime = EnterAnim::TITLE_DURATION + i * EnterAnim::BTN_STAGGER;
-        float elapsed   = m_enterTimer - startTime;
-
+        const float startTime = EnterAnim::TITLE_DURATION + static_cast<float>(i) * EnterAnim::BTN_STAGGER;
+        const float elapsed   = m_enterTimer - startTime;
         if (elapsed <= 0.0f)
         {
             m_anim.btnOffsetX[i] = -0.25f;
@@ -576,12 +956,11 @@ void SceneMenu::UpdateEnterAnimation(float dt)
         }
         else
         {
-            float bt = std::min(1.0f, elapsed / EnterAnim::BTN_DURATION);
+            const float bt       = std::min(1.0f, elapsed / EnterAnim::BTN_DURATION);
             m_anim.btnOffsetX[i] = -0.25f * (1.0f - sakura::utils::EaseOutCubic(bt));
             if (bt < 1.0f) allDone = false;
         }
     }
-
     if (allDone) m_anim.done = true;
 }
 
@@ -591,54 +970,78 @@ void SceneMenu::OnUpdate(float dt)
 {
     if (m_topBar)
         m_topBar->Update(dt);
-    UpdateEnterAnimation(sakura::core::Config::GetInstance().Get<bool>("graphics.reduced_motion", false) ? 10.0f : dt);
 
-    // ── 粒子与特效更新 ───────────────────────────────────────────────────────
+    const bool drawerOpen = m_topBar && m_topBar->IsDrawerOpen();
+    if (m_wasDrawerOpen && !drawerOpen)
+        RefreshLiveHubData();
+    m_wasDrawerOpen = drawerOpen;
+
+    const bool reducedMotion = sakura::core::Config::GetInstance().Get<bool>("graphics.reduced_motion", false);
+    UpdateEnterAnimation(reducedMotion ? 10.0f : dt);
+    ApplyHubLayout();
+
+    const auto [mx, my] = sakura::core::Input::GetMousePosition();
+    m_mouseNormX        = std::clamp(mx, 0.0f, 1.0f);
+    m_mouseNormY        = std::clamp(my, 0.0f, 1.0f);
+    if (reducedMotion)
+    {
+        m_parallaxX = 0.0f;
+        m_parallaxY = 0.0f;
+    }
+    else
+    {
+        const float targetX = std::clamp((m_mouseNormX - 0.5f) * 2.0f, -1.0f, 1.0f);
+        const float targetY = std::clamp((m_mouseNormY - 0.5f) * 2.0f, -1.0f, 1.0f);
+        const float smooth  = 1.0f - std::exp(-std::max(0.0f, dt) * 8.5f);
+        m_parallaxX += (targetX - m_parallaxX) * smooth;
+        m_parallaxY += (targetY - m_parallaxY) * smooth;
+    }
+
     m_particles.Update(dt);
-    m_glowPhase += dt;  // 标题脉冲相位
+    m_glowPhase += reducedMotion ? 0.0f : dt;
 
     for (auto it = m_clickRings.begin(); it != m_clickRings.end(); )
     {
         it->timer += dt;
-        if (it->timer > 0.4f) { // 存活0.4秒
-            it = m_clickRings.erase(it);
-        } else {
-            ++it;
-        }
+        if (it->timer > 0.4f) it = m_clickRings.erase(it);
+        else ++it;
     }
 
-    // 更新按钮（按带 Update 处理悬停动画）
-    for (int i = 0; i < BUTTON_COUNT; ++i)
+    const bool modalBlocked = drawerOpen || m_showEditorMenu || m_showExitConfirm;
+    if (!modalBlocked)
     {
-        if (m_buttons[i])
+        for (int i = 0; i < BUTTON_COUNT; ++i)
         {
-            // 临时移动按钮 bounds 到动画偏移位置（X轴偏移）
-            auto origBounds = m_buttons[i]->GetBounds();
+            if (!m_buttons[i]) continue;
+            const auto origBounds             = m_buttons[i]->GetBounds();
             sakura::core::NormRect animBounds = origBounds;
-            animBounds.x = origBounds.x + m_anim.btnOffsetX[i] + (i % 2 == 1 ? 0.006f : 0.0f);
-
+            animBounds.x += m_anim.btnOffsetX[i];
             m_buttons[i]->SetBounds(animBounds);
-
             m_buttons[i]->Update(dt);
-
-            // 恢复原始 bounds
             m_buttons[i]->SetBounds(origBounds);
         }
-    }
 
-    const bool drawerOpen = m_topBar && m_topBar->IsDrawerOpen();
-    if (!drawerOpen && !m_showEditorMenu && !m_showExitConfirm)
+        if (m_btnHubSeason) m_btnHubSeason->Update(dt);
+        if (m_btnHubDaily)  m_btnHubDaily->Update(dt);
+        if (m_btnHubMarket) m_btnHubMarket->Update(dt);
+        if (m_btnHubDojo)   m_btnHubDojo->Update(dt);
+        if (m_btnHubB30)    m_btnHubB30->Update(dt);
+
+        int hoverCard = -1;
+        if (m_layout.seasonCard.Contains(m_mouseNormX, m_mouseNormY))      hoverCard = 0;
+        else if (m_layout.dailyCard.Contains(m_mouseNormX, m_mouseNormY))  hoverCard = 1;
+        else if (m_layout.marketCard.Contains(m_mouseNormX, m_mouseNormY)) hoverCard = 2;
+        else if (m_layout.b30Card.Contains(m_mouseNormX, m_mouseNormY))    hoverCard = 3;
+        m_hoveredHubCard = hoverCard;
+    }
+    else
     {
-        if (m_btnMarket) m_btnMarket->Update(dt);
-        if (m_btnDojo)   m_btnDojo->Update(dt);
-        if (m_btnArena)  m_btnArena->Update(dt);
+        m_hoveredHubCard = -1;
     }
 
-    // 编辑器子菜单悬停与按钮更新
     if (m_showEditorMenu)
     {
-        const auto [mx, my] = sakura::core::Input::GetMousePosition();
-        const int total = static_cast<int>(m_customCharts.size());
+        const int total     = static_cast<int>(m_customCharts.size());
         const float rowMaxX = (total > EDITOR_VISIBLE_ROWS)
             ? (EDITOR_ROW_X + EDITOR_ROW_W_SCROLL + 0.006f)
             : (EDITOR_ROW_X + EDITOR_ROW_W_FULL + 0.006f);
@@ -653,8 +1056,7 @@ void SceneMenu::OnUpdate(float dt)
             if (slot >= 0 && slot < EDITOR_VISIBLE_ROWS && inY <= EDITOR_ROW_H)
             {
                 const int idx = m_editorScrollRow + slot;
-                if (idx >= 0 && idx < total)
-                    newHover = idx;
+                if (idx >= 0 && idx < total) newHover = idx;
             }
         }
         if (newHover != m_hoveredEditorRow)
@@ -663,112 +1065,456 @@ void SceneMenu::OnUpdate(float dt)
             if (m_hoveredEditorRow >= 0)
                 sakura::audio::AudioManager::GetInstance().PlayUISFX(sakura::audio::UISFXType::ButtonHover);
         }
-
         if (m_btnEditorOpen)   m_btnEditorOpen->Update(dt);
         if (m_btnEditorNew)    m_btnEditorNew->Update(dt);
         if (m_btnEditorCancel) m_btnEditorCancel->Update(dt);
     }
 
-    // 确认框按钮更新
     if (m_showExitConfirm)
     {
         if (m_btnConfirmYes) m_btnConfirmYes->Update(dt);
-        if (m_btnConfirmNo)  m_btnConfirmNo ->Update(dt);
+        if (m_btnConfirmNo)  m_btnConfirmNo->Update(dt);
+    }
+}
+
+// ── RenderLiveHub ─────────────────────────────────────────────────────────────
+
+void SceneMenu::RenderLiveHub(sakura::core::Renderer& renderer, float breath)
+{
+    const auto& outer = m_layout.liveHubOuter;
+    if (outer.IsEmpty()) return;
+
+    const float hubSlideX = (1.0f - m_anim.hubProgress) * 0.028f;
+    auto shiftRect = [hubSlideX](sakura::core::NormRect r) -> sakura::core::NormRect
+    {
+        r.x += hubSlideX;
+        return r;
+    };
+
+    const sakura::core::Color pink { 246, 178, 206, 255 };
+    const sakura::core::Color gold { 250, 216, 157, 248 };
+    const sakura::core::Color mint { 152, 236, 194, 255 };
+    const sakura::core::Color cyan { 138, 218, 248, 255 };
+    const sakura::core::Color white{ 248, 244, 250, 255 };
+    const sakura::core::Color dim  { 176, 184, 210, 235 };
+
+    const sakura::core::NormRect outerRect = shiftRect(ToNormRect(outer));
+    sakura::ui::VisualStyle::DrawGlassCard(
+        renderer, outerRect,
+        { 18, 24, 48, 186 }, { 10, 14, 28, 214 },
+        { 250, 216, 157, 145 }, { 156, 164, 212, 58 }, 0.020f, 0.50f);
+
+    // Live Hub 琉璃高光折射层（±0.0020f 微视差）
+    {
+        const float sheenDx = m_parallaxX * PARALLAX_SHEEN_AMP;
+        const float sheenDy = m_parallaxY * PARALLAX_SHEEN_AMP;
+        const float inset   = 0.004f;
+        const float sheenW  = outerRect.width * 0.62f;
+        const float sheenH  = std::min(outerRect.height * 0.22f, 0.13f);
+        const float sx      = std::clamp(outerRect.x + outerRect.width * 0.19f + sheenDx,
+                                         outerRect.x + inset,
+                                         std::max(outerRect.x + inset, outerRect.x + outerRect.width - inset - sheenW));
+        const float sy      = std::clamp(outerRect.y + 0.006f + sheenDy,
+                                         outerRect.y + inset,
+                                         std::max(outerRect.y + inset, outerRect.y + outerRect.height - inset - sheenH));
+        renderer.SetBlendMode(sakura::core::BlendMode::Additive);
+        renderer.DrawRoundedGradientRect(
+            { sx, sy, sheenW, sheenH }, 0.014f,
+            { 255, 236, 244, static_cast<uint8_t>(18 + breath * 10.0f) },
+            { 250, 216, 157, static_cast<uint8_t>(14 + breath * 8.0f) },
+            { 246, 178, 206, 0 }, { 138, 218, 248, 0 }, 10, true);
+        renderer.SetBlendMode(sakura::core::BlendMode::Alpha);
+    }
+
+    float minCardY = outer.y + outer.height;
+    for (const auto* sub : { &m_layout.seasonCard, &m_layout.dailyCard, &m_layout.marketCard, &m_layout.b30Card })
+    {
+        if (!sub->IsEmpty()) minCardY = std::min(minCardY, sub->y);
+    }
+    const float innerHeadH = minCardY - outer.y;
+    const float headPadX   = std::clamp(outer.width * 0.036f, 0.014f, 0.022f);
+    const bool  isOnline   = (sakura::net::APIClient::GetInstance().GetStatus() == sakura::net::OnlineStatus::Online);
+    const std::string netLabel = isOnline ? "● 云端实时同步" : "◌ 本地离线就绪";
+    const sakura::core::Color netCol = isOnline ? mint : gold;
+
+    if (innerHeadH >= 0.038f)
+    {
+        const float titleSz  = std::clamp(innerHeadH * 0.42f, 0.0165f, 0.0235f);
+        const float pillH    = std::clamp(innerHeadH * 0.46f, 0.020f, 0.026f);
+        const float pillW    = std::clamp(outer.width * 0.25f, 0.095f, 0.130f);
+        const float pillX    = outerRect.x + outerRect.width - headPadX - pillW;
+        const float maxHeadW = std::max(0.08f, pillX - (outerRect.x + headPadX) - 0.012f);
+        sakura::ui::VisualStyle::DrawTextFit(
+            renderer, m_fontTitle, "樱华实时看板  ·  LIVE HUB",
+            outerRect.x + headPadX, outerRect.y + (innerHeadH - titleSz * 1.18f) * 0.46f,
+            titleSz, maxHeadW, white);
+        sakura::ui::VisualStyle::DrawBadgePill(
+            renderer, { pillX, outerRect.y + (innerHeadH - pillH) * 0.5f, pillW, pillH },
+            netLabel, m_fontSub, std::clamp(pillH * 0.50f, 0.0112f, 0.0132f),
+            { 28, 34, 62, 215 }, netCol.WithAlpha(165), netCol);
+        sakura::ui::VisualStyle::DrawGildedDivider(
+            renderer, outerRect.x + headPadX, outerRect.x + outerRect.width - headPadX,
+            outerRect.y + innerHeadH - 0.004f, 0.66f);
+    }
+
+    auto drawSubCard = [&](const sakura::ui::LayoutRect& card, int cardIdx, sakura::core::Color accentTop)
+    {
+        const bool hovered              = (m_hoveredHubCard == cardIdx);
+        const sakura::core::NormRect cr = shiftRect(ToNormRect(card));
+        sakura::ui::VisualStyle::DrawGlassCard(
+            renderer, cr,
+            hovered ? sakura::core::Color{ 34, 42, 74, 224 } : sakura::core::Color{ 22, 28, 54, 204 },
+            hovered ? sakura::core::Color{ 20, 26, 48, 234 } : sakura::core::Color{ 13, 17, 34, 222 },
+            hovered ? accentTop : accentTop.WithAlpha(148),
+            hovered ? sakura::core::Color{ 246, 178, 206, 112 } : sakura::core::Color{ 132, 144, 192, 54 },
+            0.014f, hovered ? 0.44f : 0.30f);
+        renderer.DrawRoundedGradientRect(
+            { cr.x + 0.0045f, cr.y + cr.height * 0.16f, 0.0028f, cr.height * 0.68f },
+            0.0014f, accentTop, pink, accentTop, pink, 6, true);
+        return cr;
+    };
+
+    auto renderHubBtn = [&](std::unique_ptr<sakura::ui::Button>& btn)
+    {
+        if (!btn) return;
+        const auto orig = btn->GetBounds();
+        btn->SetBounds(shiftRect(orig));
+        btn->Render(renderer);
+        btn->SetBounds(orig);
+    };
+
+    // 1) 赛季排位进度 (seasonCard)
+    if (!m_layout.seasonCard.IsEmpty())
+    {
+        const auto& tier = m_hubData.seasonTier;
+        const sakura::core::Color tierCol{ tier.colorR, tier.colorG, tier.colorB, 255 };
+        const auto cr    = drawSubCard(m_layout.seasonCard, 0, tierCol);
+        const auto btnL  = ComputeSingleCardActionLayout(m_layout.seasonCard);
+        const float padX = std::clamp(cr.width * 0.036f, 0.010f, 0.018f);
+        const float padY = std::clamp(cr.height * 0.090f, 0.008f, 0.014f);
+        const float ix   = cr.x + padX + 0.004f;
+        const float iy   = cr.y + padY;
+        const float iw   = std::max(0.05f, cr.width - 2.0f * padX - 0.004f);
+        const float ih   = std::max(0.04f, cr.height - 2.0f * padY);
+        const bool  wide = (m_layout.seasonCard.width >= m_layout.seasonCard.height * 1.65f);
+
+        const float pillW = std::clamp(iw * (wide ? 0.27f : 0.46f), 0.082f, 0.130f);
+        const float pillH = std::clamp(ih * (wide ? 0.22f : 0.14f), 0.019f, 0.025f);
+        const float pillX = ix + iw - pillW;
+        sakura::ui::VisualStyle::DrawBadgePill(
+            renderer, { pillX, iy, pillW, pillH },
+            "★ " + tier.tierName, m_fontSub, std::clamp(pillH * 0.52f, 0.0112f, 0.0135f),
+            { 34, 28, 58, 224 }, tierCol.WithAlpha(195), tierCol);
+
+        sakura::ui::VisualStyle::DrawTextFit(
+            renderer, m_fontSub, "赛季排位  ·  " + m_hubData.seasonSpec.seasonId,
+            ix, iy + 0.001f, std::clamp(ih * (wide ? 0.175f : 0.110f), 0.0140f, 0.0185f),
+            std::max(0.05f, pillX - ix - 0.008f), gold);
+
+        const bool isMaxTier = (tier.tierIndex >= 5 || tier.nextTierThreshold <= tier.minSP);
+        const int  denomSP   = isMaxTier ? sakura::game::SeasonEngine::kMaxTotalSP : std::max(tier.minSP + 1, tier.nextTierThreshold);
+        const float spRatio  = isMaxTier
+            ? std::clamp(static_cast<float>(m_hubData.seasonEffectiveSP) / static_cast<float>(sakura::game::SeasonEngine::kMaxTotalSP), 0.0f, 1.0f)
+            : std::clamp(static_cast<float>(m_hubData.seasonEffectiveSP - tier.minSP) / static_cast<float>(std::max(1, tier.nextTierThreshold - tier.minSP)), 0.0f, 1.0f);
+
+        const std::string themeLine =
+            (m_hubData.seasonSpec.themeTitle.empty() ? std::string("当季排位课题") : m_hubData.seasonSpec.themeTitle) +
+            "  ·  " + std::to_string(m_hubData.seasonEffectiveSP) + " / " + std::to_string(denomSP) + " SP";
+        const std::string subLine = isMaxTier
+            ? ("极星神乐登顶  ·  课题 " + std::to_string(m_hubData.seasonClearedStages) + "/3")
+            : ("课题 " + std::to_string(m_hubData.seasonClearedStages) + "/3  ·  距「" +
+               tier.nextTierName + "」差 " + std::to_string(std::max(0, tier.spToNextTier)) + " SP");
+
+        const float textW = wide ? std::max(0.06f, (btnL.primary.x + hubSlideX) - ix - 0.012f) : iw;
+        const float midY  = iy + ih * (wide ? 0.33f : 0.25f);
+        const float barY  = iy + ih * (wide ? 0.60f : 0.45f);
+        const float barH  = std::clamp(ih * (wide ? 0.085f : 0.045f), 0.007f, 0.010f);
+        const float subY  = iy + ih * (wide ? 0.73f : 0.54f);
+
+        sakura::ui::VisualStyle::DrawTextFit(
+            renderer, m_fontSub, themeLine, ix, midY,
+            std::clamp(ih * (wide ? 0.165f : 0.105f), 0.0138f, 0.0178f), textW, white);
+        renderer.DrawRoundedRect({ ix, barY, textW, barH }, barH * 0.5f, { 12, 16, 32, 215 }, true);
+        if (spRatio > 0.005f)
+        {
+            renderer.DrawRoundedGradientRect(
+                { ix, barY, std::max(barH, textW * spRatio), barH }, barH * 0.5f,
+                tierCol, gold, tierCol, pink, 6, true);
+        }
+        sakura::ui::VisualStyle::DrawTextFit(
+            renderer, m_fontSub, subLine, ix, subY,
+            std::clamp(ih * (wide ? 0.130f : 0.088f), 0.0118f, 0.0145f), textW, dim);
+        renderHubBtn(m_btnHubSeason);
+    }
+
+    // 2) 今日挑战速启 (dailyCard)
+    if (!m_layout.dailyCard.IsEmpty())
+    {
+        const auto cr    = drawSubCard(m_layout.dailyCard, 1, pink);
+        const auto btnL  = ComputeSingleCardActionLayout(m_layout.dailyCard);
+        const float padX = std::clamp(cr.width * 0.036f, 0.010f, 0.018f);
+        const float padY = std::clamp(cr.height * 0.090f, 0.008f, 0.014f);
+        const float ix   = cr.x + padX + 0.004f;
+        const float iy   = cr.y + padY;
+        const float iw   = std::max(0.05f, cr.width - 2.0f * padX - 0.004f);
+        const float ih   = std::max(0.04f, cr.height - 2.0f * padY);
+        const bool  wide = (m_layout.dailyCard.width >= m_layout.dailyCard.height * 1.65f);
+
+        const std::string diffBadge = sakura::game::FormatDifficultyBadge(m_hubData.dailyDiffName, m_hubData.dailyLevel);
+        const float pillW = std::clamp(iw * (wide ? 0.28f : 0.46f), 0.086f, 0.136f);
+        const float pillH = std::clamp(ih * (wide ? 0.22f : 0.14f), 0.019f, 0.025f);
+        const float pillX = ix + iw - pillW;
+        sakura::ui::VisualStyle::DrawBadgePill(
+            renderer, { pillX, iy, pillW, pillH },
+            diffBadge, m_fontSub, std::clamp(pillH * 0.50f, 0.0110f, 0.0135f),
+            { 54, 34, 68, 224 }, pink.WithAlpha(190), pink);
+
+        sakura::ui::VisualStyle::DrawTextFit(
+            renderer, m_fontSub, "今日挑战  ·  " + m_hubData.dailySpec.dateUtc8,
+            ix, iy + 0.001f, std::clamp(ih * (wide ? 0.175f : 0.110f), 0.0140f, 0.0185f),
+            std::max(0.05f, pillX - ix - 0.008f), pink);
+
+        std::string statusLine;
+        sakura::core::Color statusCol = dim;
+        if (m_hubData.dailyGoalCleared)
+        {
+            statusLine = "★ 已达成课题  ·  PB " + FormatThousandsInt(m_hubData.dailyBestScore) +
+                         " (" + FormatFixedDouble(m_hubData.dailyBestAcc, 2) + "%)";
+            statusCol = mint;
+        }
+        else if (m_hubData.dailyHasPB)
+        {
+            statusLine = "个人最佳 " + FormatThousandsInt(m_hubData.dailyBestScore) +
+                         "  ·  目标 " + FormatThousandsInt(m_hubData.dailySpec.targetScore);
+            statusCol = gold;
+        }
+        else
+        {
+            statusLine = !m_hubData.dailySpec.goalText.empty()
+                ? m_hubData.dailySpec.goalText
+                : ("课题目标 " + FormatThousandsInt(m_hubData.dailySpec.targetScore) + " 分  ·  待首通");
+        }
+
+        const float textW = wide ? std::max(0.06f, (btnL.primary.x + hubSlideX) - ix - 0.012f) : iw;
+        sakura::ui::VisualStyle::DrawTextFit(
+            renderer, m_fontSub, m_hubData.dailyChartTitle, ix, iy + ih * (wide ? 0.37f : 0.28f),
+            std::clamp(ih * (wide ? 0.190f : 0.115f), 0.0148f, 0.0195f), textW, white);
+        sakura::ui::VisualStyle::DrawTextFit(
+            renderer, m_fontSub, statusLine, ix, iy + ih * (wide ? 0.69f : 0.52f),
+            std::clamp(ih * (wide ? 0.138f : 0.090f), 0.0120f, 0.0148f), textW, statusCol);
+        renderHubBtn(m_btnHubDaily);
+    }
+
+    // 3) 社区谱面市场与段位道场 (marketCard)
+    if (!m_layout.marketCard.IsEmpty())
+    {
+        const auto cr    = drawSubCard(m_layout.marketCard, 2, cyan);
+        const auto btnL  = ComputeTwinCardActionLayout(m_layout.marketCard);
+        const float padX = std::clamp(cr.width * 0.036f, 0.010f, 0.018f);
+        const float padY = std::clamp(cr.height * 0.090f, 0.008f, 0.014f);
+        const float ix   = cr.x + padX + 0.004f;
+        const float iy   = cr.y + padY;
+        const float iw   = std::max(0.05f, cr.width - 2.0f * padX - 0.004f);
+        const float ih   = std::max(0.04f, cr.height - 2.0f * padY);
+        const bool  wide = (m_layout.marketCard.width >= m_layout.marketCard.height * 1.65f);
+
+        const std::string countBadge = (m_hubData.onlineMarketTotal > 0)
+            ? ("云端 " + std::to_string(m_hubData.onlineMarketTotal) + " 谱")
+            : ("曲库 " + std::to_string(m_hubData.localChartCount) + " 谱");
+        const float pillW = std::clamp(iw * (wide ? 0.26f : 0.44f), 0.080f, 0.126f);
+        const float pillH = std::clamp(ih * (wide ? 0.22f : 0.14f), 0.019f, 0.025f);
+        const float pillX = ix + iw - pillW;
+        sakura::ui::VisualStyle::DrawBadgePill(
+            renderer, { pillX, iy, pillW, pillH },
+            countBadge, m_fontSub, std::clamp(pillH * 0.50f, 0.0110f, 0.0135f),
+            { 24, 42, 66, 224 }, cyan.WithAlpha(185), cyan);
+
+        sakura::ui::VisualStyle::DrawTextFit(
+            renderer, m_fontSub, "社区谱面市场  ·  樱华道场",
+            ix, iy + 0.001f, std::clamp(ih * (wide ? 0.175f : 0.110f), 0.0140f, 0.0185f),
+            std::max(0.05f, pillX - ix - 0.008f), cyan);
+
+        const std::string spotTitle = m_hubData.spotlightTitle.empty() ? std::string("月夜樱华精选曲库") : m_hubData.spotlightTitle;
+        const std::string spotMain  = m_hubData.hasOnlineSpotlight
+            ? ("焦点：" + spotTitle + "  ·  ★" + FormatFixedDouble(m_hubData.spotlightRating, 1))
+            : ("精选：" + spotTitle + "  ·  自制 " + std::to_string(m_hubData.communityChartCount) + " 首");
+        const std::string spotSub =
+            "谱师 " + (m_hubData.spotlightAuthor.empty() ? std::string("Sakura Atelier") : m_hubData.spotlightAuthor) +
+            "  ·  段位课题 " + std::to_string(m_hubData.clearedCourses) + "/" + std::to_string(m_hubData.totalCourses) + " 通关";
+
+        const float textW = wide ? std::max(0.06f, (btnL.primary.x + hubSlideX) - ix - 0.012f) : iw;
+        sakura::ui::VisualStyle::DrawTextFit(
+            renderer, m_fontSub, spotMain, ix, iy + ih * (wide ? 0.37f : 0.28f),
+            std::clamp(ih * (wide ? 0.178f : 0.110f), 0.0142f, 0.0185f), textW, white);
+        sakura::ui::VisualStyle::DrawTextFit(
+            renderer, m_fontSub, spotSub, ix, iy + ih * (wide ? 0.69f : 0.52f),
+            std::clamp(ih * (wide ? 0.135f : 0.088f), 0.0118f, 0.0146f), textW, dim);
+        renderHubBtn(m_btnHubMarket);
+        renderHubBtn(m_btnHubDojo);
+    }
+
+    // 4) 个人 B30 战力摘要 (b30Card)
+    if (!m_layout.b30Card.IsEmpty())
+    {
+        const auto cr    = drawSubCard(m_layout.b30Card, 3, gold);
+        const auto btnL  = ComputeSingleCardActionLayout(m_layout.b30Card);
+        const float padX = std::clamp(cr.width * 0.036f, 0.010f, 0.018f);
+        const float padY = std::clamp(cr.height * 0.090f, 0.008f, 0.014f);
+        const float ix   = cr.x + padX + 0.004f;
+        const float iy   = cr.y + padY;
+        const float iw   = std::max(0.05f, cr.width - 2.0f * padX - 0.004f);
+        const float ih   = std::max(0.04f, cr.height - 2.0f * padY);
+        const bool  wide = (m_layout.b30Card.width >= m_layout.b30Card.height * 1.65f);
+
+        const sakura::core::Color danCol = m_hubData.hasDanCleared ? gold : dim;
+        const float pillW = std::clamp(iw * (wide ? 0.26f : 0.44f), 0.078f, 0.124f);
+        const float pillH = std::clamp(ih * (wide ? 0.22f : 0.14f), 0.019f, 0.025f);
+        const float pillX = ix + iw - pillW;
+        sakura::ui::VisualStyle::DrawBadgePill(
+            renderer, { pillX, iy, pillW, pillH },
+            "[" + m_hubData.danBadge + "]", m_fontSub, std::clamp(pillH * 0.50f, 0.0110f, 0.0135f),
+            m_hubData.hasDanCleared ? sakura::core::Color{ 58, 40, 68, 228 } : sakura::core::Color{ 28, 34, 58, 205 },
+            danCol.WithAlpha(185), danCol);
+
+        sakura::ui::VisualStyle::DrawTextFit(
+            renderer, m_fontSub, "个人 B30 战力  ·  " + m_hubData.ratingTierName,
+            ix, iy + 0.001f, std::clamp(ih * (wide ? 0.175f : 0.110f), 0.0140f, 0.0185f),
+            std::max(0.05f, pillX - ix - 0.008f), gold);
+
+        const std::string ratingStr = "Sakura Rating ★ " + sakura::game::PPCalculator::FormatRating(m_hubData.displayRating);
+        const std::string b30Sub    = "B30 均值 " + sakura::game::PPCalculator::FormatRating(m_hubData.ratingSummary.b30Avg) +
+                                      "  ·  R10 " + sakura::game::PPCalculator::FormatRating(m_hubData.ratingSummary.r10Avg) +
+                                      "  ·  " + FormatFixedDouble(m_hubData.totalPP, 0) + " PP";
+
+        const float textW = wide ? std::max(0.06f, (btnL.primary.x + hubSlideX) - ix - 0.012f) : iw;
+        sakura::ui::VisualStyle::DrawTextFit(
+            renderer, m_fontTitle, ratingStr, ix, iy + ih * (wide ? 0.36f : 0.27f),
+            std::clamp(ih * (wide ? 0.200f : 0.120f), 0.0155f, 0.0210f), textW, white);
+        sakura::ui::VisualStyle::DrawTextFit(
+            renderer, m_fontSub, b30Sub, ix, iy + ih * (wide ? 0.69f : 0.52f),
+            std::clamp(ih * (wide ? 0.135f : 0.088f), 0.0118f, 0.0146f), textW, dim);
+        renderHubBtn(m_btnHubB30);
     }
 }
 
 // ── OnRender ──────────────────────────────────────────────────────────────────
 void SceneMenu::OnRender(sakura::core::Renderer& renderer)
 {
+    m_screenW = std::max(1, renderer.GetScreenWidth());
+    m_screenH = std::max(1, renderer.GetScreenHeight());
+    ApplyHubLayout();
+
     sakura::ui::VisualStyle::DrawSceneBackground(renderer);
     sakura::ui::VisualStyle::DrawSakuraLandscape(renderer, m_glowPhase);
     if (m_fontTitle == sakura::core::INVALID_HANDLE) return;
 
-    const float aspect = static_cast<float>(renderer.GetScreenHeight()) / std::max(1, renderer.GetScreenWidth());
-    const auto [mx, my] = sakura::core::Input::GetMousePosition();
-    const float parX = (mx - 0.5f) * 0.014f;
-    const float parY = (my - 0.5f) * 0.010f;
+    const float invAspect = static_cast<float>(m_screenH) / static_cast<float>(m_screenW);
+    const float breath    = 0.5f + 0.5f * std::sin(m_glowPhase * 1.8f);
+    const float bgShiftX  = m_parallaxX * PARALLAX_BG_AMP;
+    const float bgShiftY  = m_parallaxY * PARALLAX_BG_AMP;
+    const float mgShiftX  = m_parallaxX * PARALLAX_MG_AMP;
+    const float mgShiftY  = m_parallaxY * PARALLAX_MG_AMP;
 
-    // ── 右侧月夜樱纹星盘与律动光环 ────────────────────────────────────────────
-    const float crestCX = 0.72f + parX;
-    const float crestCY = 0.45f + parY;
-    const float breath  = 0.5f + 0.5f * std::sin(m_glowPhase * 1.8f);
+    // 夜空与远山月晕层微视差 (±0.0065f)
+    renderer.SetBlendMode(sakura::core::BlendMode::Additive);
+    renderer.DrawRadialGradient(
+        0.74f + bgShiftX, 0.25f + bgShiftY, 0.34f, 0.25f,
+        { 250, 210, 186, static_cast<uint8_t>(26 + breath * 12.0f) }, { 250, 210, 186, 0 }, 48);
+    renderer.DrawRadialGradient(
+        0.24f + bgShiftX, 0.78f + bgShiftY, 0.38f, 0.28f,
+        { 118, 142, 224, static_cast<uint8_t>(22 + breath * 10.0f) }, { 118, 142, 224, 0 }, 48);
+    renderer.SetBlendMode(sakura::core::BlendMode::Alpha);
+
+    // 中景樱纹星盘与律动光环 (±0.0035f)
+    const float crestCX = (m_layout.liveHubOuter.IsEmpty()
+        ? 0.70f : (m_layout.liveHubOuter.x + m_layout.liveHubOuter.width * 0.52f)) + mgShiftX;
+    const float crestCY = (m_layout.liveHubOuter.IsEmpty()
+        ? 0.48f : (m_layout.liveHubOuter.y + m_layout.liveHubOuter.height * 0.48f)) + mgShiftY;
 
     renderer.SetBlendMode(sakura::core::BlendMode::Additive);
     renderer.DrawRadialGradient(
         crestCX, crestCY, 0.24f + breath * 0.02f, 0.24f + breath * 0.02f,
-        { 246, 172, 200, static_cast<uint8_t>(48 + breath * 22.0f) }, { 246, 172, 200, 0 }, 48);
+        { 246, 172, 200, static_cast<uint8_t>(36 + breath * 16.0f) }, { 246, 172, 200, 0 }, 48);
     renderer.SetBlendMode(sakura::core::BlendMode::Alpha);
 
     sakura::audio::AudioVisualizer::GetInstance().RenderCircle(
-        renderer, crestCX, crestCY, 0.145f, { 246, 178, 206, 210 }, 0.72f);
-
-    renderer.DrawCircleOutline(crestCX, crestCY, 0.185f, { 250, 216, 157, 72 }, 0.0011f, 72);
-    renderer.DrawArc(crestCX, crestCY, 0.205f, m_glowPhase * 18.0f, m_glowPhase * 18.0f + 135.0f,
-                     { 250, 216, 157, 130 }, 0.0018f, 48);
-    renderer.DrawArc(crestCX, crestCY, 0.205f, m_glowPhase * 18.0f + 180.0f, m_glowPhase * 18.0f + 315.0f,
-                     { 246, 172, 200, 125 }, 0.0018f, 48);
+        renderer, crestCX, crestCY, 0.148f, { 246, 178, 206, 148 }, 0.60f);
+    renderer.DrawCircleOutline(crestCX, crestCY, 0.188f, { 250, 216, 157, 54 }, 0.0010f, 72);
 
     const auto crestTex = sakura::ui::VisualStyle::GetSakuraCrestTexture();
     if (crestTex != sakura::core::INVALID_HANDLE)
     {
-        const float s = 0.21f * (0.98f + 0.03f * breath);
-        const float w = s * aspect;
+        const float s = 0.20f * (0.98f + 0.03f * breath);
+        const float w = s * invAspect;
         renderer.DrawSprite(crestTex, { crestCX - w * 0.5f, crestCY - s * 0.5f, w, s },
-                            m_glowPhase * 7.5f, sakura::core::Color::White, 0.94f);
+                            m_glowPhase * 7.5f, sakura::core::Color::White, 0.48f);
     }
-
-    // 右下角磨砂琉璃双模说明铭牌
-    sakura::ui::VisualStyle::DrawGlassCard(
-        renderer,
-        { 0.585f + parX * 0.5f, 0.735f + parY * 0.5f, 0.27f, 0.125f },
-        { 22, 28, 52, 188 }, { 14, 18, 36, 208 },
-        { 250, 216, 157, 145 }, { 164, 154, 212, 58 },
-        0.015f, 0.42f);
 
     const auto pink = sakura::core::Color{ 246, 178, 206, 255 };
     const auto gold = sakura::core::Color{ 250, 216, 157, 245 };
     const auto dim  = sakura::core::Color{ 176, 184, 210, 235 };
-    renderer.DrawText(m_fontSub, "4 KEYS  +  MOUSE  HYBRID", 0.72f + parX * 0.5f, 0.758f + parY * 0.5f, 0.019f, gold, sakura::core::TextAlign::Center);
-    sakura::ui::VisualStyle::DrawGildedDivider(renderer, 0.625f + parX * 0.5f, 0.815f + parX * 0.5f, 0.795f + parY * 0.5f, 0.55f);
-    renderer.DrawText(m_fontSub, "左手键盘落键 · 右手丝滑轨迹", 0.72f + parX * 0.5f, 0.810f + parY * 0.5f, 0.021f, dim, sakura::core::TextAlign::Center);
 
-    // ── 左侧导航磨砂底座与主标题 ─────────────────────────────────────────────
-    const float titleX = TITLE_X + m_anim.titleOffsetX;
-    sakura::ui::VisualStyle::DrawGlassCard(
-        renderer,
-        { 0.052f, 0.088f, 0.345f, 0.835f },
-        { 18, 24, 46, 168 }, { 10, 14, 28, 196 },
-        { 250, 216, 157, 128 }, { 154, 162, 206, 48 },
-        0.020f, 0.48f);
+    // ── 左侧品牌区 (brandHeader) 与导航列 (navColumn) ─────────────────────────
+    const auto& brand = m_layout.brandHeader;
+    const auto& nav   = m_layout.navColumn;
+    if (!brand.IsEmpty() && !nav.IsEmpty())
+    {
+        const float lx = std::min(brand.x, nav.x);
+        const float ly = brand.y;
+        const float lr = std::max(brand.x + brand.width, nav.x + nav.width);
+        const float lb = nav.y + nav.height;
+        sakura::ui::VisualStyle::DrawGlassCard(
+            renderer, { lx, ly, lr - lx, lb - ly },
+            { 18, 24, 46, 168 }, { 10, 14, 28, 196 },
+            { 250, 216, 157, 128 }, { 154, 162, 206, 48 }, 0.020f, 0.46f);
+    }
 
-    sakura::ui::VisualStyle::DrawBadgePill(
-        renderer,
-        { titleX, 0.115f, 0.215f, 0.032f },
-        "A DUAL RHYTHM JOURNEY",
-        m_fontSub, 0.015f,
-        { 46, 34, 66, 195 }, { 250, 216, 157, 145 }, gold);
+    if (!brand.IsEmpty())
+    {
+        const float padX   = std::clamp(brand.width * 0.055f, 0.012f, 0.022f);
+        const float titleX = brand.x + padX + m_anim.titleOffsetX;
+        const float maxW   = std::max(0.10f, brand.width - 2.0f * padX);
+        const float pillH  = std::clamp(brand.height * 0.14f, 0.022f, 0.030f);
+        const float pillW  = std::min(maxW * 0.78f, 0.215f);
+        const float pillY  = brand.y + brand.height * 0.05f;
 
-    renderer.SetBlendMode(sakura::core::BlendMode::Additive);
-    renderer.DrawRadialGradient(
-        titleX + 0.12f, TITLE_Y + 0.055f, 0.15f, 0.09f,
-        { 246, 172, 200, static_cast<uint8_t>(36 + breath * 22.0f) }, { 246, 172, 200, 0 }, 36);
-    renderer.SetBlendMode(sakura::core::BlendMode::Alpha);
+        sakura::ui::VisualStyle::DrawBadgePill(
+            renderer, { titleX, pillY, pillW, pillH },
+            "A DUAL RHYTHM JOURNEY", m_fontSub, std::clamp(pillH * 0.46f, 0.0120f, 0.0148f),
+            { 46, 34, 66, 195 }, { 250, 216, 157, 145 }, gold);
 
-    renderer.DrawText(m_fontTitle, "Sakura", titleX, TITLE_Y - 0.008f, 0.098f, { 250, 244, 248, 255 });
-    renderer.DrawText(m_fontTitle, "樱", titleX + 0.236f, TITLE_Y + 0.015f, 0.068f, pink);
-    sakura::ui::VisualStyle::DrawGildedDivider(renderer, titleX, titleX + 0.29f, 0.308f, 0.78f);
-    renderer.DrawText(m_fontSub, "月华琉璃，指尖落樱成诗。", titleX, 0.324f, 0.021f, dim);
+        const float mainY    = brand.y + brand.height * 0.24f;
+        const float mainFont = std::clamp(brand.height * 0.36f, 0.048f, 0.086f);
+        const float cnFont   = mainFont * 0.68f;
 
-    // ── 按钮（错落阶梯感 + 鎏金键盘焦点指示）────────────────────────────────
+        renderer.SetBlendMode(sakura::core::BlendMode::Additive);
+        renderer.DrawRadialGradient(
+            titleX + maxW * 0.36f, mainY + mainFont * 0.55f, 0.14f, 0.08f,
+            { 246, 172, 200, static_cast<uint8_t>(34 + breath * 20.0f) }, { 246, 172, 200, 0 }, 36);
+        renderer.SetBlendMode(sakura::core::BlendMode::Alpha);
+
+        const float cnW        = std::max(cnFont * invAspect, renderer.MeasureTextWidth(m_fontTitle, "樱", cnFont));
+        const float sakuraMaxW = std::max(0.06f, maxW - cnW - 0.014f);
+        const float sakuraW    = renderer.MeasureTextWidth(m_fontTitle, "Sakura", mainFont);
+        sakura::ui::VisualStyle::DrawTextFit(
+            renderer, m_fontTitle, "Sakura", titleX, mainY, mainFont, sakuraMaxW, { 250, 244, 248, 255 });
+        const float cnX = titleX + std::min(sakuraW, sakuraMaxW) + 0.010f;
+        renderer.DrawText(m_fontTitle, "樱", cnX, mainY + (mainFont - cnFont) * 0.55f, cnFont, pink);
+
+        const float divY = brand.y + brand.height * 0.73f;
+        sakura::ui::VisualStyle::DrawGildedDivider(renderer, titleX, titleX + maxW, divY, 0.78f);
+        sakura::ui::VisualStyle::DrawTextFit(
+            renderer, m_fontSub, "左手键盘落键 · 右手丝滑轨迹 · 月华落樱成诗",
+            titleX, brand.y + brand.height * 0.79f,
+            std::clamp(brand.height * 0.095f, 0.0145f, 0.0200f), maxW, dim);
+    }
+
     for (int i = 0; i < BUTTON_COUNT; ++i)
     {
         if (!m_buttons[i]) continue;
-
-        auto origBounds = m_buttons[i]->GetBounds();
+        const auto origBounds             = m_buttons[i]->GetBounds();
         sakura::core::NormRect animBounds = origBounds;
-        animBounds.x = origBounds.x + m_anim.btnOffsetX[i] + (i % 2 == 1 ? 0.006f : 0.0f);
-
+        animBounds.x += m_anim.btnOffsetX[i];
         if (animBounds.x + animBounds.width < 0.0f) continue;
 
         m_buttons[i]->SetBounds(animBounds);
@@ -776,53 +1522,50 @@ void SceneMenu::OnRender(sakura::core::Renderer& renderer)
         if (i == m_keyboardFocus)
         {
             renderer.DrawRoundedGradientRect(
-                { animBounds.x - 0.009f, animBounds.y + 0.010f, 0.0034f, animBounds.height - 0.020f },
-                0.0017f, gold, pink, gold, pink, 6, true);
+                { animBounds.x - 0.008f, animBounds.y + animBounds.height * 0.18f,
+                  0.0032f, animBounds.height * 0.64f },
+                0.0016f, gold, pink, gold, pink, 6, true);
         }
         m_buttons[i]->SetBounds(origBounds);
     }
 
-    renderer.DrawText(m_fontSub, "↑ ↓ 选择   ·   Enter 确认   ·   Esc 退出", 0.075f, 0.876f, 0.016f, dim);
+    // ── 右侧统一月夜琉璃「樱华实时看板 (Live Hub)」───────────────────────────
+    RenderLiveHub(renderer, breath);
 
     // ── 三层景深樱瓣与点击涟漪 ───────────────────────────────────────────────
     m_particles.Render(renderer);
     for (const auto& ring : m_clickRings)
     {
-        const float rt = std::clamp(ring.timer / 0.4f, 0.0f, 1.0f);
-        const float rad = 0.008f + sakura::utils::EaseOutCubic(rt) * 0.045f;
+        const float rt   = std::clamp(ring.timer / 0.4f, 0.0f, 1.0f);
+        const float rad  = 0.008f + sakura::utils::EaseOutCubic(rt) * 0.045f;
         const uint8_t ra = static_cast<uint8_t>((1.0f - rt) * 195.0f);
         renderer.DrawRingGradient(ring.x, ring.y, rad * 0.78f, rad, { 250, 216, 157, ra }, { 246, 172, 200, 0 }, 40);
     }
 
-    // ── 版本号与右上在线功能入口 ───────────────────────────────────────────────
-    renderer.DrawText(m_fontSub, "v" SAKURA_VERSION_STRING "  ·  LUMINOUS GLASS EDITION",
-        0.075f, 0.948f, 0.015f,
-        sakura::core::Color{ 208, 212, 232, 168 },
-        sakura::core::TextAlign::Left);
-    if (m_btnMarket)         m_btnMarket->Render(renderer);
-    if (m_btnDojo)           m_btnDojo->Render(renderer);
-    if (m_btnArena)          m_btnArena->Render(renderer);
+    // ── 底部版本与操作栏 (footerBar) ─────────────────────────────────────────
+    if (!m_layout.footerBar.IsEmpty())
     {
-        const auto sSpec  = sakura::game::SeasonEngine::ComputeSeasonSpec();
-        const auto localS = sakura::game::SeasonEngine::ComputeLocalStanding(
-            sSpec, sakura::data::Database::GetInstance().GetAllBestScores());
-        int effSP = localS.totalSP;
-        auto& cfg = sakura::core::Config::GetInstance();
-        if (cfg.Get<std::string>("online.season_id", "") == sSpec.seasonId)
-            effSP = std::max(effSP, cfg.Get<int>("online.season_total_sp", 0));
-        const auto tierInfo = sakura::game::SeasonEngine::EvaluateTier(effSP);
-        const sakura::core::Color tCol{ tierInfo.colorR, tierInfo.colorG, tierInfo.colorB, 255 };
-        sakura::ui::VisualStyle::DrawBadgePill(
-            renderer,
-            { 0.695f, 0.238f, 0.253f, 0.030f },
-            "★ 赛季 " + sSpec.seasonId + " · 「" + tierInfo.tierName + "」 " + std::to_string(effSP) + " SP",
-            m_fontSub, 0.0128f,
-            { 30, 26, 56, 215 }, tCol.WithAlpha(185), tCol);
+        const auto& fb   = m_layout.footerBar;
+        const float padX = std::min(0.010f, fb.width * 0.04f);
+        const float maxW = std::max(0.08f, fb.width - 2.0f * padX);
+        const float fKey = std::clamp(fb.height * 0.30f, 0.0125f, 0.0150f);
+        const float fVer = std::clamp(fb.height * 0.28f, 0.0120f, 0.0145f);
+        sakura::ui::VisualStyle::DrawTextFit(
+            renderer, m_fontSub,
+            "↑ ↓ 选择   ·   Enter 确认   ·   Esc 退出",
+            fb.x + padX, fb.y + fb.height * 0.06f, fKey, maxW,
+            sakura::core::Color{ 176, 184, 210, 212 });
+        sakura::ui::VisualStyle::DrawTextFit(
+            renderer, m_fontSub,
+            "v" SAKURA_VERSION_STRING "  ·  LUMINOUS GLASS EDITION",
+            fb.x + padX, fb.y + fb.height * 0.54f, fVer, maxW,
+            sakura::core::Color{ 208, 212, 232, 172 });
     }
 
     // ── 编辑器子菜单 ──────────────────────────────────────────────────────────
     if (m_showEditorMenu)
     {
+        const auto [mx, my] = sakura::core::Input::GetMousePosition();
         sakura::ui::VisualStyle::DrawScrim(renderer, 0.68f);
         sakura::ui::VisualStyle::DrawGlassCard(
             renderer, EDITOR_MODAL_RECT,
@@ -1105,15 +1848,35 @@ void SceneMenu::OnRender(sakura::core::Renderer& renderer)
 
 void SceneMenu::OnEvent(const SDL_Event& event)
 {
+    if (event.type == SDL_EVENT_WINDOW_RESIZED || event.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED)
+    {
+        if (event.window.data1 > 0 && event.window.data2 > 0)
+        {
+            m_screenW = event.window.data1;
+            m_screenH = event.window.data2;
+            ApplyHubLayout();
+        }
+    }
+
+    if (event.type == SDL_EVENT_MOUSE_MOTION || event.type == SDL_EVENT_MOUSE_BUTTON_DOWN)
+    {
+        const auto [mx, my] = sakura::core::Input::GetMousePosition();
+        m_mouseNormX        = std::clamp(mx, 0.0f, 1.0f);
+        m_mouseNormY        = std::clamp(my, 0.0f, 1.0f);
+    }
+
     // 鼠标点击全局特效
     if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN && event.button.button == SDL_BUTTON_LEFT)
     {
-        auto [mx, my] = sakura::core::Input::GetMousePosition();
-        m_clickRings.push_back({mx, my, 0.0f});
+        const auto [mx, my] = sakura::core::Input::GetMousePosition();
+        m_clickRings.push_back({ mx, my, 0.0f });
         auto cfg = sakura::effects::ParticlePresets::ClickSpark();
         m_particles.Emit(mx, my, 5, cfg);
     }
+
     if (m_topBar && m_topBar->HandleEvent(event))
+        return;
+    if (m_topBar && m_topBar->IsDrawerOpen())
         return;
 
     // 编辑器子菜单优先
@@ -1282,41 +2045,90 @@ void SceneMenu::OnEvent(const SDL_Event& event)
         return;
     }
 
-    // ESC → 显示退出确认框
+    // 键盘焦点与 ESC 退出确认
     if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat)
     {
-        if (event.key.scancode == SDL_SCANCODE_UP) { m_keyboardFocus = (m_keyboardFocus + BUTTON_COUNT - 1) % BUTTON_COUNT; return; }
-        if (event.key.scancode == SDL_SCANCODE_DOWN || event.key.scancode == SDL_SCANCODE_TAB) { m_keyboardFocus = (m_keyboardFocus + 1) % BUTTON_COUNT; return; }
-        if (event.key.scancode == SDL_SCANCODE_RETURN || event.key.scancode == SDL_SCANCODE_SPACE) { m_buttons[m_keyboardFocus]->Activate(); return; }
+        if (event.key.scancode == SDL_SCANCODE_UP)
+        {
+            m_keyboardFocus = (m_keyboardFocus + BUTTON_COUNT - 1) % BUTTON_COUNT;
+            return;
+        }
+        if (event.key.scancode == SDL_SCANCODE_DOWN || event.key.scancode == SDL_SCANCODE_TAB)
+        {
+            m_keyboardFocus = (m_keyboardFocus + 1) % BUTTON_COUNT;
+            return;
+        }
+        if (event.key.scancode == SDL_SCANCODE_RETURN ||
+            event.key.scancode == SDL_SCANCODE_KP_ENTER ||
+            event.key.scancode == SDL_SCANCODE_SPACE)
+        {
+            if (m_buttons[m_keyboardFocus])
+                m_buttons[m_keyboardFocus]->Activate();
+            return;
+        }
     }
-    if (event.type == SDL_EVENT_KEY_DOWN &&
-        event.key.scancode == SDL_SCANCODE_ESCAPE)
+    if (event.type == SDL_EVENT_KEY_DOWN && event.key.scancode == SDL_SCANCODE_ESCAPE)
     {
         m_showExitConfirm = true;
         return;
     }
 
-    if (m_btnMarket && m_btnMarket->HandleEvent(event))
-        return;
-    if (m_btnDojo && m_btnDojo->HandleEvent(event))
-        return;
-    if (m_btnArena && m_btnArena->HandleEvent(event))
-        return;
+    // Live Hub 交互按钮命中测试（同步进场滑入偏移）
+    const float hubSlideX = (1.0f - m_anim.hubProgress) * 0.028f;
+    auto dispatchHubBtn = [&](std::unique_ptr<sakura::ui::Button>& btn) -> bool
+    {
+        if (!btn) return false;
+        const auto orig             = btn->GetBounds();
+        sakura::core::NormRect anim = orig;
+        anim.x += hubSlideX;
+        btn->SetBounds(anim);
+        const bool handled = btn->HandleEvent(event);
+        btn->SetBounds(orig);
+        return handled;
+    };
 
-    // 分发给按钮（带当前 X 偏移做命中测试）
+    if (dispatchHubBtn(m_btnHubSeason)) return;
+    if (dispatchHubBtn(m_btnHubDaily))  return;
+    if (dispatchHubBtn(m_btnHubMarket)) return;
+    if (dispatchHubBtn(m_btnHubDojo))   return;
+    if (dispatchHubBtn(m_btnHubB30))    return;
+
+    // Live Hub 子卡片整体点击直达
+    if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN && event.button.button == SDL_BUTTON_LEFT)
+    {
+        const auto [mx, my] = sakura::core::Input::GetMousePosition();
+        const float hitX    = mx - hubSlideX;
+        if (m_layout.b30Card.Contains(hitX, my))
+        {
+            sakura::audio::AudioManager::GetInstance().PlayUISFX(sakura::audio::UISFXType::ButtonClick);
+            m_manager.SwitchScene(std::make_unique<SceneStats>(m_manager), TransitionType::SilkShutter, 0.42f);
+            return;
+        }
+        if (m_layout.seasonCard.Contains(hitX, my))
+        {
+            sakura::audio::AudioManager::GetInstance().PlayUISFX(sakura::audio::UISFXType::ButtonClick);
+            m_manager.SwitchScene(std::make_unique<SceneArena>(m_manager), TransitionType::SakuraSweep, 0.42f);
+            return;
+        }
+        if (m_layout.dailyCard.Contains(hitX, my))
+        {
+            sakura::audio::AudioManager::GetInstance().PlayUISFX(sakura::audio::UISFXType::ButtonClick);
+            LaunchDailyChallenge();
+            return;
+        }
+    }
+
+    // 分发给左侧 6 枚主导航按钮（带当前滑入偏移做命中测试）
     for (int i = 0; i < BUTTON_COUNT; ++i)
     {
         if (!m_buttons[i]) continue;
-
-        // 临时应用偏移
-        auto origBounds = m_buttons[i]->GetBounds();
+        const auto origBounds             = m_buttons[i]->GetBounds();
         sakura::core::NormRect animBounds = origBounds;
-        animBounds.x = origBounds.x + m_anim.btnOffsetX[i] + (i % 2 == 1 ? 0.006f : 0.0f);
-
+        animBounds.x += m_anim.btnOffsetX[i];
         m_buttons[i]->SetBounds(animBounds);
-        m_buttons[i]->HandleEvent(event);
-
+        const bool handled = m_buttons[i]->HandleEvent(event);
         m_buttons[i]->SetBounds(origBounds);
+        if (handled) return;
     }
 }
 

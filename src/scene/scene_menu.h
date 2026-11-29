@@ -7,7 +7,11 @@
 #include "core/renderer.h"
 #include "core/resource_manager.h"
 #include "game/chart.h"
+#include "game/course.h"
+#include "game/pp_calculator.h"
+#include "game/season.h"
 #include "ui/button.h"
+#include "ui/scroll_layout_math.h"
 #include "ui/top_bar.h"
 #include "effects/particle_system.h"
 #include "effects/glow.h"
@@ -20,14 +24,7 @@
 namespace sakura::scene
 {
 
-// SceneMenu — 主菜单
-// 布局（归一化，不对称排布）：
-//   标题  "Sakura-樱"           (0.1, 0.15, size=0.08, 左对齐)
-//   副标题 "Mixed-Mode Rhythm…" (0.1, 0.24, size=0.025)
-//   按钮区：宽0.25, 高0.050, X=0.1, 从 y=0.35 开始依次排列
-//   版本号 (0.1, 0.95)
-//
-// 入场动画：标题从左侧滑入(0.3s), 按钮依次从左往右滑入(间隔0.1s)
+// SceneMenu — 主菜单（v3.4.0 月夜琉璃「樱华实时看板 Live Hub」与多层景深微视差）
 class SceneMenu final : public Scene
 {
 public:
@@ -40,63 +37,54 @@ public:
     void OnEvent(const SDL_Event& event) override;
 
 private:
-    SceneManager& m_manager;
+    SceneManager&         m_manager;
+    std::shared_ptr<bool> m_alive = std::make_shared<bool>(true);
 
     // 字体
-    sakura::core::FontHandle m_fontTitle   = sakura::core::INVALID_HANDLE;
-    sakura::core::FontHandle m_fontSub     = sakura::core::INVALID_HANDLE;
-    sakura::core::FontHandle m_fontButton  = sakura::core::INVALID_HANDLE;
+    sakura::core::FontHandle m_fontTitle  = sakura::core::INVALID_HANDLE;
+    sakura::core::FontHandle m_fontSub    = sakura::core::INVALID_HANDLE;
+    sakura::core::FontHandle m_fontButton = sakura::core::INVALID_HANDLE;
 
-    // 按钮组（开始/教程/统计/谱面编辑器/设置/退出）
+    // 跨宽高比动态布局
+    int                       m_screenW = 1600;
+    int                       m_screenH = 900;
+    sakura::ui::MenuHubLayout m_layout{};
+
+    // 左侧导航按钮组（开始/教程/统计/谱面编辑器/设置/退出）
     static constexpr int BUTTON_COUNT = 6;
     std::array<std::unique_ptr<sakura::ui::Button>, BUTTON_COUNT> m_buttons;
-
-    // 按钮位置
-    static constexpr float BTN_X     = 0.075f;
-    static constexpr float BTN_W     = 0.29f;
-    static constexpr float BTN_H     = 0.055f;
-    static constexpr float BTN_GAP   = 0.068f;          // 每个按钮的 Y 间距
-    static constexpr float BTN_Y0    = 0.405f;           // 第一个按钮 Y
 
     // ── 入场动画 ──────────────────────────────────────────────────────────────
     struct EnterAnim
     {
-        // 标题从左侧 -0.15 滑到目标 X（0.10）
-        float titleOffsetX = -0.15f;   // 当前偏移（0 = 到位）
-        float titleTimer   = 0.0f;     // 到达时间计时器
-        static constexpr float TITLE_DURATION = 0.3f;
+        float titleOffsetX = -0.15f;
+        float titleTimer   = 0.0f;
+        static constexpr float TITLE_DURATION = 0.30f;
 
-        // 每个按钮从左侧滑入（初始 X 偏移 -0.25，向右滑到目标）
         std::array<float, BUTTON_COUNT> btnOffsetX = {
             -0.25f, -0.25f, -0.25f, -0.25f, -0.25f, -0.25f
         };
-        std::array<float, BUTTON_COUNT> btnTimers  = {
-            0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f
-        };
-        static constexpr float BTN_DURATION = 0.32f;   // 每个按钮动画时长
-        static constexpr float BTN_STAGGER  = 0.08f;   // 按钮启动间隔
+        static constexpr float BTN_DURATION = 0.32f;
+        static constexpr float BTN_STAGGER  = 0.08f;
 
-        bool done = false;   // 动画是否全部完成
+        float hubProgress = 0.0f;
+        static constexpr float HUB_DURATION = 0.48f;
+
+        bool done = false;
     } m_anim;
 
-    float m_enterTimer = 0.0f;   // 进场总计时
-    int m_keyboardFocus = 0;
-
-    // 目标 X/Y 坐标
-    static constexpr float TITLE_X = 0.075f;
-    static constexpr float TITLE_Y = 0.18f;
+    float m_enterTimer    = 0.0f;
+    int   m_keyboardFocus = 0;
 
     // ── 谱面编辑器子菜单 ───────────────────────────────────────────────────────
     bool m_showEditorMenu = false;
-    std::unique_ptr<sakura::ui::Button> m_btnEditorOpen;   // 打开已有谱面
-    std::unique_ptr<sakura::ui::Button> m_btnEditorNew;    // 新建谱面
-    std::unique_ptr<sakura::ui::Button> m_btnEditorCancel; // 取消
+    std::unique_ptr<sakura::ui::Button> m_btnEditorOpen;
+    std::unique_ptr<sakura::ui::Button> m_btnEditorNew;
+    std::unique_ptr<sakura::ui::Button> m_btnEditorCancel;
 
-    // 编辑器谱面扫描根目录（与选歌场景保持一致）
     static constexpr const char* CUSTOM_CHARTS_PATH = "resources/charts/";
     static constexpr int EDITOR_VISIBLE_ROWS = 5;
 
-    // 可编辑谱面列表（打开面板时扫描，自制谱优先）
     struct ChartEntry
     {
         std::string id;
@@ -109,29 +97,81 @@ private:
         std::vector<sakura::game::DifficultyInfo> difficulties;
     };
     std::vector<ChartEntry> m_customCharts;
-    int   m_selectedChartIdx      = -1;   // 选中的谱面索引
-    int   m_selectedEditorDiffIdx = 0;    // 当前选中谱面的难度索引
-    int   m_editorScrollRow       = 0;    // 列表顶部起始行
-    int   m_hoveredEditorRow      = -1;   // 鼠标悬停的谱面索引
-    float m_editorWheelAccum      = 0.0f; // 滚轮/触控板增量累计
+    int   m_selectedChartIdx      = -1;
+    int   m_selectedEditorDiffIdx = 0;
+    int   m_editorScrollRow       = 0;
+    int   m_hoveredEditorRow      = -1;
+    float m_editorWheelAccum      = 0.0f;
     bool  m_draggingEditorScroll  = false;
 
-    // ── 全局顶栏与在线功能快捷入口 ─────────────────────────────────────────────
+    // ── 全局顶栏与「樱华实时看板 (Live Hub)」──────────────────────────────────
     std::unique_ptr<sakura::ui::TopBar> m_topBar;
-    std::unique_ptr<sakura::ui::Button> m_btnMarket;
-    std::unique_ptr<sakura::ui::Button> m_btnDojo;
-    std::unique_ptr<sakura::ui::Button> m_btnArena;
+    bool                                m_wasDrawerOpen  = false;
+    int                                 m_hoveredHubCard = -1;
+
+    std::unique_ptr<sakura::ui::Button> m_btnHubSeason;
+    std::unique_ptr<sakura::ui::Button> m_btnHubDaily;
+    std::unique_ptr<sakura::ui::Button> m_btnHubMarket;
+    std::unique_ptr<sakura::ui::Button> m_btnHubDojo;
+    std::unique_ptr<sakura::ui::Button> m_btnHubB30;
+
+    struct LiveHubData
+    {
+        sakura::game::SeasonSpec         seasonSpec{};
+        sakura::game::SeasonStanding     seasonStanding{};
+        sakura::game::SeasonTierInfo     seasonTier{};
+        int                              seasonEffectiveSP   = 0;
+        int                              seasonClearedStages = 0;
+
+        sakura::game::DailyChallengeSpec dailySpec{};
+        std::string                      dailyChartId;
+        std::string                      dailyChartTitle;
+        std::string                      dailyDiffName;
+        int                              dailyDiffIdx     = 0;
+        float                            dailyLevel       = 1.0f;
+        bool                             dailyHasPB       = false;
+        bool                             dailyGoalCleared = false;
+        int                              dailyBestScore   = 0;
+        float                            dailyBestAcc     = 0.0f;
+
+        int                              localChartCount     = 0;
+        int                              communityChartCount = 0;
+        int                              onlineMarketTotal   = 0;
+        bool                             hasOnlineSpotlight  = false;
+        std::string                      spotlightTitle;
+        std::string                      spotlightAuthor;
+        double                           spotlightRating     = 0.0;
+        int                              clearedCourses      = 0;
+        int                              totalCourses        = 6;
+
+        sakura::game::RatingSummary      ratingSummary{};
+        double                           displayRating  = 0.0;
+        double                           totalPP        = 0.0;
+        std::string                      ratingTierName = "青樱 · Bud";
+        std::string                      danBadge       = "未段位";
+        bool                             hasDanCleared  = false;
+    } m_hubData;
 
     // ── 退出确认对话框 ─────────────────────────────────────────────────────────
     bool m_showExitConfirm = false;
     std::unique_ptr<sakura::ui::Button> m_btnConfirmYes;
     std::unique_ptr<sakura::ui::Button> m_btnConfirmNo;
 
+    // ── 多层鼠标微视差（graphics.reduced_motion 感知）─────────────────────────
+    float m_mouseNormX = 0.5f;
+    float m_mouseNormY = 0.5f;
+    float m_parallaxX  = 0.0f;
+    float m_parallaxY  = 0.0f;
+
     // 内部工具
     void SetupButtons();
     void SetupConfirmButtons();
     void SetupEditorMenuButtons();
-    void SetupOnlineEntryButtons();
+    void SetupLiveHubButtons();
+    void RefreshLiveHubData();
+    void ApplyHubLayout();
+    void LaunchDailyChallenge();
+    void RenderLiveHub(sakura::core::Renderer& renderer, float breath);
     void ScanCustomCharts();
     void SelectEditorChart(int idx, bool ensureVisible = true);
     void ScrollEditorListBy(int deltaRows);
@@ -141,16 +181,17 @@ private:
 
     // ── 视觉特效 ─────────────────────────────────────────────────────────────
     sakura::effects::ParticleSystem m_particles;
-    int   m_sakuraPetalEmitterFG = -1; // 前景樱花
-    int   m_sakuraPetalEmitterMG = -1; // 中景樱花
-    int   m_sakuraPetalEmitterBG = -1; // 远景樱花
-    int   m_bgFloatEmitter     = -1;   // 背景微粒发射器 ID
-    float m_glowPhase          = 0.0f; // 标题发光脉冲相位（随时间递增）
+    int   m_sakuraPetalEmitterFG = -1;
+    int   m_sakuraPetalEmitterMG = -1;
+    int   m_sakuraPetalEmitterBG = -1;
+    int   m_bgFloatEmitter       = -1;
+    float m_glowPhase            = 0.0f;
 
-    // 鼠标点击光环特效（多个光环支持）
-    struct ClickRing { 
-        float x, y; 
-        float timer; // 存活时间
+    struct ClickRing
+    {
+        float x     = 0.0f;
+        float y     = 0.0f;
+        float timer = 0.0f;
     };
     std::vector<ClickRing> m_clickRings;
 };

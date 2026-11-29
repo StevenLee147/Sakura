@@ -15,6 +15,7 @@
 #include "game/chart_converter.h"
 #include "game/chart_loader.h"
 #include "game/chart_utils.h"
+#include "game/pp_calculator.h"
 #include "game/replay.h"
 #include "data/database.h"
 #include "ui/visual_style.h"
@@ -23,286 +24,849 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <concepts>
 #include <filesystem>
 #include <iomanip>
 #include <sstream>
+#include <type_traits>
+#include <utility>
 
 namespace sakura::scene {
 using namespace sakura::core;
 using namespace sakura::ui;
 using namespace sakura::game;
 namespace {
-std::string Number(float v, int precision = 1) { std::ostringstream s; s << std::fixed << std::setprecision(precision) << v; return s.str(); }
-std::string Lower(std::string s) { for(auto& c:s) if(static_cast<unsigned char>(c)<128) c=static_cast<char>(std::tolower(static_cast<unsigned char>(c))); return s; }
+constexpr float kSongRowHeight = 0.084f;
+constexpr float kSongRowGap    = 0.010f;
+constexpr float kSongRowStep   = kSongRowHeight + kSongRowGap;
+
+constexpr float kLbRowHeight   = 0.044f;
+constexpr float kLbRowGap      = 0.006f;
+constexpr float kLbRowStep     = kLbRowHeight + kLbRowGap;
+
+constexpr float kReplayRowHeight = 0.042f;
+constexpr float kReplayRowGap    = 0.006f;
+constexpr float kReplayRowStep   = kReplayRowHeight + kReplayRowGap;
+
+std::string Number(float v, int precision = 1) {
+    std::ostringstream s;
+    s << std::fixed << std::setprecision(precision) << v;
+    return s.str();
+}
+
+std::string Lower(std::string s) {
+    for (auto& ch : s) {
+        if (static_cast<unsigned char>(ch) < 128)
+            ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    }
+    return s;
+}
+
 std::filesystem::path ResolveInputPath(const std::string& rawPath) {
-    if(rawPath.empty()) return {};
+    if (rawPath.empty()) return {};
     std::error_code ec;
-    const auto* u8=reinterpret_cast<const char8_t*>(rawPath.data());
-    std::filesystem::path u8Path{std::u8string(u8,u8+rawPath.size())};
-    if(std::filesystem::exists(u8Path,ec) && !ec) return u8Path;
+    const auto* u8 = reinterpret_cast<const char8_t*>(rawPath.data());
+    std::filesystem::path u8Path{ std::u8string(u8, u8 + rawPath.size()) };
+    if (std::filesystem::exists(u8Path, ec) && !ec) return u8Path;
     ec.clear();
     std::filesystem::path localPath(rawPath);
-    if(std::filesystem::exists(localPath,ec) && !ec) return localPath;
+    if (std::filesystem::exists(localPath, ec) && !ec) return localPath;
     return u8Path;
 }
+
 std::string PathExtLower(const std::filesystem::path& p) {
-    const auto u8=p.extension().u8string();
-    return Lower(std::string(reinterpret_cast<const char*>(u8.data()),u8.size()));
+    const auto u8 = p.extension().u8string();
+    return Lower(std::string(reinterpret_cast<const char*>(u8.data()), u8.size()));
 }
-std::string Duration(int ms) { const int sec=ms/1000; return std::to_string(sec/60)+":"+(sec%60<10?"0":"")+std::to_string(sec%60); }
+
+std::string Duration(int ms) {
+    const int sec = std::max(0, ms) / 1000;
+    return std::to_string(sec / 60) + ":" + (sec % 60 < 10 ? "0" : "") + std::to_string(sec % 60);
+}
+
 bool ReplayFileExists(const std::string& path) {
-    if(path.empty()) return false;
+    if (path.empty()) return false;
     std::error_code ec;
-    if(std::filesystem::is_regular_file(path,ec) && !ec) return true;
+    if (std::filesystem::is_regular_file(path, ec) && !ec) return true;
     ec.clear();
-    const auto* u8=reinterpret_cast<const char8_t*>(path.data());
-    const std::filesystem::path u8Path{std::u8string(u8,u8+path.size())};
-    return std::filesystem::is_regular_file(u8Path,ec) && !ec;
+    const auto* u8 = reinterpret_cast<const char8_t*>(path.data());
+    const std::filesystem::path u8Path{ std::u8string(u8, u8 + path.size()) };
+    return std::filesystem::is_regular_file(u8Path, ec) && !ec;
 }
+
+const char* GradeLabel(Grade g) {
+    switch (g) {
+        case Grade::SS: return "SS";
+        case Grade::S:  return "S";
+        case Grade::A:  return "A";
+        case Grade::B:  return "B";
+        case Grade::C:  return "C";
+        case Grade::D:
+        default:        return "D";
+    }
+}
+
 const char* GhostModeLabel(GhostMode mode) {
-    switch(mode) {
-        case GhostMode::PersonalBest: return "幽灵竞速：个人最佳 PB";
-        case GhostMode::OnlineRival:  return "幽灵竞速：线上对手";
+    switch (mode) {
+        case GhostMode::PersonalBest: return "幽灵：个人最佳 PB";
+        case GhostMode::OnlineRival:  return "幽灵：线上对手";
         case GhostMode::Off:
-        default:                      return "幽灵竞速：关";
+        default:                      return "幽灵：关";
     }
 }
-constexpr Color pink{246,178,206,255}, gold{250,216,157,255}, dim{168,178,204,255}, white{248,242,248,255};
+
+constexpr NormRect ToNorm(const LayoutRect& r) noexcept {
+    return { r.x, r.y, r.width, r.height };
 }
-std::unique_ptr<Button> SceneSelect::Button(NormRect rect, const std::string& label, std::function<void()> action, bool primary, float fontSize) {
-    auto b=std::make_unique<sakura::ui::Button>(rect,label,m_font,fontSize,0.008f);
-    b->SetTextAlign(TextAlign::Center); b->SetOnClick(std::move(action));
-    VisualStyle::ApplyButton(b.get(),primary?ButtonVariant::Primary:ButtonVariant::Secondary); return b;
+
+constexpr LayoutRect ToLayout(const NormRect& r) noexcept {
+    return { r.x, r.y, r.width, r.height };
 }
+
+constexpr NormRect SubRect(const LayoutRect& p, float rx, float ry, float rw, float rh) noexcept {
+    return {
+        p.x + p.width * rx,
+        p.y + p.height * ry,
+        p.width * rw,
+        p.height * rh
+    };
+}
+
+constexpr NormRect SubNorm(const NormRect& p, float rx, float ry, float rw, float rh) noexcept {
+    return {
+        p.x + p.width * rx,
+        p.y + p.height * ry,
+        p.width * rw,
+        p.height * rh
+    };
+}
+
+bool HitNormRect(const NormRect& r, float px, float py) noexcept {
+    return px >= r.x && px <= r.x + r.width && py >= r.y && py <= r.y + r.height;
+}
+
+std::pair<int, int> QueryWindowDimensions() noexcept {
+    int w = 0;
+    int h = 0;
+    if (SDL_Window* win = SDL_GetKeyboardFocus()) {
+        SDL_GetWindowSize(win, &w, &h);
+    }
+    if (w <= 0 || h <= 0) {
+        auto& cfg = Config::GetInstance();
+        w = cfg.Get<int>(ConfigKeys::kWindowWidth, 1600);
+        h = cfg.Get<int>(ConfigKeys::kWindowHeight, 900);
+    }
+    return { std::max(1, w), std::max(1, h) };
+}
+
+template <typename Rend>
+void PushRendererClip(Rend& r, NormRect rect) {
+    if constexpr (requires { r.PushClipRect(rect); }) {
+        r.PushClipRect(rect);
+    } else if constexpr (requires { r.PushClipRect(ToLayout(rect)); }) {
+        r.PushClipRect(ToLayout(rect));
+    }
+}
+
+template <typename Rend>
+void PopRendererClip(Rend& r) {
+    if constexpr (requires { r.PopClipRect(); }) {
+        r.PopClipRect();
+    }
+}
+
+template <typename SP>
+void SetPanelViewport(SP& sp, NormRect rect) {
+    if constexpr (requires { sp.SetViewportBounds(rect); }) {
+        sp.SetViewportBounds(rect);
+    } else if constexpr (requires { sp.SetViewportBounds(ToLayout(rect)); }) {
+        sp.SetViewportBounds(ToLayout(rect));
+    } else if constexpr (requires { sp.SetViewportBounds(rect.x, rect.y, rect.width, rect.height); }) {
+        sp.SetViewportBounds(rect.x, rect.y, rect.width, rect.height);
+    } else if constexpr (requires { sp.SetBounds(rect); }) {
+        sp.SetBounds(rect);
+    }
+}
+
+template <typename SP = ScrollPanel>
+std::unique_ptr<SP> CreateScrollPanel(NormRect rect) {
+    if constexpr (std::is_constructible_v<SP, NormRect>) {
+        auto sp = std::make_unique<SP>(rect);
+        SetPanelViewport(*sp, rect);
+        return sp;
+    } else if constexpr (std::is_constructible_v<SP, LayoutRect>) {
+        auto sp = std::make_unique<SP>(ToLayout(rect));
+        SetPanelViewport(*sp, rect);
+        return sp;
+    } else {
+        auto sp = std::make_unique<SP>();
+        SetPanelViewport(*sp, rect);
+        return sp;
+    }
+}
+
+template <typename SP>
+void SetPanelScrollTarget(SP& sp, float target, bool immediate = false) {
+    if constexpr (requires { sp.SetScrollTarget(target, immediate); }) {
+        sp.SetScrollTarget(target, immediate);
+    } else {
+        sp.SetScrollTarget(target);
+        if (immediate) {
+            if constexpr (requires { sp.SetScrollOffset(target); }) {
+                sp.SetScrollOffset(target);
+            } else if constexpr (requires { sp.Update(10.0f); }) {
+                sp.Update(10.0f);
+            }
+        }
+    }
+}
+
+template <typename SP>
+void EnsurePanelItemVisible(SP& sp, NormRect localRect, float viewportH, float pad = 0.010f) {
+    if constexpr (requires { sp.EnsureVisible(localRect, pad); }) {
+        sp.EnsureVisible(localRect, pad);
+    } else if constexpr (requires { sp.EnsureVisible(ToLayout(localRect), pad); }) {
+        sp.EnsureVisible(ToLayout(localRect), pad);
+    } else if constexpr (requires { sp.EnsureVisible(localRect.y, localRect.height, pad); }) {
+        sp.EnsureVisible(localRect.y, localRect.height, pad);
+    } else {
+        float cur = sp.GetScrollOffset();
+        if constexpr (requires { sp.GetScrollTarget(); }) {
+            cur = sp.GetScrollTarget();
+        }
+        if (localRect.y - pad < cur) {
+            sp.SetScrollTarget(std::max(0.0f, localRect.y - pad));
+        } else if (localRect.y + localRect.height + pad > cur + viewportH) {
+            sp.SetScrollTarget(std::max(0.0f, localRect.y + localRect.height + pad - viewportH));
+        }
+    }
+}
+
+template <typename SP, typename Rend>
+void BeginPanelClipped(SP& sp, Rend& r, NormRect fallbackViewport) {
+    if constexpr (requires { sp.BeginClippedContent(r); }) {
+        sp.BeginClippedContent(r);
+    } else {
+        PushRendererClip(r, fallbackViewport);
+    }
+}
+
+template <typename SP, typename Rend>
+void EndPanelClipped(SP& sp, Rend& r) {
+    if constexpr (requires { sp.EndClippedContent(r); }) {
+        sp.EndClippedContent(r);
+    } else {
+        PopRendererClip(r);
+    }
+}
+
+template <typename SP, typename Rend>
+void DrawPanelScrollbar(SP& sp, Rend& r) {
+    if constexpr (requires { sp.RenderScrollbar(r); }) {
+        sp.RenderScrollbar(r);
+    }
+}
+
+template <typename SP>
+bool IsInsidePanelViewport(const SP& sp, float px, float py, NormRect fallbackViewport) {
+    if constexpr (requires { sp.IsPointInsideViewport(px, py); }) {
+        return sp.IsPointInsideViewport(px, py);
+    } else {
+        return HitNormRect(fallbackViewport, px, py);
+    }
+}
+
+template <typename SP>
+bool DispatchPanelEvent(SP& sp, const SDL_Event& e) {
+    if constexpr (requires { { sp.HandleEvent(e) } -> std::convertible_to<bool>; }) {
+        return sp.HandleEvent(e);
+    } else if constexpr (requires { sp.HandleEvent(e); }) {
+        sp.HandleEvent(e);
+        return false;
+    } else {
+        return false;
+    }
+}
+
+constexpr Color pink{ 246, 178, 206, 255 };
+constexpr Color gold{ 250, 216, 157, 255 };
+constexpr Color mint{ 152, 236, 194, 255 };
+constexpr Color cyan{ 142, 232, 255, 255 };
+constexpr Color dim{ 168, 178, 204, 255 };
+constexpr Color white{ 248, 242, 248, 255 };
+} // namespace
+
+std::unique_ptr<Button> SceneSelect::Button(NormRect rect, const std::string& label,
+                                            std::function<void()> action, bool primary, float fontSize) {
+    auto b = std::make_unique<sakura::ui::Button>(rect, label, m_font, fontSize, 0.008f);
+    b->SetTextAlign(TextAlign::Center);
+    b->SetOnClick(std::move(action));
+    VisualStyle::ApplyButton(b.get(), primary ? ButtonVariant::Primary : ButtonVariant::Secondary);
+    return b;
+}
+
+NormRect SceneSelect::SongListViewport() const noexcept {
+    return SubRect(m_layout.songListPanel, 0.018f, 0.016f, 0.964f, 0.908f);
+}
+
+NormRect SceneSelect::LeaderboardViewport() const noexcept {
+    return SubRect(m_layout.rightTabContent, 0.0f, 0.215f, 1.0f, 0.775f);
+}
+
+NormRect SceneSelect::ReplayListViewport() const noexcept {
+    return SubRect(m_layout.rightTabContent, 0.0f, 0.685f, 1.0f, 0.305f);
+}
+
+NormRect SceneSelect::PracticeNpsRect() const noexcept {
+    return SubRect(m_layout.rightTabContent, 0.0f, 0.252f, 1.0f, 0.232f);
+}
+
+NormRect SceneSelect::SpeedTrackRect() const noexcept {
+    return SubRect(m_layout.rightTabContent, 0.095f, 0.132f, 0.320f, 0.105f);
+}
+
+void SceneSelect::SyncSongScrollMetrics() {
+    if (!m_songScrollPanel) return;
+    const NormRect vp = SongListViewport();
+    SetPanelViewport(*m_songScrollPanel, vp);
+    const float contentH = m_visible.empty()
+        ? vp.height
+        : std::max(vp.height, static_cast<float>(m_visible.size()) * kSongRowStep - kSongRowGap + 0.008f);
+    m_songScrollPanel->SetContentHeight(contentH);
+}
+
+void SceneSelect::SyncLeaderboardScrollMetrics() {
+    if (!m_leaderboardScrollPanel) return;
+    const NormRect vp = LeaderboardViewport();
+    SetPanelViewport(*m_leaderboardScrollPanel, vp);
+    const int rowCount = (m_leaderboardViewMode == 0)
+        ? std::min(50, static_cast<int>(m_localScores.size()))
+        : std::min(50, static_cast<int>(m_globalEntries.size()));
+    const float contentH = (rowCount <= 0)
+        ? vp.height
+        : std::max(vp.height, static_cast<float>(rowCount) * kLbRowStep - kLbRowGap + 0.006f);
+    m_leaderboardScrollPanel->SetContentHeight(contentH);
+}
+
+void SceneSelect::SyncReplayScrollMetrics() {
+    if (!m_replayScrollPanel) return;
+    const NormRect vp = ReplayListViewport();
+    SetPanelViewport(*m_replayScrollPanel, vp);
+    const int rowCount = static_cast<int>(m_localReplays.size());
+    const float contentH = (rowCount <= 0)
+        ? vp.height
+        : std::max(vp.height, static_cast<float>(rowCount) * kReplayRowStep - kReplayRowGap + 0.006f);
+    m_replayScrollPanel->SetContentHeight(contentH);
+}
+
+void SceneSelect::ApplyLayout(int screenW, int screenH) {
+    const int sw = std::max(1, screenW);
+    const int sh = std::max(1, screenH);
+    m_layoutW = sw;
+    m_layoutH = sh;
+    m_layout  = ComputeSelectScreenLayout(sw, sh);
+
+    const auto& fb = m_layout.filterBar;
+    const auto& sl = m_layout.songListPanel;
+    const auto& tc = m_layout.rightTabContent;
+
+    if (m_search) {
+        m_search->SetBounds(SubRect(fb, 0.008f, 0.08f, 0.214f, 0.84f));
+    }
+    if (m_startInput) {
+        m_startInput->SetBounds(SubRect(tc, 0.135f, 0.504f, 0.220f, 0.102f));
+    }
+    if (m_endInput) {
+        m_endInput->SetBounds(SubRect(tc, 0.505f, 0.504f, 0.220f, 0.102f));
+    }
+
+    if (m_buttons.size() >= 13) {
+        m_buttons[0]->SetBounds(SubRect(fb, 0.228f, 0.08f, 0.088f, 0.84f)); // 曲单/收藏夹
+        m_buttons[1]->SetBounds(SubRect(fb, 0.322f, 0.08f, 0.060f, 0.84f)); // +曲单
+        m_buttons[2]->SetBounds(SubRect(fb, 0.388f, 0.08f, 0.060f, 0.84f)); // 入单
+        m_buttons[3]->SetBounds(SubRect(fb, 0.454f, 0.08f, 0.092f, 0.84f)); // 定数区间
+        m_buttons[4]->SetBounds(SubRect(fb, 0.552f, 0.08f, 0.072f, 0.84f)); // 通关灯
+        m_buttons[5]->SetBounds(SubRect(fb, 0.630f, 0.08f, 0.072f, 0.84f)); // 排序
+        m_buttons[6]->SetBounds(SubRect(fb, 0.708f, 0.08f, 0.078f, 0.84f)); // 随机 F2
+        m_buttons[7]->SetBounds(SubRect(fb, 0.792f, 0.08f, 0.082f, 0.84f)); // 今日课题
+        m_buttons[8]->SetBounds(SubRect(fb, 0.880f, 0.08f, 0.054f, 0.84f)); // 导入
+        m_buttons[9]->SetBounds(SubRect(fb, 0.940f, 0.08f, 0.052f, 0.84f)); // 道场
+
+        // Song list panel footer quick navigation pills
+        m_buttons[10]->SetBounds(SubRect(sl, 0.632f, 0.936f, 0.112f, 0.048f)); // 市场
+        m_buttons[11]->SetBounds(SubRect(sl, 0.752f, 0.936f, 0.112f, 0.048f)); // 新建
+        m_buttons[12]->SetBounds(SubRect(sl, 0.872f, 0.936f, 0.110f, 0.048f)); // 设置
+    }
+
+    if (m_startButton) {
+        m_startButton->SetBounds(SubRect(m_layout.startButtonArea, 0.0f, 0.06f, 1.0f, 0.88f));
+    }
+
+    SyncSongScrollMetrics();
+    SyncLeaderboardScrollMetrics();
+    SyncReplayScrollMetrics();
+    m_rebuild = true;
+}
+
+void SceneSelect::RefreshFilterButtons() {
+    if (m_buttons.size() < 10) return;
+
+    if (m_collectionFilter == 0) {
+        m_buttons[0]->SetText("曲单:全部");
+        m_buttons[0]->SetFontSize(0.0155f);
+    } else if (m_collectionFilter == 1) {
+        m_buttons[0]->SetText("收藏夹 ♥");
+        m_buttons[0]->SetFontSize(0.0155f);
+    } else {
+        m_buttons[0]->SetText(m_collections[static_cast<size_t>(m_collectionFilter - 2)].name);
+        m_buttons[0]->SetFontSize(0.0145f);
+    }
+    VisualStyle::ApplyButton(m_buttons[0].get(),
+                             m_collectionFilter > 0 ? ButtonVariant::Primary : ButtonVariant::Secondary);
+
+    bool inTargetCol = false;
+    if (m_selected >= 0 && m_selected < static_cast<int>(m_charts.size()) && !m_collections.empty()) {
+        int targetIdx = 0;
+        if (m_collectionFilter >= 2 && m_collectionFilter - 2 < static_cast<int>(m_collections.size()))
+            targetIdx = m_collectionFilter - 2;
+        else if (m_activeCollectionIndex >= 0 && m_activeCollectionIndex < static_cast<int>(m_collections.size()))
+            targetIdx = m_activeCollectionIndex;
+        inTargetCol = CollectionManager::ContainsChart(
+            m_collections[static_cast<size_t>(targetIdx)], m_charts[m_selected].id);
+    }
+    m_buttons[2]->SetText(inTargetCol ? "已入单" : "入单");
+    m_buttons[2]->SetEnabled(m_selected >= 0);
+    VisualStyle::ApplyButton(m_buttons[2].get(), inTargetCol ? ButtonVariant::Primary : ButtonVariant::Secondary);
+
+    const bool fullRange = (m_filterMinLevel <= 1.01f && m_filterMaxLevel >= 14.99f);
+    m_buttons[3]->SetText(fullRange
+        ? std::string("全定数")
+        : ("Lv." + FormatDifficultyLevel(m_filterMinLevel) + "~" + FormatDifficultyLevel(m_filterMaxLevel)));
+    VisualStyle::ApplyButton(m_buttons[3].get(), !fullRange ? ButtonVariant::Primary : ButtonVariant::Secondary);
+
+    static constexpr const char* kLampLabels[5] = { "通关灯", "未游", "CLR+", "FC+", "✦ AP" };
+    m_buttons[4]->SetText(kLampLabels[static_cast<int>(m_lampFilter)]);
+    VisualStyle::ApplyButton(m_buttons[4].get(),
+                             m_lampFilter != SelectLampFilter::All ? ButtonVariant::Accent : ButtonVariant::Secondary);
+
+    m_buttons[5]->SetText(m_sort == 0 ? "排序:曲名" : (m_sort == 1 ? "排序:BPM" : "排序:定数"));
+    VisualStyle::ApplyButton(m_buttons[5].get(), m_sort != 0 ? ButtonVariant::Primary : ButtonVariant::Secondary);
+}
+
+void SceneSelect::RefreshStartButtonLabel() {
+    if (!m_startButton) return;
+    m_startButton->SetEnabled(m_selected >= 0);
+    if (m_selected < 0) {
+        m_startButton->SetText("开始演奏   →");
+        return;
+    }
+    const bool asDaily = (m_options.mode == PlayMode::Standard && m_playAsDaily && IsSelectedMatchingDaily());
+    if (asDaily) {
+        m_startButton->SetText("开始今日课题挑战   →");
+    } else if (m_options.mode == PlayMode::Practice) {
+        m_startButton->SetText("开始区间练习 (" + Number(m_options.rate, 2) + "x)   →");
+    } else if (m_options.mode == PlayMode::AutoPlay) {
+        m_startButton->SetText("开始自动演示 (" + Number(m_options.rate, 2) + "x)   →");
+    } else {
+        m_startButton->SetText("开始演奏   →");
+    }
+}
+
+void SceneSelect::SetRightTab(int tab) {
+    const int clamped = std::clamp(tab, 0, 2);
+    if (m_rightTab == clamped && !m_rebuild) return;
+    m_rightTab = clamped;
+    m_showGlobalLeaderboard = (m_rightTab == 1 && m_leaderboardViewMode > 0);
+    if (m_rightTab == 1 && m_leaderboardViewMode > 0 && m_selected >= 0) {
+        const auto& c = m_charts[m_selected];
+        if (m_globalEntries.empty() && !m_leaderboardLoading) {
+            ApplyCachedLeaderboard(c.id, c.difficulties[m_difficulty].name);
+            FetchGlobalLeaderboard();
+        }
+    }
+    m_rebuild = true;
+}
+
 void SceneSelect::PersistSelectContext(bool flushToDisk) {
-    if(m_restoringContext) return;
-    SelectMemoryState st=SelectContextManager::Load(Config::GetInstance());
-    if(m_selected>=0 && m_selected<static_cast<int>(m_charts.size())) {
-        const auto& c=m_charts[m_selected];
-        st.chartId=c.id;
-        st.difficultyIndex=std::clamp(m_difficulty,0,std::max(0,static_cast<int>(c.difficulties.size())-1));
-        if(!c.difficulties.empty()) st.difficultyName=c.difficulties[st.difficultyIndex].name;
+    if (m_restoringContext) return;
+    SelectMemoryState st = SelectContextManager::Load(Config::GetInstance());
+    if (m_selected >= 0 && m_selected < static_cast<int>(m_charts.size())) {
+        const auto& c = m_charts[m_selected];
+        st.chartId = c.id;
+        st.difficultyIndex = std::clamp(m_difficulty, 0, std::max(0, static_cast<int>(c.difficulties.size()) - 1));
+        if (!c.difficulties.empty()) st.difficultyName = c.difficulties[st.difficultyIndex].name;
     }
-    st.collectionFilter=m_collectionFilter;
-    st.sortMode=m_sort;
-    st.scrollPos=m_scrollTarget;
-    st.minLevel=m_filterMinLevel;
-    st.maxLevel=m_filterMaxLevel;
-    st.lampFilter=m_lampFilter;
-    SelectContextManager::Save(Config::GetInstance(),st,flushToDisk);
+    st.collectionFilter = m_collectionFilter;
+    st.sortMode         = m_sort;
+    if (m_songScrollPanel) {
+        m_scrollPos    = m_songScrollPanel->GetScrollOffset() / kSongRowStep;
+        m_scrollTarget = m_scrollPos;
+    }
+    st.scrollPos  = m_scrollTarget;
+    st.minLevel   = m_filterMinLevel;
+    st.maxLevel   = m_filterMaxLevel;
+    st.lampFilter = m_lampFilter;
+    SelectContextManager::Save(Config::GetInstance(), st, flushToDisk);
 }
+
 void SceneSelect::RefreshChartLamps() {
     m_chartLamps.clear();
-    const auto allBest=sakura::data::Database::GetInstance().GetAllBestScores();
-    for(const auto& rec:allBest) {
-        const SelectLamp lamp=ComputeChartLamp(rec);
-        auto it=m_chartLamps.find(rec.chartId);
-        if(it==m_chartLamps.end() || static_cast<int>(lamp)>static_cast<int>(it->second))
-            m_chartLamps[rec.chartId]=lamp;
+    const auto allBest = sakura::data::Database::GetInstance().GetAllBestScores();
+    for (const auto& rec : allBest) {
+        const SelectLamp lamp = ComputeChartLamp(rec);
+        auto it = m_chartLamps.find(rec.chartId);
+        if (it == m_chartLamps.end() || static_cast<int>(lamp) > static_cast<int>(it->second))
+            m_chartLamps[rec.chartId] = lamp;
     }
 }
+
 void SceneSelect::TriggerRandomRoulette() {
-    if(m_visible.empty()) return;
+    if (m_visible.empty()) return;
     sakura::audio::AudioManager::GetInstance().PlayUISFX(sakura::audio::UISFXType::ButtonClick);
-    const int picked=PickRandomVisibleChart(m_visible,m_selected,SDL_GetTicksNS());
-    if(picked<0) return;
-    if(m_visible.size()<=1) { Select(picked); return; }
-    m_rouletteActive=true;
-    m_rouletteTimer=0.0f;
-    m_rouletteStepAccum=0.0f;
-    m_rouletteFinalChart=picked;
+    const int picked = PickRandomVisibleChart(m_visible, m_selected, SDL_GetTicksNS());
+    if (picked < 0) return;
+    if (m_visible.size() <= 1) { Select(picked); return; }
+    m_rouletteActive    = true;
+    m_rouletteTimer     = 0.0f;
+    m_rouletteStepAccum = 0.0f;
+    m_rouletteFinalChart = picked;
 }
+
+void SceneSelect::RefreshLocalReplays() {
+    m_localReplays.clear();
+    if (m_selected < 0 || m_selected >= static_cast<int>(m_charts.size())) {
+        SyncReplayScrollMetrics();
+        return;
+    }
+    const auto& c = m_charts[m_selected];
+    const std::string& diffName = c.difficulties[m_difficulty].name;
+    m_localScores = sakura::data::Database::GetInstance().GetTopScores(c.id, diffName, 50);
+
+    std::set<std::string> seenPaths;
+    const std::string pbKey  = "library.replay_" + c.id + "_" + std::to_string(m_difficulty);
+    const std::string pbPath = Config::GetInstance().Get<std::string>(pbKey, "");
+    if (ReplayFileExists(pbPath)) {
+        seenPaths.insert(pbPath);
+        std::string sub = diffName + " · 本地保存回放";
+        if (m_best.has_value()) {
+            sub = std::string(GradeLabel(m_best->grade)) + "  " + std::to_string(m_best->score)
+                + "  ·  " + Number(m_best->accuracy, 2) + "%  ·  " + std::to_string(m_best->maxCombo) + "x";
+        }
+        m_localReplays.push_back({ "★ 个人最佳 PB 回放", sub, pbPath, true });
+    }
+
+    for (size_t idx = 0; idx < m_localScores.size(); ++idx) {
+        const auto& rec = m_localScores[idx];
+        if (rec.replayFile.empty() || seenPaths.contains(rec.replayFile) || !ReplayFileExists(rec.replayFile))
+            continue;
+        seenPaths.insert(rec.replayFile);
+        const std::string title = "#" + std::to_string(idx + 1) + "  "
+            + std::string(GradeLabel(rec.grade)) + "  " + std::to_string(rec.score);
+        const std::string sub = Number(rec.accuracy, 2) + "%  ·  "
+            + std::to_string(rec.maxCombo) + "x  ·  " + Number(rec.playbackRate, 2) + "x";
+        m_localReplays.push_back({ title, sub, rec.replayFile, false });
+    }
+
+    SyncLeaderboardScrollMetrics();
+    SyncReplayScrollMetrics();
+}
+
+void SceneSelect::StartReplayFile(const std::string& replayPath) {
+    if (m_selected < 0 || m_selected >= static_cast<int>(m_charts.size())) return;
+    if (!ReplayFileExists(replayPath)) {
+        ToastManager::Instance().Show("未找到该回放文件，可能已被移动或清理", ToastType::Warning, 2.6f);
+        return;
+    }
+    PersistSelectContext(true);
+    PlayOptions opts;
+    opts.mode       = PlayMode::Replay;
+    opts.replayFile = replayPath;
+    m_manager.SwitchScene(
+        std::make_unique<SceneGame>(m_manager, m_charts[m_selected], m_difficulty, opts),
+        TransitionType::SakuraSweep, 0.42f);
+}
+
 void SceneSelect::OnEnter() {
-    *m_alive=true;
-    m_font=ResourceManager::GetInstance().GetDefaultFontHandle();
-    m_topBar=std::make_unique<TopBar>("SONG SELECT  ·  曲库选歌",m_font,[this]{Back();});
-    m_profileModal=std::make_unique<ProfileCardModal>(m_font);
-    m_profileModal->SetOnRivalChanged([this]{
-        if(m_selected>=0 && m_showGlobalLeaderboard) FetchGlobalLeaderboard();
-        m_rebuild=true;
+    *m_alive = true;
+    m_font   = ResourceManager::GetInstance().GetDefaultFontHandle();
+    m_topBar = std::make_unique<TopBar>("SONG SELECT  ·  曲库选歌", m_font, [this] { Back(); });
+    m_profileModal = std::make_unique<ProfileCardModal>(m_font);
+    m_profileModal->SetOnRivalChanged([this] {
+        if (m_selected >= 0 && m_leaderboardViewMode > 0) FetchGlobalLeaderboard();
+        m_rebuild = true;
     });
-    m_profileModal->SetOnChallengeGhost([this](const sakura::net::UserProfileScoreItem& item, const std::string& rivalName){
-        for(int i=0;i<static_cast<int>(m_charts.size());++i) {
-            if(m_charts[i].id==item.chartId) {
-                const int dIdx=ResolveMatchingDifficultyIndex(m_charts[i],item.difficulty,item.difficultyLevel);
-                Select(i,dIdx);
-                const std::string dest=Paths::User("replays/rivals/rival_"+item.scoreId+".skr");
-                std::error_code ec; std::filesystem::create_directories(std::filesystem::path(dest).parent_path(),ec);
-                ToastManager::Instance().Show("正在下载劲敌 "+rivalName+" 的幽灵回放...",ToastType::Info,2.0f);
-                auto alive=m_alive; const ChartInfo chartCopy=m_charts[i];
-                sakura::net::APIClient::GetInstance().DownloadReplayAsync(item.scoreId,dest,[this,alive,chartCopy,dIdx,rivalName](bool ok,std::string localPath){
-                    if(!*alive || !ok) return;
-                    PlayOptions opts; opts.mode=PlayMode::Standard; opts.ghostMode=GhostMode::OnlineRival;
-                    opts.ghostReplayFile=localPath; opts.ghostRivalName=rivalName;
-                    PersistSelectContext(true);
-                    m_manager.SwitchScene(std::make_unique<SceneGame>(m_manager,chartCopy,dIdx,opts),TransitionType::SakuraSweep,0.42f);
-                });
+    m_profileModal->SetOnChallengeGhost([this](const sakura::net::UserProfileScoreItem& item, const std::string& rivalName) {
+        for (int i = 0; i < static_cast<int>(m_charts.size()); ++i) {
+            if (m_charts[i].id == item.chartId) {
+                const int dIdx = ResolveMatchingDifficultyIndex(m_charts[i], item.difficulty, item.difficultyLevel);
+                Select(i, dIdx);
+                const std::string dest = Paths::User("replays/rivals/rival_" + item.scoreId + ".skr");
+                std::error_code ec;
+                std::filesystem::create_directories(std::filesystem::path(dest).parent_path(), ec);
+                ToastManager::Instance().Show("正在下载劲敌 " + rivalName + " 的幽灵回放...", ToastType::Info, 2.0f);
+                auto alive = m_alive;
+                const ChartInfo chartCopy = m_charts[i];
+                sakura::net::APIClient::GetInstance().DownloadReplayAsync(
+                    item.scoreId, dest,
+                    [this, alive, chartCopy, dIdx, rivalName](bool ok, std::string localPath) {
+                        if (!*alive || !ok) return;
+                        PlayOptions opts;
+                        opts.mode            = PlayMode::Standard;
+                        opts.ghostMode       = GhostMode::OnlineRival;
+                        opts.ghostReplayFile = localPath;
+                        opts.ghostRivalName  = rivalName;
+                        PersistSelectContext(true);
+                        m_manager.SwitchScene(
+                            std::make_unique<SceneGame>(m_manager, chartCopy, dIdx, opts),
+                            TransitionType::SakuraSweep, 0.42f);
+                    });
                 return;
             }
         }
-        ToastManager::Instance().Show("本地尚未安装该谱面："+item.chartTitle,ToastType::Warning,3.0f);
+        ToastManager::Instance().Show("本地尚未安装该谱面：" + item.chartTitle, ToastType::Warning, 3.0f);
     });
-    auto& cfg=Config::GetInstance();
-    const auto favorites=cfg.Get<std::vector<std::string>>("library.favorites",{});
-    m_favorites={favorites.begin(),favorites.end()};
-    m_collections=CollectionManager::LoadFromConfig();
-    m_buttons.clear(); m_detailButtons.clear();
-    m_search=std::make_unique<TextInput>(NormRect{0.04f,0.16f,0.202f,0.051f},m_font,0.020f);
-    m_search->SetPlaceholder("搜索曲名、曲师、标签 / Ctrl+F");
-    m_search->SetOnChange([this](const std::string&){Filter();PersistSelectContext(false);});
-    m_startInput=std::make_unique<TextInput>(NormRect{0.555f,0.762f,0.105f,0.040f},m_font,0.022f,8);
-    m_endInput=std::make_unique<TextInput>(NormRect{0.698f,0.762f,0.105f,0.040f},m_font,0.022f,8);
-    m_startInput->SetText("0"); m_endInput->SetText("0");
-    m_buttons.push_back(Button({0.247f,0.16f,0.062f,0.051f},"全部",[this]{
-        const int totalStates=2+static_cast<int>(m_collections.size());
-        m_collectionFilter=(m_collectionFilter+1)%totalStates;
-        if(m_collectionFilter>=2) m_activeCollectionIndex=m_collectionFilter-2;
-        Filter(); PersistSelectContext(false);
-    },false,0.017f));
-    m_buttons.push_back(Button({0.313f,0.16f,0.048f,0.051f},"曲名",[this]{m_sort=(m_sort+1)%3;Filter();PersistSelectContext(false);},false,0.017f));
-    m_buttons.push_back(Button({0.365f,0.16f,0.050f,0.051f},"全灯",[this]{
-        m_lampFilter=static_cast<SelectLampFilter>((static_cast<int>(m_lampFilter)+1)%5);
-        Filter(); PersistSelectContext(false);
-    },false,0.016f));
-    m_buttons.push_back(Button({0.419f,0.16f,0.052f,0.051f},"全定数",[this]{
-        static constexpr std::pair<float,float> kPresets[5]={{1.0f,15.0f},{1.0f,6.5f},{7.0f,10.0f},{10.5f,13.0f},{13.0f,15.0f}};
-        m_levelPresetIdx=(m_levelPresetIdx+1)%5;
-        m_filterMinLevel=kPresets[m_levelPresetIdx].first;
-        m_filterMaxLevel=kPresets[m_levelPresetIdx].second;
-        Filter(); PersistSelectContext(false);
-    },false,0.0155f));
 
-    auto dailyBtn=Button({0.355f,0.064f,0.082f,0.044f},"今日挑战",[this]{ActivateDailyChallenge();},false,0.018f);
-    VisualStyle::ApplyButton(dailyBtn.get(),ButtonVariant::Accent);
+    auto& cfg = Config::GetInstance();
+    const auto favorites = cfg.Get<std::vector<std::string>>("library.favorites", {});
+    m_favorites   = { favorites.begin(), favorites.end() };
+    m_collections = CollectionManager::LoadFromConfig();
+    m_buttons.clear();
+    m_detailButtons.clear();
+
+    const auto [initW, initH] = QueryWindowDimensions();
+    m_layoutW = initW;
+    m_layoutH = initH;
+    m_layout  = ComputeSelectScreenLayout(initW, initH);
+
+    const auto& fb = m_layout.filterBar;
+    const auto& sl = m_layout.songListPanel;
+    const auto& tc = m_layout.rightTabContent;
+
+    m_search = std::make_unique<TextInput>(SubRect(fb, 0.008f, 0.08f, 0.214f, 0.84f), m_font, 0.0175f);
+    m_search->SetPlaceholder("搜索曲名/曲师/标签 (Ctrl+F)");
+    m_search->SetOnChange([this](const std::string&) { Filter(); PersistSelectContext(false); });
+
+    m_startInput = std::make_unique<TextInput>(SubRect(tc, 0.135f, 0.504f, 0.220f, 0.102f), m_font, 0.019f, 8);
+    m_endInput   = std::make_unique<TextInput>(SubRect(tc, 0.505f, 0.504f, 0.220f, 0.102f), m_font, 0.019f, 8);
+    m_startInput->SetText("0");
+    m_endInput->SetText("0");
+    m_startInput->SetVisible(false);
+    m_endInput->SetVisible(false);
+    m_startInput->SetOnChange([this](const std::string&) {
+        if (m_options.mode == PlayMode::Standard) {
+            m_options.mode = PlayMode::Practice;
+            RefreshStartButtonLabel();
+            m_rebuild = true;
+        }
+    });
+    m_endInput->SetOnChange([this](const std::string&) {
+        if (m_options.mode == PlayMode::Standard) {
+            m_options.mode = PlayMode::Practice;
+            RefreshStartButtonLabel();
+            m_rebuild = true;
+        }
+    });
+
+    m_songScrollPanel        = CreateScrollPanel(SongListViewport());
+    m_leaderboardScrollPanel = CreateScrollPanel(LeaderboardViewport());
+    m_replayScrollPanel      = CreateScrollPanel(ReplayListViewport());
+
+    // Unified Top Filter Pill Bar (indices 0..9)
+    m_buttons.push_back(Button(SubRect(fb, 0.228f, 0.08f, 0.088f, 0.84f), "曲单:全部", [this] {
+        const int totalStates = 2 + static_cast<int>(m_collections.size());
+        m_collectionFilter = (m_collectionFilter + 1) % totalStates;
+        if (m_collectionFilter >= 2) m_activeCollectionIndex = m_collectionFilter - 2;
+        Filter();
+        PersistSelectContext(false);
+    }, false, 0.0155f));
+
+    m_buttons.push_back(Button(SubRect(fb, 0.322f, 0.08f, 0.060f, 0.84f), "+曲单", [this] {
+        CreatePresetCollection();
+    }, false, 0.0155f));
+
+    m_buttons.push_back(Button(SubRect(fb, 0.388f, 0.08f, 0.060f, 0.84f), "入单", [this] {
+        ToggleCurrentInCollection();
+    }, false, 0.0155f));
+
+    m_buttons.push_back(Button(SubRect(fb, 0.454f, 0.08f, 0.092f, 0.84f), "全定数", [this] {
+        static constexpr std::pair<float, float> kPresets[5] = {
+            { 1.0f, 15.0f }, { 1.0f, 6.5f }, { 7.0f, 10.0f }, { 10.5f, 13.0f }, { 13.0f, 15.0f }
+        };
+        m_levelPresetIdx = (m_levelPresetIdx + 1) % 5;
+        m_filterMinLevel = kPresets[m_levelPresetIdx].first;
+        m_filterMaxLevel = kPresets[m_levelPresetIdx].second;
+        Filter();
+        PersistSelectContext(false);
+    }, false, 0.0150f));
+
+    m_buttons.push_back(Button(SubRect(fb, 0.552f, 0.08f, 0.072f, 0.84f), "通关灯", [this] {
+        m_lampFilter = static_cast<SelectLampFilter>((static_cast<int>(m_lampFilter) + 1) % 5);
+        Filter();
+        PersistSelectContext(false);
+    }, false, 0.0150f));
+
+    m_buttons.push_back(Button(SubRect(fb, 0.630f, 0.08f, 0.072f, 0.84f), "排序:曲名", [this] {
+        m_sort = (m_sort + 1) % 3;
+        Filter();
+        PersistSelectContext(false);
+    }, false, 0.0150f));
+
+    m_buttons.push_back(Button(SubRect(fb, 0.708f, 0.08f, 0.078f, 0.84f), "随机 F2", [this] {
+        TriggerRandomRoulette();
+    }, false, 0.0155f));
+
+    auto dailyBtn = Button(SubRect(fb, 0.792f, 0.08f, 0.082f, 0.84f), "今日课题", [this] {
+        ActivateDailyChallenge();
+    }, false, 0.0155f);
+    VisualStyle::ApplyButton(dailyBtn.get(), ButtonVariant::Accent);
     m_buttons.push_back(std::move(dailyBtn));
-    m_buttons.push_back(Button({0.442f,0.064f,0.082f,0.044f},"樱华道场",[this]{PersistSelectContext(true);m_manager.SwitchScene(std::make_unique<SceneCourse>(m_manager),TransitionType::SilkShutter,0.38f);},false,0.018f));
-    m_buttons.push_back(Button({0.529f,0.064f,0.082f,0.044f},"谱面市场",[this]{PersistSelectContext(true);m_manager.SwitchScene(std::make_unique<SceneMarket>(m_manager),TransitionType::SilkShutter,0.38f);},true,0.018f));
-    m_buttons.push_back(Button({0.616f,0.064f,0.081f,0.044f},"导入谱面",[this]{ImportFolder();},false,0.018f));
-    m_buttons.push_back(Button({0.702f,0.064f,0.081f,0.044f},"新建谱面",[this]{PersistSelectContext(true);m_manager.SwitchScene(std::make_unique<SceneChartWizard>(m_manager),TransitionType::SilkShutter,0.38f);},false,0.018f));
-    m_buttons.push_back(Button({0.788f,0.064f,0.081f,0.044f},"打开曲库",[]{const std::filesystem::path path=Paths::User("charts");std::error_code ec;std::filesystem::create_directories(path,ec);SDL_OpenURL(("file:///"+path.generic_string()).c_str());},false,0.018f));
-    m_buttons.push_back(Button({0.874f,0.064f,0.086f,0.044f},"偏好设置",[this]{PersistSelectContext(true);m_manager.SwitchScene(std::make_unique<SceneSettings>(m_manager),TransitionType::SilkShutter,0.38f);},false,0.018f));
 
-    m_buttons.push_back(Button({0.04f,0.909f,0.12f,0.057f},"返回主页",[this]{Back();}));
-    m_buttons.push_back(Button({0.17f,0.909f,0.09f,0.057f},"刷新 / F5",[this]{Scan();}));
-    m_buttons.push_back(Button({0.27f,0.909f,0.096f,0.057f},"随机 / F2",[this]{TriggerRandomRoulette();}));
-    m_buttons.push_back(Button({0.77f,0.909f,0.19f,0.057f},"开始演奏   →",[this]{Start(m_options.mode);},true));
+    m_buttons.push_back(Button(SubRect(fb, 0.880f, 0.08f, 0.054f, 0.84f), "导入", [this] {
+        ImportFolder();
+    }, false, 0.0155f));
+
+    m_buttons.push_back(Button(SubRect(fb, 0.940f, 0.08f, 0.052f, 0.84f), "道场", [this] {
+        PersistSelectContext(true);
+        m_manager.SwitchScene(std::make_unique<SceneCourse>(m_manager), TransitionType::SilkShutter, 0.38f);
+    }, false, 0.0155f));
+
+    // Song list panel footer utility buttons (indices 10..12)
+    m_buttons.push_back(Button(SubRect(sl, 0.632f, 0.936f, 0.112f, 0.048f), "市场", [this] {
+        PersistSelectContext(true);
+        m_manager.SwitchScene(std::make_unique<SceneMarket>(m_manager), TransitionType::SilkShutter, 0.38f);
+    }, false, 0.0145f));
+
+    m_buttons.push_back(Button(SubRect(sl, 0.752f, 0.936f, 0.112f, 0.048f), "新建", [this] {
+        PersistSelectContext(true);
+        m_manager.SwitchScene(std::make_unique<SceneChartWizard>(m_manager), TransitionType::SilkShutter, 0.38f);
+    }, false, 0.0145f));
+
+    m_buttons.push_back(Button(SubRect(sl, 0.872f, 0.936f, 0.110f, 0.048f), "设置", [this] {
+        PersistSelectContext(true);
+        m_manager.SwitchScene(std::make_unique<SceneSettings>(m_manager), TransitionType::SilkShutter, 0.38f);
+    }, false, 0.0145f));
+
+    m_startButton = Button(SubRect(m_layout.startButtonArea, 0.0f, 0.06f, 1.0f, 0.88f),
+                           "开始演奏   →", [this] { Start(m_options.mode); }, true, 0.022f);
+
     m_particles.Clear();
-    m_petalEmitter=m_particles.EmitContinuous(0.5f,-0.02f,2.6f,sakura::effects::ParticlePresets::SakuraPetal());
+    m_petalEmitter = m_particles.EmitContinuous(0.5f, -0.02f, 2.6f, sakura::effects::ParticlePresets::SakuraPetal());
     Scan();
 }
+
 void SceneSelect::Scan() {
     // Snapshot remembered chart & view state BEFORE Filter/Select can touch Config!
-    const SelectMemoryState desired=SelectContextManager::Load(Config::GetInstance());
-    m_restoringContext=true;
-    m_collections=CollectionManager::LoadFromConfig();
-    m_collectionFilter=desired.collectionFilter;
-    m_sort=desired.sortMode;
-    m_filterMinLevel=desired.minLevel;
-    m_filterMaxLevel=desired.maxLevel;
-    m_lampFilter=desired.lampFilter;
-    if(m_filterMinLevel<=1.01f && m_filterMaxLevel>=14.99f) m_levelPresetIdx=0;
-    if(m_collectionFilter>1+static_cast<int>(m_collections.size())) m_collectionFilter=0;
-    if(m_collectionFilter>=2) m_activeCollectionIndex=m_collectionFilter-2;
-    if(m_activeCollectionIndex>=static_cast<int>(m_collections.size())) m_activeCollectionIndex=0;
+    const SelectMemoryState desired = SelectContextManager::Load(Config::GetInstance());
+    m_restoringContext  = true;
+    m_collections       = CollectionManager::LoadFromConfig();
+    m_collectionFilter  = desired.collectionFilter;
+    m_sort              = desired.sortMode;
+    m_filterMinLevel    = desired.minLevel;
+    m_filterMaxLevel    = desired.maxLevel;
+    m_lampFilter        = desired.lampFilter;
+    if (m_filterMinLevel <= 1.01f && m_filterMaxLevel >= 14.99f) m_levelPresetIdx = 0;
+    if (m_collectionFilter > 1 + static_cast<int>(m_collections.size())) m_collectionFilter = 0;
+    if (m_collectionFilter >= 2) m_activeCollectionIndex = m_collectionFilter - 2;
+    if (m_activeCollectionIndex >= static_cast<int>(m_collections.size())) m_activeCollectionIndex = 0;
 
     ChartLoader loader;
-    m_charts=loader.ScanCharts("resources/charts");
-    auto custom=loader.ScanCharts(Paths::User("charts"));
-    for(auto& c:custom) {
-        auto existing=std::find_if(m_charts.begin(),m_charts.end(),[&](const ChartInfo& other){return other.id==c.id;});
-        if(existing==m_charts.end()) m_charts.push_back(std::move(c)); else *existing=std::move(c);
+    m_charts = loader.ScanCharts("resources/charts");
+    auto custom = loader.ScanCharts(Paths::User("charts"));
+    for (auto& c : custom) {
+        auto existing = std::find_if(m_charts.begin(), m_charts.end(),
+                                     [&](const ChartInfo& other) { return other.id == c.id; });
+        if (existing == m_charts.end()) m_charts.push_back(std::move(c));
+        else *existing = std::move(c);
     }
     RefreshChartLamps();
-    m_selected=-1;
+    m_selected = -1;
     Filter(false);
 
-    auto target=SelectContextManager::ResolveRestoredSelection(m_charts,m_visible,desired);
-    if(target.clearedObscuringFilters) {
-        m_collectionFilter=0;
-        m_filterMinLevel=1.0f;
-        m_filterMaxLevel=15.0f;
-        m_levelPresetIdx=0;
-        m_lampFilter=SelectLampFilter::All;
-        if(m_search) m_search->SetText("");
+    auto target = SelectContextManager::ResolveRestoredSelection(m_charts, m_visible, desired);
+    if (target.clearedObscuringFilters) {
+        m_collectionFilter = 0;
+        m_filterMinLevel   = 1.0f;
+        m_filterMaxLevel   = 15.0f;
+        m_levelPresetIdx   = 0;
+        m_lampFilter       = SelectLampFilter::All;
+        if (m_search) m_search->SetText("");
         Filter(false);
-        target=SelectContextManager::ResolveRestoredSelection(m_charts,m_visible,desired);
+        target = SelectContextManager::ResolveRestoredSelection(m_charts, m_visible, desired);
     }
-    if(target.chartIndex>=0) {
-        Select(target.chartIndex,target.difficultyIndex);
-        const float maxScroll=static_cast<float>(std::max(0,static_cast<int>(m_visible.size())-6));
-        if(desired.scrollPos>0.01f) {
-            const auto visIt=std::find(m_visible.begin(),m_visible.end(),m_selected);
-            if(visIt!=m_visible.end()) {
-                const float row=static_cast<float>(visIt-m_visible.begin());
-                if(desired.scrollPos<=row && row<desired.scrollPos+6.0f)
-                    m_scrollTarget=std::clamp(desired.scrollPos,0.0f,maxScroll);
+    if (target.chartIndex >= 0) {
+        Select(target.chartIndex, target.difficultyIndex);
+        if (desired.scrollPos > 0.01f && m_songScrollPanel) {
+            const NormRect vp = SongListViewport();
+            const float visibleRows = std::max(1.0f, vp.height / kSongRowStep);
+            const float maxRowScroll = std::max(0.0f, static_cast<float>(m_visible.size()) - visibleRows);
+            const auto visIt = std::find(m_visible.begin(), m_visible.end(), m_selected);
+            if (visIt != m_visible.end()) {
+                const float row = static_cast<float>(visIt - m_visible.begin());
+                if (desired.scrollPos <= row && row < desired.scrollPos + visibleRows) {
+                    m_scrollTarget = std::clamp(desired.scrollPos, 0.0f, maxRowScroll);
+                    SetPanelScrollTarget(*m_songScrollPanel, m_scrollTarget * kSongRowStep, true);
+                }
             }
         }
-        m_scrollPos=m_scrollTarget;
-        m_scroll=static_cast<int>(std::floor(m_scrollPos));
+        if (m_songScrollPanel) {
+            m_scrollPos = m_songScrollPanel->GetScrollOffset() / kSongRowStep;
+        }
+        m_scroll = static_cast<int>(std::floor(m_scrollPos));
     }
-    m_restoringContext=false;
+    m_restoringContext = false;
     PersistSelectContext(false);
 }
+
 void SceneSelect::Filter(bool allowFallbackSelect) {
-    if(m_collectionFilter<0 || m_collectionFilter>1+static_cast<int>(m_collections.size())) m_collectionFilter=0;
-    m_visible.clear(); const auto query=Lower(m_search->GetText());
-    for(int i=0;i<static_cast<int>(m_charts.size());++i) {
-        const auto& c=m_charts[i];
-        bool matchCol=true;
-        if(m_collectionFilter==1) matchCol=m_favorites.contains(c.id);
-        else if(m_collectionFilter>=2) matchCol=CollectionManager::ContainsChart(m_collections[static_cast<size_t>(m_collectionFilter-2)],c.id);
-        if(!matchCol) continue;
-        const auto lampIt=m_chartLamps.find(c.id);
-        const SelectLamp lamp=(lampIt!=m_chartLamps.end())?lampIt->second:SelectLamp::Unplayed;
-        if(!MatchesLampFilter(lamp,m_lampFilter)) continue;
-        if(!ChartMatchesLevelRange(c,-1,m_filterMinLevel,m_filterMaxLevel)) continue;
-        std::string hay=c.title+" "+c.artist+" "+c.charter;
-        for(const auto& tag:c.tags) hay+=" "+tag;
-        if(Lower(hay).find(query)!=std::string::npos) m_visible.push_back(i);
+    if (m_collectionFilter < 0 || m_collectionFilter > 1 + static_cast<int>(m_collections.size()))
+        m_collectionFilter = 0;
+    m_visible.clear();
+    const auto query = Lower(m_search ? m_search->GetText() : std::string{});
+    for (int i = 0; i < static_cast<int>(m_charts.size()); ++i) {
+        const auto& c = m_charts[i];
+        bool matchCol = true;
+        if (m_collectionFilter == 1)
+            matchCol = m_favorites.contains(c.id);
+        else if (m_collectionFilter >= 2)
+            matchCol = CollectionManager::ContainsChart(m_collections[static_cast<size_t>(m_collectionFilter - 2)], c.id);
+        if (!matchCol) continue;
+        const auto lampIt = m_chartLamps.find(c.id);
+        const SelectLamp lamp = (lampIt != m_chartLamps.end()) ? lampIt->second : SelectLamp::Unplayed;
+        if (!MatchesLampFilter(lamp, m_lampFilter)) continue;
+        if (!ChartMatchesLevelRange(c, -1, m_filterMinLevel, m_filterMaxLevel)) continue;
+        std::string hay = c.title + " " + c.artist + " " + c.charter;
+        for (const auto& tag : c.tags) hay += " " + tag;
+        if (Lower(hay).find(query) != std::string::npos) m_visible.push_back(i);
     }
-    std::stable_sort(m_visible.begin(),m_visible.end(),[this](int a,int b){
-        if(m_sort==1 && m_charts[a].bpm!=m_charts[b].bpm) return m_charts[a].bpm<m_charts[b].bpm;
-        if(m_sort==2 && m_charts[a].difficulties.back().level!=m_charts[b].difficulties.back().level) return m_charts[a].difficulties.back().level<m_charts[b].difficulties.back().level;
-        return m_charts[a].title<m_charts[b].title;
+    std::stable_sort(m_visible.begin(), m_visible.end(), [this](int a, int b) {
+        if (m_sort == 1 && m_charts[a].bpm != m_charts[b].bpm) return m_charts[a].bpm < m_charts[b].bpm;
+        if (m_sort == 2 && m_charts[a].difficulties.back().level != m_charts[b].difficulties.back().level)
+            return m_charts[a].difficulties.back().level < m_charts[b].difficulties.back().level;
+        return m_charts[a].title < m_charts[b].title;
     });
-    const float maxScroll=static_cast<float>(std::max(0,static_cast<int>(m_visible.size())-6));
-    m_scrollTarget=std::clamp(m_scrollTarget,0.0f,maxScroll);
-    m_scrollPos=std::clamp(m_scrollPos,0.0f,maxScroll);
-    m_scroll=static_cast<int>(std::floor(m_scrollTarget));
-    if(std::find(m_visible.begin(),m_visible.end(),m_selected)==m_visible.end()) {
-        m_selected=-1;
-        if(allowFallbackSelect && !m_visible.empty()) Select(m_visible.front());
-    } else {
-        const auto visIt=std::find(m_visible.begin(),m_visible.end(),m_selected);
-        const float row=static_cast<float>(visIt-m_visible.begin());
-        if(row<m_scrollTarget) m_scrollTarget=row;
-        if(row>=m_scrollTarget+6.0f) m_scrollTarget=row-5.0f;
-        m_scrollTarget=std::clamp(m_scrollTarget,0.0f,maxScroll);
+
+    SyncSongScrollMetrics();
+    if (std::find(m_visible.begin(), m_visible.end(), m_selected) == m_visible.end()) {
+        m_selected = -1;
+        if (allowFallbackSelect && !m_visible.empty()) Select(m_visible.front());
+    } else if (m_songScrollPanel) {
+        const auto visIt = std::find(m_visible.begin(), m_visible.end(), m_selected);
+        const float row  = static_cast<float>(visIt - m_visible.begin());
+        const NormRect vp = SongListViewport();
+        EnsurePanelItemVisible(*m_songScrollPanel, { 0.0f, row * kSongRowStep, vp.width, kSongRowHeight }, vp.height, 0.008f);
     }
-    if(m_buttons.size()>=4) {
-        if(m_collectionFilter==0) {m_buttons[0]->SetText("全部");m_buttons[0]->SetFontSize(0.017f);}
-        else if(m_collectionFilter==1) {m_buttons[0]->SetText("收藏");m_buttons[0]->SetFontSize(0.017f);}
-        else {m_buttons[0]->SetText(m_collections[static_cast<size_t>(m_collectionFilter-2)].name);m_buttons[0]->SetFontSize(0.0145f);}
-        VisualStyle::ApplyButton(m_buttons[0].get(),m_collectionFilter>0?ButtonVariant::Primary:ButtonVariant::Secondary);
-        m_buttons[1]->SetText(m_sort==0?"曲名":m_sort==1?"BPM":"难度");
-        static constexpr const char* kLampLabels[5]={"全灯","未游","CLR+","FC+","AP"};
-        m_buttons[2]->SetText(kLampLabels[static_cast<int>(m_lampFilter)]);
-        VisualStyle::ApplyButton(m_buttons[2].get(),m_lampFilter!=SelectLampFilter::All?ButtonVariant::Accent:ButtonVariant::Secondary);
-        const bool fullRange=(m_filterMinLevel<=1.01f && m_filterMaxLevel>=14.99f);
-        m_buttons[3]->SetText(fullRange?std::string("全定数"):("Lv."+FormatDifficultyLevel(m_filterMinLevel)+"~"+FormatDifficultyLevel(m_filterMaxLevel)));
-        VisualStyle::ApplyButton(m_buttons[3].get(),!fullRange?ButtonVariant::Primary:ButtonVariant::Secondary);
-    }
-    if(m_selected<0) {
-        m_rebuild=true;
+
+    RefreshFilterButtons();
+    if (m_selected < 0) {
+        m_rebuild = true;
         sakura::audio::AudioManager::GetInstance().StopMusic();
-        if(!m_buttons.empty()) m_buttons.back()->SetText("开始演奏   →");
     }
-    if(!m_buttons.empty()) m_buttons.back()->SetEnabled(m_selected>=0);
+    RefreshStartButtonLabel();
 }
-void SceneSelect::Select(int index,int difficulty) {
-    if(index<0 || index>=static_cast<int>(m_charts.size())) return;
-    const bool changed=index!=m_selected;
+
+void SceneSelect::Select(int index, int difficulty) {
+    if (index < 0 || index >= static_cast<int>(m_charts.size())) return;
+    const bool changed = (index != m_selected);
     std::string prevDiffName;
     float prevDiffLevel = 0.0f;
     const bool hadPrev = (m_selected >= 0 && m_selected < static_cast<int>(m_charts.size()) &&
@@ -312,433 +876,722 @@ void SceneSelect::Select(int index,int difficulty) {
         prevDiffLevel = m_charts[m_selected].difficulties[m_difficulty].level;
     }
     const int prevDifficulty = m_difficulty;
-    m_selected=index; const auto& c=m_charts[index];
+    m_selected = index;
+    const auto& c = m_charts[index];
     int targetDiff = difficulty;
     if (targetDiff < 0) {
         if (!changed) targetDiff = m_difficulty;
         else if (hadPrev) targetDiff = ResolveMatchingDifficultyIndex(c, prevDiffName, prevDiffLevel);
         else targetDiff = 0;
     }
-    m_difficulty=std::clamp(targetDiff,0,static_cast<int>(c.difficulties.size())-1);
+    m_difficulty = std::clamp(targetDiff, 0, static_cast<int>(c.difficulties.size()) - 1);
     const bool diffChanged = (m_difficulty != prevDifficulty);
-    if(changed) {
-        m_previewTimer=0.30f; m_previewPlaying=false;
+
+    if (changed) {
+        m_previewTimer   = 0.30f;
+        m_previewPlaying = false;
         ResourceManager::GetInstance().UnloadTexture(m_cover);
-        const std::string coverPath=c.coverFile.empty()?"":(c.folderPath+"/"+c.coverFile);
-        m_cover=coverPath.empty()?INVALID_HANDLE:ResourceManager::GetInstance().LoadTexture(coverPath).value_or(INVALID_HANDLE);
+        const std::string coverPath = c.coverFile.empty() ? "" : (c.folderPath + "/" + c.coverFile);
+        m_cover = coverPath.empty()
+            ? INVALID_HANDLE
+            : ResourceManager::GetInstance().LoadTexture(coverPath).value_or(INVALID_HANDLE);
         m_bgCover.UnloadImage();
-        if(!coverPath.empty() && m_bgCover.LoadImage(coverPath)){
+        if (!coverPath.empty() && m_bgCover.LoadImage(coverPath)) {
             m_bgCover.SetDimming(0.68f);
-            m_bgCover.SetBlurEnabled(Config::GetInstance().Get<bool>("graphics.background_blur",true));
+            m_bgCover.SetBlurEnabled(Config::GetInstance().Get<bool>("graphics.background_blur", true));
             m_bgCover.SetBlurStrength(0.84f);
         }
     }
-    ChartLoader loader; auto chart=loader.LoadChartData(c.folderPath+"/"+c.difficulties[m_difficulty].chartFile);
-    m_best=chart?sakura::data::Database::GetInstance().GetBestScore(c.id,c.difficulties[m_difficulty].name,Replay::Hash(*chart,c.offset)):std::nullopt;
-    m_noteCount=chart?JudgmentCount(*chart):0; m_chartEnd=chart?ChartEndTime(*chart):0;
-    m_npsProfile=chart?ComputeDualZoneNpsCurve(*chart,48):DualZoneNpsProfile{};
-    if(changed || diffChanged) {
+
+    const auto& diffInfo = c.difficulties[m_difficulty];
+    ChartLoader loader;
+    auto chart = loader.LoadChartData(c.folderPath + "/" + diffInfo.chartFile);
+    m_best = chart
+        ? sakura::data::Database::GetInstance().GetBestScore(c.id, diffInfo.name, Replay::Hash(*chart, c.offset))
+        : std::nullopt;
+    m_noteCount  = chart ? JudgmentCount(*chart) : 0;
+    m_chartEnd   = chart ? ChartEndTime(*chart) : 0;
+    m_npsProfile = chart ? ComputeDualZoneNpsCurve(*chart, 48) : DualZoneNpsProfile{};
+
+    if (chart) {
+        m_kbNoteCount    = static_cast<int>(chart->keyboardNotes.size());
+        m_holdNoteCount  = static_cast<int>(std::count_if(
+            chart->keyboardNotes.begin(), chart->keyboardNotes.end(),
+            [](const KeyboardNote& kn) { return kn.type == NoteType::Hold; }));
+        m_mouseNoteCount = static_cast<int>(chart->mouseNotes.size());
+        m_minBpm = c.bpm;
+        m_maxBpm = c.bpm;
+        for (const auto& tp : chart->timingPoints) {
+            if (tp.bpm > 1.0f) {
+                m_minBpm = std::min(m_minBpm, tp.bpm);
+                m_maxBpm = std::max(m_maxBpm, tp.bpm);
+            }
+        }
+    } else {
+        m_kbNoteCount    = diffInfo.noteCount;
+        m_holdNoteCount  = diffInfo.holdCount;
+        m_mouseNoteCount = diffInfo.mouseNoteCount;
+        m_minBpm         = c.bpm;
+        m_maxBpm         = c.bpm;
+    }
+
+    if (changed && m_startInput && m_endInput && m_chartEnd > 0) {
+        try {
+            const double curStart = std::stod(m_startInput->GetText());
+            const double curEnd   = std::stod(m_endInput->GetText());
+            if (curStart * 1000.0 >= static_cast<double>(m_chartEnd) ||
+                (curEnd > 0.0 && curEnd * 1000.0 > static_cast<double>(m_chartEnd) + 1000.0)) {
+                m_startInput->SetText("0");
+                m_endInput->SetText("0");
+            }
+        } catch (...) {
+            m_startInput->SetText("0");
+            m_endInput->SetText("0");
+        }
+    }
+
+    if (changed || diffChanged) {
         m_globalEntries.clear();
         m_globalMyRank.reset();
         m_leaderboardStatus.clear();
-        m_leaderboardLoading=false;
-        m_leaderboardPendingFetch=false;
-        m_leaderboardDebounce=0.0f;
+        m_leaderboardLoading      = false;
+        m_leaderboardPendingFetch = false;
+        m_leaderboardDebounce     = 0.0f;
+        if (m_leaderboardScrollPanel) SetPanelScrollTarget(*m_leaderboardScrollPanel, 0.0f, true);
+        if (m_replayScrollPanel) SetPanelScrollTarget(*m_replayScrollPanel, 0.0f, true);
     }
-    if(m_showGlobalLeaderboard || (m_options.ghostMode==GhostMode::OnlineRival && (changed || diffChanged || m_globalEntries.empty()))) {
-        const std::string& chartId=c.id;
-        const std::string& diffName=c.difficulties[m_difficulty].name;
-        if(!ApplyCachedLeaderboard(chartId,diffName)) {
-            m_leaderboardStatus="正在加载全球排行榜...";
+
+    RefreshLocalReplays();
+
+    const bool wantOnlineLb = (m_rightTab == 1 && m_leaderboardViewMode > 0)
+        || (m_options.ghostMode == GhostMode::OnlineRival && (changed || diffChanged || m_globalEntries.empty()));
+    if (wantOnlineLb) {
+        if (!ApplyCachedLeaderboard(c.id, diffInfo.name)) {
+            m_leaderboardStatus = (m_leaderboardViewMode == 2)
+                ? "正在同步劲敌圈排行榜..."
+                : "正在加载全球排行榜...";
         }
-        m_leaderboardPendingFetch=true;
-        m_leaderboardDebounce=0.18f;
+        SyncLeaderboardScrollMetrics();
+        m_leaderboardPendingFetch = true;
+        m_leaderboardDebounce     = 0.18f;
     }
-    m_rebuild=true;
-    const auto it=std::find(m_visible.begin(),m_visible.end(),index);
-    if(it!=m_visible.end()) {
-        const float row=static_cast<float>(it-m_visible.begin());
-        const float maxScroll=static_cast<float>(std::max(0,static_cast<int>(m_visible.size())-6));
-        if(row<m_scrollTarget) m_scrollTarget=row;
-        if(row>=m_scrollTarget+6.0f) m_scrollTarget=row-5.0f;
-        m_scrollTarget=std::clamp(m_scrollTarget,0.0f,maxScroll);
-        m_scroll=static_cast<int>(std::floor(m_scrollTarget));
+
+    RefreshFilterButtons();
+    RefreshStartButtonLabel();
+    m_rebuild = true;
+
+    const auto it = std::find(m_visible.begin(), m_visible.end(), index);
+    if (it != m_visible.end() && m_songScrollPanel) {
+        const float row   = static_cast<float>(it - m_visible.begin());
+        const NormRect vp = SongListViewport();
+        EnsurePanelItemVisible(*m_songScrollPanel, { 0.0f, row * kSongRowStep, vp.width, kSongRowHeight }, vp.height, 0.008f);
+        m_scrollPos    = m_songScrollPanel->GetScrollOffset() / kSongRowStep;
+        m_scrollTarget = m_scrollPos;
+        m_scroll       = static_cast<int>(std::floor(m_scrollPos));
     }
-    if(!m_restoringContext) PersistSelectContext(false);
+    if (!m_restoringContext) PersistSelectContext(false);
 }
+
 void SceneSelect::SelectRelative(int delta) {
-    if(m_visible.empty()) return;
-    const auto it=std::find(m_visible.begin(),m_visible.end(),m_selected);
-    const int row=it==m_visible.end()?0:static_cast<int>(it-m_visible.begin());
-    Select(m_visible[std::clamp(row+delta,0,static_cast<int>(m_visible.size())-1)]);
+    if (m_visible.empty()) return;
+    const auto it  = std::find(m_visible.begin(), m_visible.end(), m_selected);
+    const int row  = (it == m_visible.end()) ? 0 : static_cast<int>(it - m_visible.begin());
+    const int next = std::clamp(row + delta, 0, static_cast<int>(m_visible.size()) - 1);
+    Select(m_visible[next]);
 }
-bool SceneSelect::SelectChart(const std::string& id,int difficulty) {
-    for(int i:m_visible) if(m_charts[i].id==id) {Select(i,difficulty);return true;}
+
+bool SceneSelect::SelectChart(const std::string& id, int difficulty) {
+    for (int i : m_visible) {
+        if (m_charts[i].id == id) {
+            Select(i, difficulty);
+            return true;
+        }
+    }
     return false;
 }
+
 bool SceneSelect::ApplyCachedLeaderboard(const std::string& chartId, const std::string& diffName) {
-    const std::string_view scope=(m_leaderboardViewMode==2)?"rivals":"global";
-    auto cached=sakura::net::APIClient::GetInstance().GetCachedLeaderboard(chartId,diffName,scope);
-    if(!cached.has_value()) return false;
-    m_globalEntries=std::move(cached->entries);
-    m_globalMyRank=cached->myRank;
-    m_leaderboardLoading=false;
-    m_leaderboardStatus=m_globalEntries.empty()?((m_leaderboardViewMode==2)?"劲敌圈暂无记录 · 点击全球榜选手可加为劲敌":"暂无上榜记录 · 完成正式演奏抢占榜首"):"";
+    const std::string_view scope = (m_leaderboardViewMode == 2) ? "rivals" : "global";
+    auto cached = sakura::net::APIClient::GetInstance().GetCachedLeaderboard(chartId, diffName, scope);
+    if (!cached.has_value()) return false;
+    m_globalEntries     = std::move(cached->entries);
+    m_globalMyRank      = cached->myRank;
+    m_leaderboardLoading = false;
+    m_leaderboardStatus = m_globalEntries.empty()
+        ? ((m_leaderboardViewMode == 2) ? "劲敌圈暂无记录 · 点击全球榜选手可加为劲敌" : "暂无上榜记录 · 完成正式演奏抢占榜首")
+        : "";
+    SyncLeaderboardScrollMetrics();
     return true;
 }
+
 void SceneSelect::FetchGlobalLeaderboard() {
-    if(m_selected<0) return;
-    const auto& c=m_charts[m_selected];
-    const std::string chartId=c.id;
-    const std::string diffName=c.difficulties[m_difficulty].name;
-    const std::string scope=(m_leaderboardViewMode==2)?"rivals":"global";
-    m_leaderboardPendingFetch=false;
-    m_leaderboardDebounce=0.0f;
-    if(m_globalEntries.empty()) {
-        ApplyCachedLeaderboard(chartId,diffName);
+    if (m_selected < 0) return;
+    const auto& c            = m_charts[m_selected];
+    const std::string chartId  = c.id;
+    const std::string diffName = c.difficulties[m_difficulty].name;
+    const std::string scope    = (m_leaderboardViewMode == 2) ? "rivals" : "global";
+    m_leaderboardPendingFetch = false;
+    m_leaderboardDebounce     = 0.0f;
+    if (m_globalEntries.empty()) {
+        ApplyCachedLeaderboard(chartId, diffName);
     }
-    const bool hadCachedEntries=!m_globalEntries.empty();
-    m_leaderboardLoading=true;
-    if(!hadCachedEntries) {
-        m_leaderboardStatus=(scope=="rivals")?"正在同步劲敌圈排行榜...":"正在加载全球排行榜...";
+    const bool hadCachedEntries = !m_globalEntries.empty();
+    m_leaderboardLoading = true;
+    if (!hadCachedEntries) {
+        m_leaderboardStatus = (scope == "rivals") ? "正在同步劲敌圈排行榜..." : "正在加载全球排行榜...";
     }
-    auto alive=m_alive;
-    const int modeSnap=m_leaderboardViewMode;
-    sakura::net::APIClient::GetInstance().FetchLeaderboardAsync(chartId,diffName,8,[this,alive,chartId,diffName,modeSnap](sakura::net::LeaderboardResult res){
-        if(!*alive) return;
-        if(m_selected<0 || m_charts[m_selected].id!=chartId || m_charts[m_selected].difficulties[m_difficulty].name!=diffName || m_leaderboardViewMode!=modeSnap) return;
-        m_leaderboardLoading=false;
-        if(!res.ok) {
-            if(m_globalEntries.empty()) {
-                m_leaderboardStatus=res.error;
+    auto alive        = m_alive;
+    const int modeSnap = m_leaderboardViewMode;
+    sakura::net::APIClient::GetInstance().FetchLeaderboardAsync(
+        chartId, diffName, 50,
+        [this, alive, chartId, diffName, modeSnap](sakura::net::LeaderboardResult res) {
+            if (!*alive) return;
+            if (m_selected < 0 || m_charts[m_selected].id != chartId ||
+                m_charts[m_selected].difficulties[m_difficulty].name != diffName ||
+                m_leaderboardViewMode != modeSnap)
+                return;
+            m_leaderboardLoading = false;
+            if (!res.ok) {
+                if (m_globalEntries.empty()) {
+                    m_leaderboardStatus = res.error;
+                }
+                m_rebuild = true;
+                return;
             }
-            m_rebuild=true;
-            return;
-        }
-        m_globalMyRank=res.myRank;
-        m_globalEntries=std::move(res.entries);
-        m_leaderboardStatus=m_globalEntries.empty()?((modeSnap==2)?"劲敌圈暂无成绩 · 点击任意选手可加为劲敌":"暂无上榜记录 · 完成正式演奏抢占榜首"):"";
-        m_rebuild=true;
-    },scope);
+            m_globalMyRank      = res.myRank;
+            m_globalEntries     = std::move(res.entries);
+            m_leaderboardStatus = m_globalEntries.empty()
+                ? ((modeSnap == 2) ? "劲敌圈暂无成绩 · 点击任意选手可加为劲敌" : "暂无上榜记录 · 完成正式演奏抢占榜首")
+                : "";
+            SyncLeaderboardScrollMetrics();
+            m_rebuild = true;
+        },
+        scope);
 }
+
 void SceneSelect::WatchOnlineReplay(const sakura::net::LeaderboardRow& row) {
-    if(m_selected<0 || !row.hasReplay || row.scoreId.empty()) return;
-    const std::string dest=Paths::User("replays/online_"+row.scoreId+".skr");
-    ToastManager::Instance().Show("正在下载 "+row.username+" 的线上回放...",ToastType::Info,2.0f);
-    auto alive=m_alive;
-    const int selIdx=m_selected, diffIdx=m_difficulty;
-    sakura::net::APIClient::GetInstance().DownloadReplayAsync(row.scoreId,dest,[this,alive,selIdx,diffIdx](bool ok,std::string localPath){
-        if(!*alive) return;
-        if(!ok || selIdx<0 || selIdx>=static_cast<int>(m_charts.size())) {
-            ToastManager::Instance().Show("下载线上回放失败",ToastType::Error,3.0f);
-            return;
-        }
-        PlayOptions opts;
-        opts.mode=PlayMode::Replay;
-        opts.replayFile=localPath;
-        m_manager.SwitchScene(std::make_unique<SceneGame>(m_manager,m_charts[selIdx],diffIdx,opts),TransitionType::SakuraSweep,0.42f);
-    });
+    if (m_selected < 0 || !row.hasReplay || row.scoreId.empty()) return;
+    const std::string dest = Paths::User("replays/online_" + row.scoreId + ".skr");
+    ToastManager::Instance().Show("正在下载 " + row.username + " 的线上回放...", ToastType::Info, 2.0f);
+    auto alive       = m_alive;
+    const int selIdx  = m_selected;
+    const int diffIdx = m_difficulty;
+    sakura::net::APIClient::GetInstance().DownloadReplayAsync(
+        row.scoreId, dest,
+        [this, alive, selIdx, diffIdx](bool ok, std::string localPath) {
+            if (!*alive) return;
+            if (!ok || selIdx < 0 || selIdx >= static_cast<int>(m_charts.size())) {
+                ToastManager::Instance().Show("下载线上回放失败", ToastType::Error, 3.0f);
+                return;
+            }
+            PlayOptions opts;
+            opts.mode       = PlayMode::Replay;
+            opts.replayFile = localPath;
+            m_manager.SwitchScene(
+                std::make_unique<SceneGame>(m_manager, m_charts[selIdx], diffIdx, opts),
+                TransitionType::SakuraSweep, 0.42f);
+        });
 }
+
 void SceneSelect::CreatePresetCollection() {
-    static constexpr const char* kPresets[]={"热身曲单","右手特训","高难冲分"};
-    auto exists=[this](std::string_view name){
-        return std::any_of(m_collections.begin(),m_collections.end(),[&](const SongCollection& col){return col.name==name;});
+    static constexpr const char* kPresets[] = { "热身曲单", "右手特训", "高难冲分" };
+    auto exists = [this](std::string_view name) {
+        return std::any_of(m_collections.begin(), m_collections.end(),
+                           [&](const SongCollection& col) { return col.name == name; });
     };
     std::string chosen;
-    for(const char* preset:kPresets) {
-        if(!exists(preset)) {chosen=preset; break;}
+    for (const char* preset : kPresets) {
+        if (!exists(preset)) { chosen = preset; break; }
     }
-    if(chosen.empty()) {
-        int n=static_cast<int>(m_collections.size())+1;
-        chosen="精选曲单 #"+std::to_string(n);
-        while(exists(chosen)) {++n; chosen="精选曲单 #"+std::to_string(n);}
+    if (chosen.empty()) {
+        int n = static_cast<int>(m_collections.size()) + 1;
+        chosen = "精选曲单 #" + std::to_string(n);
+        while (exists(chosen)) { ++n; chosen = "精选曲单 #" + std::to_string(n); }
     }
-    const auto created=CollectionManager::CreateCollection(m_collections,chosen);
+    const auto created = CollectionManager::CreateCollection(m_collections, chosen);
     CollectionManager::SaveToConfig(m_collections);
-    m_activeCollectionIndex=static_cast<int>(m_collections.size())-1;
-    ToastManager::Instance().Show("已新建曲单「"+created.name+"」· 点「入单」可收入当前曲目",ToastType::Success,2.8f);
-    m_rebuild=true;
+    m_activeCollectionIndex = static_cast<int>(m_collections.size()) - 1;
+    ToastManager::Instance().Show("已新建曲单「" + created.name + "」· 点「入单」可收入当前曲目", ToastType::Success, 2.8f);
+    RefreshFilterButtons();
+    m_rebuild = true;
 }
+
 void SceneSelect::ToggleCurrentInCollection() {
-    if(m_selected<0 || m_selected>=static_cast<int>(m_charts.size())) return;
-    const auto& c=m_charts[m_selected];
-    if(m_collections.empty()) {
-        CollectionManager::CreateCollection(m_collections,"精选曲单 1");
-        m_activeCollectionIndex=0;
+    if (m_selected < 0 || m_selected >= static_cast<int>(m_charts.size())) return;
+    const auto& c = m_charts[m_selected];
+    if (m_collections.empty()) {
+        CollectionManager::CreateCollection(m_collections, "精选曲单 1");
+        m_activeCollectionIndex = 0;
     }
-    int targetIdx=0;
-    if(m_collectionFilter>=2 && m_collectionFilter-2<static_cast<int>(m_collections.size())) targetIdx=m_collectionFilter-2;
-    else if(m_activeCollectionIndex>=0 && m_activeCollectionIndex<static_cast<int>(m_collections.size())) targetIdx=m_activeCollectionIndex;
-    const std::string colId=m_collections[static_cast<size_t>(targetIdx)].id;
-    const std::string colName=m_collections[static_cast<size_t>(targetIdx)].name;
-    CollectionManager::ToggleChartInCollection(m_collections,colId,c.id);
+    int targetIdx = 0;
+    if (m_collectionFilter >= 2 && m_collectionFilter - 2 < static_cast<int>(m_collections.size()))
+        targetIdx = m_collectionFilter - 2;
+    else if (m_activeCollectionIndex >= 0 && m_activeCollectionIndex < static_cast<int>(m_collections.size()))
+        targetIdx = m_activeCollectionIndex;
+    const std::string colId   = m_collections[static_cast<size_t>(targetIdx)].id;
+    const std::string colName = m_collections[static_cast<size_t>(targetIdx)].name;
+    CollectionManager::ToggleChartInCollection(m_collections, colId, c.id);
     CollectionManager::SaveToConfig(m_collections);
-    const bool inCol=CollectionManager::ContainsChart(m_collections[static_cast<size_t>(targetIdx)],c.id);
+    const bool inCol = CollectionManager::ContainsChart(m_collections[static_cast<size_t>(targetIdx)], c.id);
     ToastManager::Instance().Show(
-        inCol?("已加入曲单「"+colName+"」"):("已从曲单「"+colName+"」移除"),
-        inCol?ToastType::Success:ToastType::Info,2.4f);
-    m_rebuild=true;
-    if(m_collectionFilter>=2) Filter();
+        inCol ? ("已加入曲单「" + colName + "」") : ("已从曲单「" + colName + "」移除"),
+        inCol ? ToastType::Success : ToastType::Info, 2.4f);
+    RefreshFilterButtons();
+    m_rebuild = true;
+    if (m_collectionFilter >= 2) Filter();
 }
+
 bool SceneSelect::IsSelectedMatchingDaily() const {
-    if(!m_dailyActiveSpec.has_value() || m_selected<0 || m_selected>=static_cast<int>(m_charts.size())) return false;
-    const auto& c=m_charts[m_selected];
-    const std::string& wantId=m_dailyResolvedChartId.empty()?m_dailyActiveSpec->chartId:m_dailyResolvedChartId;
-    if(c.id!=wantId) return false;
-    const int expectedDiff=ResolveMatchingDifficultyIndex(c,m_dailyActiveSpec->difficultyName,m_dailyActiveSpec->difficultyLevel);
-    return m_difficulty==expectedDiff;
+    if (!m_dailyActiveSpec.has_value() || m_selected < 0 || m_selected >= static_cast<int>(m_charts.size()))
+        return false;
+    const auto& c = m_charts[m_selected];
+    const std::string& wantId = m_dailyResolvedChartId.empty() ? m_dailyActiveSpec->chartId : m_dailyResolvedChartId;
+    if (c.id != wantId) return false;
+    const int expectedDiff = ResolveMatchingDifficultyIndex(
+        c, m_dailyActiveSpec->difficultyName, m_dailyActiveSpec->difficultyLevel);
+    return m_difficulty == expectedDiff;
 }
+
 void SceneSelect::ActivateDailyChallenge() {
-    if(m_charts.empty()) {
-        ToastManager::Instance().Show("当前曲库暂无谱面，无法开启今日挑战",ToastType::Warning,3.0f);
+    if (m_charts.empty()) {
+        ToastManager::Instance().Show("当前曲库暂无谱面，无法开启今日挑战", ToastType::Warning, 3.0f);
         return;
     }
-    const auto todaySpec=ComputeOfflineDailyChallenge(GetCurrentDateUtc8());
-    auto resolveChartIndex=[this](const DailyChallengeSpec& spec)->int {
-        for(int i=0;i<static_cast<int>(m_charts.size());++i) if(m_charts[i].id==spec.chartId) return i;
-        if(!spec.chartTitle.empty()) {
-            const std::string want=Lower(spec.chartTitle);
-            for(int i=0;i<static_cast<int>(m_charts.size());++i) if(Lower(m_charts[i].title)==want) return i;
+    const auto todaySpec = ComputeOfflineDailyChallenge(GetCurrentDateUtc8());
+    auto resolveChartIndex = [this](const DailyChallengeSpec& spec) -> int {
+        for (int i = 0; i < static_cast<int>(m_charts.size()); ++i)
+            if (m_charts[i].id == spec.chartId) return i;
+        if (!spec.chartTitle.empty()) {
+            const std::string want = Lower(spec.chartTitle);
+            for (int i = 0; i < static_cast<int>(m_charts.size()); ++i)
+                if (Lower(m_charts[i].title) == want) return i;
         }
         return 0;
     };
-    const int chartIdx=resolveChartIndex(todaySpec);
-    if(std::find(m_visible.begin(),m_visible.end(),chartIdx)==m_visible.end()) {
-        m_search->SetText("");
-        m_collectionFilter=0;
+    const int chartIdx = resolveChartIndex(todaySpec);
+    if (std::find(m_visible.begin(), m_visible.end(), chartIdx) == m_visible.end()) {
+        if (m_search) m_search->SetText("");
+        m_collectionFilter = 0;
         Filter();
     }
-    const int diffIdx=ResolveMatchingDifficultyIndex(m_charts[chartIdx],todaySpec.difficultyName,todaySpec.difficultyLevel);
-    m_dailyActiveSpec=todaySpec;
-    m_dailyResolvedChartId=m_charts[chartIdx].id;
+    const int diffIdx = ResolveMatchingDifficultyIndex(
+        m_charts[chartIdx], todaySpec.difficultyName, todaySpec.difficultyLevel);
+    m_dailyActiveSpec      = todaySpec;
+    m_dailyResolvedChartId = m_charts[chartIdx].id;
     m_dailyMyRank.reset();
-    m_playAsDaily=true;
-    m_options.mode=PlayMode::Standard;
-    m_options.rate=1.0f;
-    m_showGlobalLeaderboard=false;
-    Select(chartIdx,diffIdx);
+    m_playAsDaily           = true;
+    m_options.mode          = PlayMode::Standard;
+    m_options.rate          = 1.0f;
+    m_rightTab              = 0;
+    m_showGlobalLeaderboard = false;
+    Select(chartIdx, diffIdx);
 
-    auto alive=m_alive;
+    auto alive = m_alive;
     sakura::net::APIClient::GetInstance().FetchDailyChallengeAsync(
-        todaySpec.dateUtc8,10,[this,alive,todaySpec](sakura::net::DailyInfoResult res){
-            if(!*alive) return;
-            DailyChallengeSpec spec=todaySpec;
-            if(res.ok && !res.spec.dateUtc8.empty()) {
-                spec=res.spec;
-                m_dailyActiveSpec=spec;
-                for(int i=0;i<static_cast<int>(m_charts.size());++i) {
-                    if(m_charts[i].id==spec.chartId) {
-                        m_dailyResolvedChartId=m_charts[i].id;
-                        if(m_playAsDaily && m_selected!=i) {
-                            if(std::find(m_visible.begin(),m_visible.end(),i)==m_visible.end()) {
-                                m_search->SetText("");
-                                m_collectionFilter=0;
+        todaySpec.dateUtc8, 10,
+        [this, alive, todaySpec](sakura::net::DailyInfoResult res) {
+            if (!*alive) return;
+            DailyChallengeSpec spec = todaySpec;
+            if (res.ok && !res.spec.dateUtc8.empty()) {
+                spec = res.spec;
+                m_dailyActiveSpec = spec;
+                for (int i = 0; i < static_cast<int>(m_charts.size()); ++i) {
+                    if (m_charts[i].id == spec.chartId) {
+                        m_dailyResolvedChartId = m_charts[i].id;
+                        if (m_playAsDaily && m_selected != i) {
+                            if (std::find(m_visible.begin(), m_visible.end(), i) == m_visible.end()) {
+                                if (m_search) m_search->SetText("");
+                                m_collectionFilter = 0;
                                 Filter();
                             }
-                            Select(i,ResolveMatchingDifficultyIndex(m_charts[i],spec.difficultyName,spec.difficultyLevel));
+                            Select(i, ResolveMatchingDifficultyIndex(m_charts[i], spec.difficultyName, spec.difficultyLevel));
                         }
                         break;
                     }
                 }
             }
-            if(res.ok && !res.offlineFallback) m_dailyMyRank=res.leaderboard.myRank;
-            const std::string goalStr=!spec.goalText.empty()?spec.goalText:("目标分数 "+std::to_string(spec.targetScore));
-            std::string rankStr=" · 离线轮换挑战";
-            if(res.ok && !res.offlineFallback) {
-                rankStr=res.leaderboard.myRank.has_value()?(" · 线上排名 #"+std::to_string(*res.leaderboard.myRank)):" · 线上暂未上榜";
+            if (res.ok && !res.offlineFallback) m_dailyMyRank = res.leaderboard.myRank;
+            const std::string goalStr = !spec.goalText.empty()
+                ? spec.goalText
+                : ("目标分数 " + std::to_string(spec.targetScore));
+            std::string rankStr = " · 离线轮换挑战";
+            if (res.ok && !res.offlineFallback) {
+                rankStr = res.leaderboard.myRank.has_value()
+                    ? (" · 线上排名 #" + std::to_string(*res.leaderboard.myRank))
+                    : " · 线上暂未上榜";
             }
-            ToastManager::Instance().Show("今日挑战 ["+spec.dateUtc8+"]："+goalStr+rankStr,ToastType::Info,4.0f);
-            m_rebuild=true;
+            ToastManager::Instance().Show("今日课题 [" + spec.dateUtc8 + "]：" + goalStr + rankStr, ToastType::Info, 4.0f);
+            RefreshStartButtonLabel();
+            m_rebuild = true;
         });
 }
+
 void SceneSelect::BuildDetail() {
-    m_rebuild=false; m_detailButtons.clear();
-    if(m_selected<0) {
-        if(!m_buttons.empty()) m_buttons.back()->SetText("开始演奏   →");
-        return;
+    m_rebuild = false;
+    m_detailButtons.clear();
+    RefreshStartButtonLabel();
+
+    const bool showPracticeInputs = (m_selected >= 0 && m_rightTab == 2);
+    if (m_startInput) {
+        m_startInput->SetVisible(showPracticeInputs);
+        if (!showPracticeInputs) m_startInput->SetFocused(false);
     }
-    if(m_options.mode!=PlayMode::Practice || m_showGlobalLeaderboard){m_startInput->SetFocused(false);m_endInput->SetFocused(false);}
-    const auto& c=m_charts[m_selected];
-    bool inTargetCol=false;
-    if(!m_collections.empty()) {
-        int targetIdx=0;
-        if(m_collectionFilter>=2 && m_collectionFilter-2<static_cast<int>(m_collections.size())) targetIdx=m_collectionFilter-2;
-        else if(m_activeCollectionIndex>=0 && m_activeCollectionIndex<static_cast<int>(m_collections.size())) targetIdx=m_activeCollectionIndex;
-        inTargetCol=CollectionManager::ContainsChart(m_collections[static_cast<size_t>(targetIdx)],c.id);
+    if (m_endInput) {
+        m_endInput->SetVisible(showPracticeInputs);
+        if (!showPracticeInputs) m_endInput->SetFocused(false);
     }
-    static constexpr const char* kLbModeLabels[3]={"本地面板","全球排行","劲敌排行"};
-    m_detailButtons.push_back(Button({0.664f,0.185f,0.082f,0.036f},kLbModeLabels[m_leaderboardViewMode],[this]{
-        m_leaderboardViewMode=(m_leaderboardViewMode+1)%3;
-        m_showGlobalLeaderboard=(m_leaderboardViewMode>0);
-        m_globalEntries.clear(); m_globalMyRank.reset();
-        if(m_showGlobalLeaderboard && m_selected>=0) {
-            ApplyCachedLeaderboard(m_charts[m_selected].id,m_charts[m_selected].difficulties[m_difficulty].name);
-            FetchGlobalLeaderboard();
+
+    if (m_selected < 0) return;
+
+    const auto& c  = m_charts[m_selected];
+    const auto& ds = m_layout.diffStrip;
+    const auto& ts = m_layout.rightTabStrip;
+    const auto& tc = m_layout.rightTabContent;
+
+    // 1. Permanent Difficulty Strip (difficulty pills + favorite toggle)
+    const int count = static_cast<int>(c.difficulties.size());
+    const int first = (m_difficulty / 4) * 4;
+    if (count > 4) {
+        m_detailButtons.push_back(Button(SubRect(ds, 0.0f, 0.08f, 0.058f, 0.84f), "‹",
+            [this, count] { Select(m_selected, (m_difficulty + count - 1) % count); }, false, 0.017f));
+    }
+    const float diffStartRx = (count > 4) ? 0.068f : 0.0f;
+    const float diffSpanRw  = (count > 4) ? 0.664f : 0.800f;
+    const int visDiffs      = std::max(1, std::min(count - first, 4));
+    const float slotRw      = diffSpanRw / static_cast<float>(visDiffs);
+    for (int i = first; i < std::min(first + 4, count); ++i) {
+        const int slot = i - first;
+        m_detailButtons.push_back(Button(
+            SubRect(ds, diffStartRx + static_cast<float>(slot) * slotRw, 0.08f, std::max(0.05f, slotRw - 0.012f), 0.84f),
+            c.difficulties[i].name + " Lv." + FormatDifficultyLevel(c.difficulties[i].level),
+            [this, i] { Select(m_selected, i); },
+            i == m_difficulty, 0.0155f));
+    }
+    if (count > 4) {
+        m_detailButtons.push_back(Button(SubRect(ds, 0.742f, 0.08f, 0.058f, 0.84f), "›",
+            [this, count] { Select(m_selected, (m_difficulty + 1) % count); }, false, 0.017f));
+    }
+    const bool isFav = m_favorites.contains(c.id);
+    auto favBtn = Button(SubRect(ds, 0.815f, 0.08f, 0.185f, 0.84f),
+                         isFav ? "★ 已收藏" : "☆ 收藏", [this] { Favorite(); }, isFav, 0.0155f);
+    if (isFav) VisualStyle::ApplyButton(favBtn.get(), ButtonVariant::Accent);
+    m_detailButtons.push_back(std::move(favBtn));
+
+    // 2. Permanent 3-Tab Moonlit Glass Strip
+    static constexpr const char* kTabLabels[3] = { "曲目详情", "排行天梯", "练习与回放" };
+    for (int t = 0; t < 3; ++t) {
+        const float rx = static_cast<float>(t) * 0.338f;
+        const float rw = (t == 1) ? 0.324f : 0.323f;
+        m_detailButtons.push_back(Button(
+            SubRect(ts, rx, 0.06f, rw, 0.88f),
+            kTabLabels[t],
+            [this, t] { SetRightTab(t); },
+            m_rightTab == t, 0.0165f));
+    }
+
+    // 3. Active Tab Controls inside rightTabContent
+    if (m_rightTab == 0) {
+        const float quickH  = tc.height * 0.105f;
+        const float minQY   = tc.y + tc.height * 0.370f;
+        const float maxQY   = std::max(minQY, tc.y + tc.height * 0.525f - quickH);
+        const float quickY  = std::clamp(0.615f - quickH * 0.5f, minQY, maxQY);
+
+        if (IsSelectedMatchingDaily()) {
+            auto dToggle = Button(
+                { tc.x, quickY, tc.width * 0.315f, quickH },
+                m_playAsDaily ? "今日课题：开" : "今日课题：关",
+                [this] { m_playAsDaily = !m_playAsDaily; RefreshStartButtonLabel(); m_rebuild = true; },
+                m_playAsDaily, 0.0150f);
+            if (m_playAsDaily) VisualStyle::ApplyButton(dToggle.get(), ButtonVariant::Accent);
+            m_detailButtons.push_back(std::move(dToggle));
+        } else {
+            m_detailButtons.push_back(Button(
+                { tc.x, quickY, tc.width * 0.315f, quickH },
+                "排行天梯 ▸",
+                [this] {
+                    if (m_leaderboardViewMode == 0) m_leaderboardViewMode = 1;
+                    SetRightTab(1);
+                },
+                false, 0.0150f));
         }
-        m_rebuild=true;
-    },m_showGlobalLeaderboard,0.0160f));
-    m_detailButtons.push_back(Button({0.752f,0.185f,0.060f,0.036f},m_favorites.contains(c.id)?"已收藏":"收藏",[this]{Favorite();},m_favorites.contains(c.id),0.0165f));
-    m_detailButtons.push_back(Button({0.818f,0.185f,0.060f,0.036f},"+曲单",[this]{CreatePresetCollection();},false,0.0165f));
-    m_detailButtons.push_back(Button({0.884f,0.185f,0.060f,0.036f},inTargetCol?"已入单":"入单",[this]{ToggleCurrentInCollection();},inTargetCol,0.0165f));
-    const int count=static_cast<int>(c.difficulties.size());
-    const int first=(m_difficulty/4)*4;
-    for(int i=first;i<std::min(first+4,count);++i) {
-        const float width=0.425f/std::min(count,4);
-        m_detailButtons.push_back(Button({0.515f+(i%4)*width,0.473f,width-0.008f,0.035f},
-            c.difficulties[i].name+" Lv."+FormatDifficultyLevel(c.difficulties[i].level),[this,i]{Select(m_selected,i);},i==m_difficulty));
-    }
-    if(count>4){
-        m_detailButtons.push_back(Button({0.817f,0.429f,0.055f,0.032f},"‹",[this,count]{Select(m_selected,(m_difficulty+count-1)%count);}));
-        m_detailButtons.push_back(Button({0.884f,0.429f,0.055f,0.032f},"›",[this,count]{Select(m_selected,(m_difficulty+1)%count);}));
-    }
-    if(m_showGlobalLeaderboard) {
-        m_detailButtons.push_back(Button({0.848f,0.528f,0.090f,0.034f},"刷新榜单",[this]{FetchGlobalLeaderboard();}));
-        const int rows=std::min(5,static_cast<int>(m_globalEntries.size()));
-        for(int i=0;i<rows;++i) {
-            if(m_globalEntries[i].hasReplay) {
-                const auto rowCopy=m_globalEntries[i];
-                m_detailButtons.push_back(Button({0.872f,0.574f+i*0.046f,0.066f,0.036f},"回放",[this,rowCopy]{WatchOnlineReplay(rowCopy);}));
-            }
+
+        m_detailButtons.push_back(Button(
+            { tc.x + tc.width * 0.335f, quickY, tc.width * 0.330f, quickH },
+            m_options.mode == PlayMode::Practice ? "区间练习中 ▸" : "区间练习 ▸",
+            [this] {
+                m_options.mode = PlayMode::Practice;
+                RefreshStartButtonLabel();
+                SetRightTab(2);
+            },
+            m_options.mode == PlayMode::Practice, 0.0150f));
+
+        m_detailButtons.push_back(Button(
+            { tc.x + tc.width * 0.685f, quickY, tc.width * 0.315f, quickH },
+            "在工房中编辑",
+            [this] {
+                PersistSelectContext(true);
+                const auto& cur = m_charts[m_selected];
+                m_manager.SwitchScene(
+                    std::make_unique<SceneEditor>(m_manager, cur.folderPath, cur.difficulties[m_difficulty].chartFile),
+                    TransitionType::SilkShutter, 0.38f);
+            },
+            false, 0.0150f));
+    } else if (m_rightTab == 1) {
+        static constexpr const char* kScopeLabels[3] = { "本地记录", "全球天梯", "劲敌对决" };
+        for (int s = 0; s < 3; ++s) {
+            m_detailButtons.push_back(Button(
+                SubRect(tc, static_cast<float>(s) * 0.255f, 0.010f, 0.240f, 0.105f),
+                kScopeLabels[s],
+                [this, s] {
+                    m_leaderboardViewMode   = s;
+                    m_showGlobalLeaderboard = (s > 0);
+                    if (m_leaderboardScrollPanel) SetPanelScrollTarget(*m_leaderboardScrollPanel, 0.0f, true);
+                    if (s > 0 && m_selected >= 0) {
+                        m_globalEntries.clear();
+                        m_globalMyRank.reset();
+                        const auto& cur = m_charts[m_selected];
+                        ApplyCachedLeaderboard(cur.id, cur.difficulties[m_difficulty].name);
+                        FetchGlobalLeaderboard();
+                    } else {
+                        SyncLeaderboardScrollMetrics();
+                    }
+                    m_rebuild = true;
+                },
+                m_leaderboardViewMode == s, 0.0150f));
         }
-    } else {
-        const char* modes[]={"正式演奏","自由练习","自动演示"};
-        for(int i=0;i<3;++i) m_detailButtons.push_back(Button({0.515f+i*0.145f,0.595f,0.135f,0.042f},modes[i],
-            [this,i]{m_options.mode=static_cast<PlayMode>(i);if(i==0)m_options.rate=1;m_rebuild=true;},static_cast<int>(m_options.mode)==i));
-        if(m_options.mode==PlayMode::Standard && IsSelectedMatchingDaily()) {
-            m_detailButtons.push_back(Button({0.848f,0.657f,0.090f,0.034f},m_playAsDaily?"挑战：开":"挑战：关",[this]{
-                m_playAsDaily=!m_playAsDaily;
-                m_rebuild=true;
-            },m_playAsDaily,0.016f));
+        m_detailButtons.push_back(Button(
+            SubRect(tc, 0.780f, 0.010f, 0.220f, 0.105f),
+            "刷新榜单",
+            [this] {
+                if (m_leaderboardViewMode == 0) RefreshLocalReplays();
+                else FetchGlobalLeaderboard();
+            },
+            false, 0.0150f));
+    } else if (m_rightTab == 2) {
+        static constexpr const char* kModes[3] = { "常规", "练习", "自动演示" };
+        for (int m = 0; m < 3; ++m) {
+            m_detailButtons.push_back(Button(
+                SubRect(tc, static_cast<float>(m) * 0.238f, 0.008f, 0.224f, 0.104f),
+                kModes[m],
+                [this, m] {
+                    m_options.mode = static_cast<PlayMode>(m);
+                    if (m == 0) m_options.rate = 1.0f;
+                    RefreshStartButtonLabel();
+                    m_rebuild = true;
+                },
+                static_cast<int>(m_options.mode) == m, 0.0155f));
         }
-        if(m_options.mode==PlayMode::Standard) {
-            m_detailButtons.push_back(Button({0.515f,0.712f,0.235f,0.036f},GhostModeLabel(m_options.ghostMode),[this]{
-                const int next=(static_cast<int>(m_options.ghostMode)+1)%3;
-                m_options.ghostMode=static_cast<GhostMode>(next);
-                if(m_options.ghostMode==GhostMode::OnlineRival && m_selected>=0 && m_globalEntries.empty() && !m_leaderboardLoading) {
-                    ApplyCachedLeaderboard(m_charts[m_selected].id,m_charts[m_selected].difficulties[m_difficulty].name);
-                    m_leaderboardPendingFetch=true;
-                    m_leaderboardDebounce=0.18f;
+
+        if (m_options.mode == PlayMode::Standard && IsSelectedMatchingDaily()) {
+            auto dailyOptBtn = Button(
+                SubRect(tc, 0.728f, 0.008f, 0.272f, 0.104f),
+                m_playAsDaily ? "课题挑战：开" : "课题挑战：关",
+                [this] { m_playAsDaily = !m_playAsDaily; RefreshStartButtonLabel(); m_rebuild = true; },
+                m_playAsDaily, 0.0148f);
+            if (m_playAsDaily) VisualStyle::ApplyButton(dailyOptBtn.get(), ButtonVariant::Accent);
+            m_detailButtons.push_back(std::move(dailyOptBtn));
+        } else {
+            m_detailButtons.push_back(Button(
+                SubRect(tc, 0.728f, 0.008f, 0.272f, 0.104f),
+                m_options.loop ? "区间循环：开" : "区间循环：关",
+                [this] {
+                    m_options.loop = !m_options.loop;
+                    if (m_options.loop && m_options.mode == PlayMode::Standard) m_options.mode = PlayMode::Practice;
+                    RefreshStartButtonLabel();
+                    m_rebuild = true;
+                },
+                m_options.loop, 0.0148f));
+        }
+
+        // Playback speed − / + buttons (0.50x ~ 2.00x)
+        m_detailButtons.push_back(Button(
+            SubRect(tc, 0.0f, 0.132f, 0.085f, 0.105f),
+            "−",
+            [this] {
+                if (m_options.mode == PlayMode::Standard) m_options.mode = PlayMode::Practice;
+                m_options.rate = std::clamp(std::round((m_options.rate - 0.05f) * 20.0f) / 20.0f, 0.50f, 2.00f);
+                RefreshStartButtonLabel();
+                m_rebuild = true;
+            },
+            false, 0.019f));
+
+        m_detailButtons.push_back(Button(
+            SubRect(tc, 0.425f, 0.132f, 0.085f, 0.105f),
+            "+",
+            [this] {
+                if (m_options.mode == PlayMode::Standard) m_options.mode = PlayMode::Practice;
+                m_options.rate = std::clamp(std::round((m_options.rate + 0.05f) * 20.0f) / 20.0f, 0.50f, 2.00f);
+                RefreshStartButtonLabel();
+                m_rebuild = true;
+            },
+            false, 0.019f));
+
+        // Ghost opponent mode selector
+        m_detailButtons.push_back(Button(
+            SubRect(tc, 0.530f, 0.132f, 0.470f, 0.105f),
+            GhostModeLabel(m_options.ghostMode),
+            [this] {
+                const int next = (static_cast<int>(m_options.ghostMode) + 1) % 3;
+                m_options.ghostMode = static_cast<GhostMode>(next);
+                if (m_options.ghostMode == GhostMode::OnlineRival && m_selected >= 0 &&
+                    m_globalEntries.empty() && !m_leaderboardLoading) {
+                    const auto& cur = m_charts[m_selected];
+                    ApplyCachedLeaderboard(cur.id, cur.difficulties[m_difficulty].name);
+                    m_leaderboardPendingFetch = true;
+                    m_leaderboardDebounce     = 0.18f;
                 }
-                m_rebuild=true;
-            },m_options.ghostMode!=GhostMode::Off,0.0165f));
-        }
-        if(m_options.mode!=PlayMode::Standard) {
-            m_detailButtons.push_back(Button({0.815f,0.648f,0.057f,0.035f},"−",[this]{m_options.rate=std::max(0.5f,m_options.rate-0.1f);}));
-            m_detailButtons.push_back(Button({0.883f,0.648f,0.057f,0.035f},"+",[this]{m_options.rate=std::min(2.0f,m_options.rate+0.1f);}));
-        }
-        if(m_options.mode==PlayMode::Practice) m_detailButtons.push_back(Button({0.825f,0.762f,0.116f,0.040f},m_options.loop?"循环：开":"循环：关",[this]{m_options.loop=!m_options.loop;m_rebuild=true;}));
+                m_rebuild = true;
+            },
+            m_options.ghostMode != GhostMode::Off, 0.0148f));
+
+        // Full-song range reset pill
+        m_detailButtons.push_back(Button(
+            SubRect(tc, 0.748f, 0.504f, 0.252f, 0.102f),
+            "全曲区间",
+            [this] {
+                if (m_startInput) m_startInput->SetText("0");
+                if (m_endInput) m_endInput->SetText("0");
+            },
+            false, 0.0148f));
     }
-    if(!m_buttons.empty()) {
-        const bool asDaily=(m_options.mode==PlayMode::Standard && m_playAsDaily && IsSelectedMatchingDaily());
-        m_buttons.back()->SetText(asDaily?"开始今日挑战 →":"开始演奏   →");
-    }
-    m_detailButtons.push_back(Button({0.515f,0.827f,0.18f,0.040f},"播放最近回放",[this]{Start(PlayMode::Replay);}));
-    m_detailButtons.push_back(Button({0.711f,0.827f,0.23f,0.040f},"在工房中编辑",[this]{PersistSelectContext(true);const auto& c=m_charts[m_selected];m_manager.SwitchScene(std::make_unique<SceneEditor>(m_manager,c.folderPath,c.difficulties[m_difficulty].chartFile),TransitionType::SilkShutter,0.38f);}));
 }
+
+void SceneSelect::FavoriteById(const std::string& chartId) {
+    if (chartId.empty()) return;
+    if (m_favorites.contains(chartId)) m_favorites.erase(chartId);
+    else m_favorites.insert(chartId);
+    Config::GetInstance().Set("library.favorites", std::vector<std::string>(m_favorites.begin(), m_favorites.end()));
+    m_rebuild = true;
+    Filter();
+}
+
 void SceneSelect::Favorite() {
-    const auto id=m_charts[m_selected].id;
-    if(m_favorites.contains(id)) m_favorites.erase(id); else m_favorites.insert(id);
-    Config::GetInstance().Set("library.favorites",std::vector<std::string>(m_favorites.begin(),m_favorites.end()));
-    m_rebuild=true;Filter();
+    if (m_selected < 0 || m_selected >= static_cast<int>(m_charts.size())) return;
+    FavoriteById(m_charts[m_selected].id);
 }
+
 void SceneSelect::Start(PlayMode mode) {
-    if(m_selected<0 || m_ghostDownloading) return;
+    if (m_selected < 0 || m_ghostDownloading) return;
     PersistSelectContext(true);
-    auto options=m_options; options.mode=mode;
+    auto options = m_options;
+    options.mode = mode;
     options.ghostReplayFile.clear();
     options.ghostRivalName.clear();
-    if(mode==PlayMode::Standard && m_playAsDaily && m_dailyActiveSpec.has_value() && IsSelectedMatchingDaily()) {
-        options.isDailyChallenge=true;
-        options.dailyDate=m_dailyActiveSpec->dateUtc8;
+    if (mode == PlayMode::Standard && m_playAsDaily && m_dailyActiveSpec.has_value() && IsSelectedMatchingDaily()) {
+        options.isDailyChallenge = true;
+        options.dailyDate        = m_dailyActiveSpec->dateUtc8;
     } else {
-        options.isDailyChallenge=false;
+        options.isDailyChallenge = false;
         options.dailyDate.clear();
     }
-    if(mode==PlayMode::Replay) {
-        const auto key="library.replay_"+m_charts[m_selected].id+"_"+std::to_string(m_difficulty);
-        options.replayFile=Config::GetInstance().Get<std::string>(key,"");
-        if(options.replayFile.empty()) {ToastManager::Instance().Show("这张谱面还没有回放，完成一次正式演奏后即可保存",ToastType::Info);return;}
+    if (mode == PlayMode::Replay) {
+        const auto key = "library.replay_" + m_charts[m_selected].id + "_" + std::to_string(m_difficulty);
+        options.replayFile = Config::GetInstance().Get<std::string>(key, "");
+        if (options.replayFile.empty() && !m_localReplays.empty()) {
+            options.replayFile = m_localReplays.front().path;
+        }
+        if (options.replayFile.empty()) {
+            ToastManager::Instance().Show("这张谱面还没有回放，完成一次正式演奏后即可保存", ToastType::Info);
+            return;
+        }
     }
-    if(mode==PlayMode::Practice) {
+    if (mode == PlayMode::Practice) {
         try {
-            size_t consumedA=0,consumedB=0;
-            const double a=std::stod(m_startInput->GetText(),&consumedA), b=std::stod(m_endInput->GetText(),&consumedB);
-            if(consumedA!=m_startInput->GetText().size() || consumedB!=m_endInput->GetText().size() || !std::isfinite(a)||!std::isfinite(b)||a<0||b<0||a*1000>=m_chartEnd || (b>0&&(b<=a || b*1000>m_chartEnd+1000))) throw std::invalid_argument("range");
-            options.startMs=static_cast<int>(a*1000);options.endMs=static_cast<int>(b*1000);
-        } catch(...) {ToastManager::Instance().Show("请输入有效练习区间：起点 < 终点，终点 0 表示曲终",ToastType::Warning);return;}
-    } else {options.startMs=options.endMs=0;options.loop=false;}
-    if(mode==PlayMode::Standard) {
-        options.rate=1.0f;
-        const auto& c=m_charts[m_selected];
-        const std::string pbKey="library.replay_"+c.id+"_"+std::to_string(m_difficulty);
-        const std::string pbPath=Config::GetInstance().Get<std::string>(pbKey,"");
-        const bool hasPB=ReplayFileExists(pbPath);
-        if(options.ghostMode==GhostMode::PersonalBest) {
-            if(hasPB) {
-                options.ghostReplayFile=pbPath;
-                options.ghostRivalName="PB 个人最佳";
+            size_t consumedA = 0;
+            size_t consumedB = 0;
+            const double a = std::stod(m_startInput->GetText(), &consumedA);
+            const double b = std::stod(m_endInput->GetText(), &consumedB);
+            if (consumedA != m_startInput->GetText().size() ||
+                consumedB != m_endInput->GetText().size() ||
+                !std::isfinite(a) || !std::isfinite(b) || a < 0.0 || b < 0.0 ||
+                a * 1000.0 >= static_cast<double>(m_chartEnd) ||
+                (b > 0.0 && (b <= a || b * 1000.0 > static_cast<double>(m_chartEnd) + 1000.0)))
+                throw std::invalid_argument("range");
+            options.startMs = static_cast<int>(a * 1000.0);
+            options.endMs   = static_cast<int>(b * 1000.0);
+        } catch (...) {
+            ToastManager::Instance().Show("请输入有效练习区间：起点 < 终点，终点 0 表示曲终", ToastType::Warning);
+            return;
+        }
+    } else {
+        options.startMs = 0;
+        options.endMs   = 0;
+        options.loop    = false;
+    }
+    if (mode == PlayMode::Standard) {
+        options.rate = 1.0f;
+        const auto& c = m_charts[m_selected];
+        const std::string pbKey  = "library.replay_" + c.id + "_" + std::to_string(m_difficulty);
+        const std::string pbPath = Config::GetInstance().Get<std::string>(pbKey, "");
+        const bool hasPB = ReplayFileExists(pbPath);
+        if (options.ghostMode == GhostMode::PersonalBest) {
+            if (hasPB) {
+                options.ghostReplayFile = pbPath;
+                options.ghostRivalName  = "PB 个人最佳";
             } else {
-                options.ghostMode=GhostMode::Off;
-                ToastManager::Instance().Show("暂无个人最佳回放，本次将以无幽灵模式开局",ToastType::Info,2.5f);
+                options.ghostMode = GhostMode::Off;
+                ToastManager::Instance().Show("暂无个人最佳回放，本次将以无幽灵模式开局", ToastType::Info, 2.5f);
             }
-        } else if(options.ghostMode==GhostMode::OnlineRival) {
-            if(!m_globalEntries.empty() && m_globalEntries[0].hasReplay && !m_globalEntries[0].scoreId.empty()) {
-                const auto& top=m_globalEntries[0];
-                const std::string onlinePath=Paths::User("replays/online_"+top.scoreId+".skr");
-                const std::string rivalName="#1 "+top.username;
-                if(ReplayFileExists(onlinePath)) {
-                    options.ghostReplayFile=onlinePath;
-                    options.ghostRivalName=rivalName;
+        } else if (options.ghostMode == GhostMode::OnlineRival) {
+            if (!m_globalEntries.empty() && m_globalEntries[0].hasReplay && !m_globalEntries[0].scoreId.empty()) {
+                const auto& top = m_globalEntries[0];
+                const std::string onlinePath = Paths::User("replays/online_" + top.scoreId + ".skr");
+                const std::string rivalName  = "#1 " + top.username;
+                if (ReplayFileExists(onlinePath)) {
+                    options.ghostReplayFile = onlinePath;
+                    options.ghostRivalName  = rivalName;
                 } else {
                     std::error_code dirEc;
-                    std::filesystem::create_directories(std::filesystem::path(onlinePath).parent_path(),dirEc);
-                    m_ghostDownloading=true;
-                    ToastManager::Instance().Show("正在同步 "+rivalName+" 的幽灵回放...",ToastType::Info,2.0f);
-                    auto alive=m_alive;
-                    const ChartInfo chartCopy=c;
-                    const int diffIdx=m_difficulty;
-                    PlayOptions launchOpts=options;
-                    const std::string fallbackPb=hasPB?pbPath:std::string{};
+                    std::filesystem::create_directories(std::filesystem::path(onlinePath).parent_path(), dirEc);
+                    m_ghostDownloading = true;
+                    ToastManager::Instance().Show("正在同步 " + rivalName + " 的幽灵回放...", ToastType::Info, 2.0f);
+                    auto alive               = m_alive;
+                    const ChartInfo chartCopy = c;
+                    const int diffIdx         = m_difficulty;
+                    PlayOptions launchOpts    = options;
+                    const std::string fallbackPb = hasPB ? pbPath : std::string{};
                     sakura::net::APIClient::GetInstance().DownloadReplayAsync(
-                        top.scoreId,onlinePath,
-                        [this,alive,chartCopy,diffIdx,launchOpts,rivalName,fallbackPb](bool ok,std::string localPath) mutable {
-                            if(!*alive) return;
-                            m_ghostDownloading=false;
-                            if(ok && ReplayFileExists(localPath)) {
-                                launchOpts.ghostMode=GhostMode::OnlineRival;
-                                launchOpts.ghostReplayFile=localPath;
-                                launchOpts.ghostRivalName=rivalName;
-                            } else if(!fallbackPb.empty()) {
-                                launchOpts.ghostMode=GhostMode::PersonalBest;
-                                launchOpts.ghostReplayFile=fallbackPb;
-                                launchOpts.ghostRivalName="PB 个人最佳";
-                                ToastManager::Instance().Show("线上幽灵下载失败，已回退至个人最佳 PB",ToastType::Info,2.5f);
+                        top.scoreId, onlinePath,
+                        [this, alive, chartCopy, diffIdx, launchOpts, rivalName, fallbackPb](bool ok, std::string localPath) mutable {
+                            if (!*alive) return;
+                            m_ghostDownloading = false;
+                            if (ok && ReplayFileExists(localPath)) {
+                                launchOpts.ghostMode       = GhostMode::OnlineRival;
+                                launchOpts.ghostReplayFile = localPath;
+                                launchOpts.ghostRivalName  = rivalName;
+                            } else if (!fallbackPb.empty()) {
+                                launchOpts.ghostMode       = GhostMode::PersonalBest;
+                                launchOpts.ghostReplayFile = fallbackPb;
+                                launchOpts.ghostRivalName  = "PB 个人最佳";
+                                ToastManager::Instance().Show("线上幽灵下载失败，已回退至个人最佳 PB", ToastType::Info, 2.5f);
                             } else {
-                                launchOpts.ghostMode=GhostMode::Off;
+                                launchOpts.ghostMode = GhostMode::Off;
                                 launchOpts.ghostReplayFile.clear();
                                 launchOpts.ghostRivalName.clear();
-                                ToastManager::Instance().Show("线上幽灵暂不可用，本次将以无幽灵模式开局",ToastType::Info,2.5f);
+                                ToastManager::Instance().Show("线上幽灵暂不可用，本次将以无幽灵模式开局", ToastType::Info, 2.5f);
                             }
                             m_manager.SwitchScene(
-                                std::make_unique<SceneGame>(m_manager,chartCopy,diffIdx,launchOpts),
-                                TransitionType::SakuraSweep,0.42f);
+                                std::make_unique<SceneGame>(m_manager, chartCopy, diffIdx, launchOpts),
+                                TransitionType::SakuraSweep, 0.42f);
                         });
                     return;
                 }
-            } else if(hasPB) {
-                options.ghostMode=GhostMode::PersonalBest;
-                options.ghostReplayFile=pbPath;
-                options.ghostRivalName="PB 个人最佳";
-                ToastManager::Instance().Show("暂无线上对手回放，已回退至个人最佳 PB",ToastType::Info,2.5f);
+            } else if (hasPB) {
+                options.ghostMode       = GhostMode::PersonalBest;
+                options.ghostReplayFile = pbPath;
+                options.ghostRivalName  = "PB 个人最佳";
+                ToastManager::Instance().Show("暂无线上对手回放，已回退至个人最佳 PB", ToastType::Info, 2.5f);
             } else {
-                options.ghostMode=GhostMode::Off;
-                ToastManager::Instance().Show("暂无可用幽灵回放，本次将以无幽灵模式开局",ToastType::Info,2.5f);
+                options.ghostMode = GhostMode::Off;
+                ToastManager::Instance().Show("暂无可用幽灵回放，本次将以无幽灵模式开局", ToastType::Info, 2.5f);
             }
         }
     } else {
-        options.ghostMode=GhostMode::Off;
+        options.ghostMode = GhostMode::Off;
     }
-    m_manager.SwitchScene(std::make_unique<SceneGame>(m_manager,m_charts[m_selected],m_difficulty,options),TransitionType::SakuraSweep,0.42f);
+    m_manager.SwitchScene(
+        std::make_unique<SceneGame>(m_manager, m_charts[m_selected], m_difficulty, options),
+        TransitionType::SakuraSweep, 0.42f);
 }
 void SceneSelect::ImportFolder() {
     static const SDL_DialogFileFilter kFilters[] = {
@@ -844,135 +1697,218 @@ void SceneSelect::AcceptImport(const std::string& path) {
         Scan();ToastManager::Instance().Show("谱面已导入曲库："+info->title,ToastType::Success);
     }catch(const std::exception& e){std::error_code ec;std::filesystem::remove_all(target,ec);ToastManager::Instance().Show(e.what(),ToastType::Error,5);}
 }
-void SceneSelect::Back(){PersistSelectContext(true);m_manager.SwitchScene(std::make_unique<SceneMenu>(m_manager),TransitionType::SilkShutter,0.36f);}
-void SceneSelect::OnExit(){
+void SceneSelect::Back() {
     PersistSelectContext(true);
-    *m_alive=false;
-    if(m_petalEmitter>=0)m_particles.StopEmitter(m_petalEmitter);
+    m_manager.SwitchScene(std::make_unique<SceneMenu>(m_manager), TransitionType::SilkShutter, 0.36f);
+}
+
+void SceneSelect::OnExit() {
+    PersistSelectContext(true);
+    *m_alive = false;
+    if (m_petalEmitter >= 0) m_particles.StopEmitter(m_petalEmitter);
     m_particles.Clear();
     m_bgCover.UnloadImage();
     ResourceManager::GetInstance().UnloadTexture(m_cover);
-    m_cover=INVALID_HANDLE;
+    m_cover = INVALID_HANDLE;
     sakura::audio::AudioManager::GetInstance().StopMusic();
-    if(m_search) m_search->SetFocused(false);
-    if(m_startInput) m_startInput->SetFocused(false);
-    if(m_endInput) m_endInput->SetFocused(false);
+    if (m_search) m_search->SetFocused(false);
+    if (m_startInput) m_startInput->SetFocused(false);
+    if (m_endInput) m_endInput->SetFocused(false);
+    m_songScrollPanel.reset();
+    m_leaderboardScrollPanel.reset();
+    m_replayScrollPanel.reset();
+    m_startButton.reset();
     m_profileModal.reset();
     m_topBar.reset();
     Config::GetInstance().Save();
 }
 
 void SceneSelect::OnUpdate(float dt) {
-    m_time+=dt;
-    if(m_topBar) m_topBar->Update(dt);
-    if(m_profileModal) m_profileModal->Update(dt);
-    const float maxScroll=static_cast<float>(std::max(0,static_cast<int>(m_visible.size())-6));
-    m_scrollTarget=std::clamp(m_scrollTarget,0.0f,maxScroll);
-    m_scrollPos+=(m_scrollTarget-m_scrollPos)*(1.0f-std::exp(-18.0f*dt));
-    if(std::abs(m_scrollTarget-m_scrollPos)<0.002f) m_scrollPos=m_scrollTarget;
-    m_scroll=static_cast<int>(std::floor(m_scrollPos));
+    m_time += dt;
+    if (m_topBar) m_topBar->Update(dt);
+    if (m_profileModal) m_profileModal->Update(dt);
 
-    if(m_rouletteActive && !m_visible.empty()) {
-        m_rouletteTimer+=dt;
-        const float progress=std::clamp(m_rouletteTimer/0.55f,0.0f,1.0f);
-        const float interval=0.032f+0.110f*progress*progress;
-        m_rouletteStepAccum+=dt;
-        while(m_rouletteStepAccum>=interval && progress<1.0f) {
-            m_rouletteStepAccum-=interval;
-            const auto it=std::find(m_visible.begin(),m_visible.end(),m_selected);
-            const int nextRow=(it==m_visible.end())?0:((static_cast<int>(it-m_visible.begin())+1)%static_cast<int>(m_visible.size()));
+    const bool reducedMotion = Config::GetInstance().Get<bool>("graphics.reduced_motion", false);
+    if (m_songScrollPanel) {
+        m_songScrollPanel->SetReducedMotion(reducedMotion);
+        m_songScrollPanel->Update(dt);
+        m_scrollPos = m_songScrollPanel->GetScrollOffset() / kSongRowStep;
+        m_scroll    = static_cast<int>(std::floor(m_scrollPos));
+    }
+    if (m_rightTab == 1 && m_leaderboardScrollPanel) {
+        m_leaderboardScrollPanel->SetReducedMotion(reducedMotion);
+        m_leaderboardScrollPanel->Update(dt);
+    }
+    if (m_rightTab == 2 && m_replayScrollPanel) {
+        m_replayScrollPanel->SetReducedMotion(reducedMotion);
+        m_replayScrollPanel->Update(dt);
+    }
+
+    if (m_rouletteActive && !m_visible.empty()) {
+        m_rouletteTimer += dt;
+        const float progress = std::clamp(m_rouletteTimer / 0.55f, 0.0f, 1.0f);
+        const float interval = 0.032f + 0.110f * progress * progress;
+        m_rouletteStepAccum += dt;
+        while (m_rouletteStepAccum >= interval && progress < 1.0f) {
+            m_rouletteStepAccum -= interval;
+            const auto it = std::find(m_visible.begin(), m_visible.end(), m_selected);
+            const int nextRow = (it == m_visible.end())
+                ? 0
+                : ((static_cast<int>(it - m_visible.begin()) + 1) % static_cast<int>(m_visible.size()));
             Select(m_visible[nextRow]);
             sakura::audio::AudioManager::GetInstance().PlayUISFX(sakura::audio::UISFXType::ButtonHover);
         }
-        if(progress>=1.0f) {
-            m_rouletteActive=false;
-            if(m_rouletteFinalChart>=0) Select(m_rouletteFinalChart);
+        if (progress >= 1.0f) {
+            m_rouletteActive = false;
+            if (m_rouletteFinalChart >= 0) Select(m_rouletteFinalChart);
             sakura::audio::AudioManager::GetInstance().PlayUISFX(sakura::audio::UISFXType::ButtonClick);
         }
     }
-    if(m_leaderboardPendingFetch) {
-        m_leaderboardDebounce-=dt;
-        if(m_leaderboardDebounce<=0.0f) {
-            m_leaderboardDebounce=0.0f;
-            m_leaderboardPendingFetch=false;
-            if(m_selected>=0 && (m_showGlobalLeaderboard || m_options.ghostMode==GhostMode::OnlineRival)) {
+
+    if (m_leaderboardPendingFetch) {
+        m_leaderboardDebounce -= dt;
+        if (m_leaderboardDebounce <= 0.0f) {
+            m_leaderboardDebounce     = 0.0f;
+            m_leaderboardPendingFetch = false;
+            if (m_selected >= 0 && ((m_rightTab == 1 && m_leaderboardViewMode > 0) ||
+                                    m_options.ghostMode == GhostMode::OnlineRival)) {
                 FetchGlobalLeaderboard();
             }
         }
     }
-    if(m_rebuild)BuildDetail();
-    std::string imported;{std::lock_guard lock(m_dialog->mutex);if(m_dialog->ready){imported=std::move(m_dialog->path);m_dialog->ready=false;}}if(!imported.empty())AcceptImport(imported);
-    m_search->Update(dt);m_startInput->Update(dt);m_endInput->Update(dt);
+
+    if (m_rebuild) BuildDetail();
+
+    std::string imported;
+    {
+        std::lock_guard lock(m_dialog->mutex);
+        if (m_dialog->ready) {
+            imported        = std::move(m_dialog->path);
+            m_dialog->ready = false;
+        }
+    }
+    if (!imported.empty()) AcceptImport(imported);
+
+    if (m_search) m_search->Update(dt);
+    if (m_startInput && m_rightTab == 2) m_startInput->Update(dt);
+    if (m_endInput && m_rightTab == 2) m_endInput->Update(dt);
     m_bgCover.Update(dt);
     m_particles.Update(dt);
-    for(auto& b:m_buttons)b->Update(dt);for(auto& b:m_detailButtons)b->Update(dt);
-    auto& audio=sakura::audio::AudioManager::GetInstance();
-    if(m_selected>=0) {
-        m_previewTimer+=dt;
-        if(!m_previewPlaying&&m_previewTimer>0.40f) {
-            const auto& c=m_charts[m_selected];
+    for (auto& b : m_buttons) b->Update(dt);
+    for (auto& b : m_detailButtons) b->Update(dt);
+    if (m_startButton) m_startButton->Update(dt);
+
+    auto& audio = sakura::audio::AudioManager::GetInstance();
+    if (m_selected >= 0) {
+        m_previewTimer += dt;
+        if (!m_previewPlaying && m_previewTimer > 0.40f) {
+            const auto& c = m_charts[m_selected];
             audio.SetPlaybackSpeed(1.0f);
-            m_previewPlaying=true;
-            const double totalDurSec=std::max(5.0,static_cast<double>(m_chartEnd)/1000.0);
-            const double startSec=(c.previewTime>0)?(static_cast<double>(c.previewTime)/1000.0):(totalDurSec*0.25);
-            const double loopEndSec=startSec+22.0;
-            if(!audio.CrossfadeMusic(c.folderPath+"/"+c.musicFile,startSec,startSec,loopEndSec,280))
-                ToastManager::Instance().Show("音乐预览不可用，请检查音频文件",ToastType::Warning);
+            m_previewPlaying = true;
+            const double totalDurSec = std::max(5.0, static_cast<double>(m_chartEnd) / 1000.0);
+            const double startSec = (c.previewTime > 0)
+                ? (static_cast<double>(c.previewTime) / 1000.0)
+                : (totalDurSec * 0.25);
+            const double loopEndSec = startSec + 22.0;
+            if (!audio.CrossfadeMusic(c.folderPath + "/" + c.musicFile, startSec, startSec, loopEndSec, 280))
+                ToastManager::Instance().Show("音乐预览不可用，请检查音频文件", ToastType::Warning);
         }
     }
 }
 
 void SceneSelect::OnRender(Renderer& r) {
-    VisualStyle::DrawSceneBackground(r);
-    if(m_bgCover.HasImage()) {
-        m_bgCover.Render(r);
-        VisualStyle::DrawSakuraLandscape(r,m_time,0.28f);
-    } else {
-        VisualStyle::DrawSakuraLandscape(r,m_time,0.72f);
+    const int sw = std::max(1, r.GetScreenWidth());
+    const int sh = std::max(1, r.GetScreenHeight());
+    if (sw != m_layoutW || sh != m_layoutH) {
+        ApplyLayout(sw, sh);
+        if (m_rebuild) BuildDetail();
     }
-    r.DrawGradientRect({0.0f,0.0f,1.0f,1.0f},{8,12,26,125},{12,16,34,95},{8,12,26,175},{10,14,30,155});
 
-    const float aspect=static_cast<float>(r.GetScreenHeight())/std::max(1,r.GetScreenWidth());
-    VisualStyle::DrawBadgePill(r,{0.04f,0.032f,0.135f,0.026f},"SONG ARCHIVE",m_font,0.013f,{48,36,70,200},{250,216,157,150},gold);
-    r.DrawText(m_font,"LIBRARY / 曲库",0.04f,0.062f,0.039f,white);
-    r.DrawText(m_font,"选一首喜欢的歌，让月光与节奏共鸣。",0.04f,0.114f,0.019f,dim);
-    m_search->Render(r);
+    VisualStyle::DrawSceneBackground(r);
+    if (m_bgCover.HasImage()) {
+        m_bgCover.Render(r);
+        VisualStyle::DrawSakuraLandscape(r, m_time, 0.28f);
+    } else {
+        VisualStyle::DrawSakuraLandscape(r, m_time, 0.72f);
+    }
+    r.DrawGradientRect({ 0.0f, 0.0f, 1.0f, 1.0f },
+                       { 8, 12, 26, 130 }, { 12, 16, 34, 100 },
+                       { 8, 12, 26, 178 }, { 10, 14, 30, 158 });
 
-    const auto [mx,my]=Input::GetMousePosition();
-    {
-        SDL_Renderer* raw=r.GetSDLRenderer();
-        SDL_Rect prevClip{}; const bool wasClipped=SDL_RenderClipEnabled(raw); SDL_GetRenderClipRect(raw,&prevClip);
-        const int sw=std::max(1,r.GetScreenWidth()), sh=std::max(1,r.GetScreenHeight());
-        SDL_Rect listClip{static_cast<int>(0.028f*sw),static_cast<int>(0.232f*sh),static_cast<int>(0.442f*sw),static_cast<int>(0.624f*sh)};
-        SDL_SetRenderClipRect(raw,&listClip);
-        const int baseRow=std::max(0,static_cast<int>(std::floor(m_scrollPos)));
-        const float frac=m_scrollPos-static_cast<float>(baseRow);
-        for(int slot=0;slot<=6 && (baseRow+slot)<static_cast<int>(m_visible.size());++slot) {
-            const int index=m_visible[baseRow+slot];const auto& c=m_charts[index];
-            const float y=0.24f+(static_cast<float>(slot)-frac)*0.102f;
-            if(y>0.855f || y+0.090f<0.232f) continue;
-            const bool selected=index==m_selected;
-            const bool hovered=(mx>=0.04f&&mx<=0.458f&&my>=std::max(0.236f,y)&&my<std::min(0.852f,y+0.090f));
-            const float indent=selected?0.008f:(hovered?0.004f:0.0f);
-            const NormRect cardRect{0.04f+indent,y,0.418f-indent,0.090f};
+    const float invAspect = static_cast<float>(sh) / static_cast<float>(sw);
+    const auto [mx, my]   = Input::GetMousePosition();
 
-            if(selected) {
-                VisualStyle::DrawGlassCard(r,cardRect,
-                    {82,52,88,238},{44,34,68,242},
-                    {250,216,157,225},{246,178,206,135},0.012f,0.55f);
-                r.DrawRoundedGradientRect({cardRect.x+0.005f,y+0.015f,0.0035f,0.060f},0.0017f,gold,pink,gold,pink,6,true);
+    // ── 1. Unified Top Filter Pill Bar ────────────────────────────────────────
+    VisualStyle::DrawGlassCard(r, ToNorm(m_layout.filterBar),
+                               { 22, 28, 52, 206 }, { 14, 18, 36, 224 },
+                               { 250, 216, 157, 135 }, { 156, 166, 208, 48 }, 0.012f, 0.36f);
+    if (m_search) m_search->Render(r);
+
+    // ── 2. Spacious Song List Panel (ScrollPanel-backed) ─────────────────────
+    const NormRect slPanel = ToNorm(m_layout.songListPanel);
+    VisualStyle::DrawGlassCard(r, slPanel,
+                               { 18, 24, 46, 198 }, { 12, 16, 32, 218 },
+                               { 246, 178, 206, 110 }, { 138, 148, 194, 42 }, 0.015f, 0.44f);
+
+    const NormRect songVp = SongListViewport();
+    if (m_songScrollPanel && !m_visible.empty()) {
+        const float scrollOff = m_songScrollPanel->GetScrollOffset();
+        const float contentH  = static_cast<float>(m_visible.size()) * kSongRowStep - kSongRowGap + 0.008f;
+        const bool hasSb      = (contentH > songVp.height + 1e-4f);
+        const float availW    = std::max(0.08f, songVp.width - (hasSb ? 0.020f : 0.004f));
+
+        BeginPanelClipped(*m_songScrollPanel, r, songVp);
+        const int firstVis = std::max(0, static_cast<int>(std::floor(scrollOff / kSongRowStep)) - 1);
+        for (int row = firstVis; row < static_cast<int>(m_visible.size()); ++row) {
+            const float y = songVp.y + static_cast<float>(row) * kSongRowStep - scrollOff;
+            if (y > songVp.y + songVp.height + 0.002f) break;
+            if (y + kSongRowHeight < songVp.y - 0.002f) continue;
+
+            const int chartIdx = m_visible[row];
+            const auto& c      = m_charts[chartIdx];
+            const bool selected = (chartIdx == m_selected);
+            const bool hovered  = IsInsidePanelViewport(*m_songScrollPanel, mx, my, songVp)
+                && mx >= songVp.x && mx <= songVp.x + availW
+                && my >= y && my <= y + kSongRowHeight;
+            const float indent = selected ? 0.008f : (hovered ? 0.004f : 0.0f);
+            const NormRect cardRect{ songVp.x + indent, y, std::max(0.05f, availW - indent), kSongRowHeight };
+
+            if (selected) {
+                VisualStyle::DrawGlassCard(r, cardRect,
+                                           { 84, 52, 90, 238 }, { 44, 34, 68, 244 },
+                                           { 250, 216, 157, 228 }, { 246, 178, 206, 140 }, 0.011f, 0.52f);
+                r.DrawRoundedGradientRect({ cardRect.x + 0.0045f, y + 0.013f, 0.0035f, kSongRowHeight - 0.026f },
+                                          0.0017f, gold, pink, gold, pink, 6, true);
             } else {
-                VisualStyle::DrawGlassCard(r,cardRect,
-                    hovered?Color{36,44,74,224}:Color{22,28,52,208},
-                    hovered?Color{24,30,54,232}:Color{14,18,36,220},
-                    hovered?Color{246,178,206,135}:Color{166,176,214,68},
-                    {112,122,168,36},0.011f,0.34f);
+                VisualStyle::DrawGlassCard(r, cardRect,
+                                           hovered ? Color{ 38, 46, 78, 224 } : Color{ 22, 28, 52, 206 },
+                                           hovered ? Color{ 24, 30, 56, 232 } : Color{ 14, 18, 36, 220 },
+                                           hovered ? Color{ 246, 178, 206, 140 } : Color{ 166, 176, 214, 68 },
+                                           { 112, 122, 168, 36 }, 0.010f, 0.30f);
             }
 
-            const bool fav=m_favorites.contains(c.id);
-            r.DrawText(m_font,selected?"▶":(fav?"♥":"♪"),cardRect.x+0.016f,y+0.026f,0.023f,selected?gold:(fav?pink:dim));
-            VisualStyle::DrawTextFit(r,m_font,c.title,cardRect.x+0.046f,y+0.011f,0.027f,0.250f,white);
-            VisualStyle::DrawTextFit(r,m_font,c.artist+"  ·  "+Number(c.bpm,0)+" BPM",cardRect.x+0.046f,y+0.052f,0.0165f,0.235f,dim);
+            // Cover thumbnail / Moonlit emblem accent
+            const float thumbH = kSongRowHeight * 0.74f;
+            const float thumbW = std::min(cardRect.width * 0.14f, thumbH * invAspect);
+            const NormRect thumbRect{ cardRect.x + 0.012f, y + (kSongRowHeight - thumbH) * 0.5f, thumbW, thumbH };
+            if (selected && m_cover != INVALID_HANDLE) {
+                r.DrawSprite(m_cover, thumbRect, 0.0f, Color::White, 1.0f);
+                r.DrawRoundedRectOutlineGradient(thumbRect, 0.006f, gold, pink, 0.0014f, 6);
+            } else {
+                r.DrawRoundedGradientRect(thumbRect, 0.007f,
+                                          selected ? Color{ 98, 58, 86, 235 } : Color{ 32, 38, 66, 220 },
+                                          { 24, 30, 54, 220 }, { 18, 22, 42, 230 }, { 48, 38, 68, 225 }, 6, true);
+                r.DrawText(m_font, selected ? "▶" : "♪",
+                           thumbRect.x + thumbRect.width * 0.5f, thumbRect.y + thumbRect.height * 0.24f,
+                           0.020f, selected ? gold : dim, TextAlign::Center);
+            }
+
+            // Favorite star toggle
+            const bool fav = m_favorites.contains(c.id);
+            const NormRect starRect{ thumbRect.x + thumbRect.width + 0.006f, y + 0.011f, 0.022f, 0.026f };
+            const bool starHover = hovered && HitNormRect(starRect, mx, my);
+            r.DrawText(m_font, fav ? "★" : "☆", starRect.x + starRect.width * 0.5f, starRect.y + 0.002f,
+                       0.0185f, starHover ? gold : (fav ? pink : dim), TextAlign::Center);
 
             int dispDiffIdx = static_cast<int>(c.difficulties.size()) - 1;
             if (selected) {
@@ -984,299 +1920,721 @@ void SceneSelect::OnRender(Renderer& r) {
                     c, curChart.difficulties[curDiffIdx].name, curChart.difficulties[curDiffIdx].level);
             }
             const auto& cardDiff = c.difficulties[dispDiffIdx];
-            VisualStyle::DrawBadgePill(r,{cardRect.x+cardRect.width-0.122f,y+0.013f,0.108f,0.026f},
-                cardDiff.name+" Lv."+FormatDifficultyLevel(cardDiff.level),m_font,0.0130f,
-                selected?Color{104,64,98,220}:Color{36,44,74,195},
-                selected?gold:Color{174,184,218,95},selected?gold:pink);
+            const float badgeW   = std::min(0.112f, cardRect.width * 0.28f);
+            VisualStyle::DrawBadgePill(
+                r, { cardRect.x + cardRect.width - badgeW - 0.008f, y + 0.011f, badgeW, 0.025f },
+                cardDiff.name + " Lv." + FormatDifficultyLevel(cardDiff.level), m_font, 0.0125f,
+                selected ? Color{ 104, 64, 98, 225 } : Color{ 36, 44, 74, 198 },
+                selected ? gold : Color{ 174, 184, 218, 95 }, selected ? gold : pink);
 
-            const auto lampIt=m_chartLamps.find(c.id);
-            const SelectLamp lamp=(lampIt!=m_chartLamps.end())?lampIt->second:SelectLamp::Unplayed;
-            if(lamp!=SelectLamp::Unplayed) {
-                const char* lampTxt=(lamp==SelectLamp::AllPerfect?"✦ AP":(lamp==SelectLamp::FullCombo?"★ FC":"● CLR"));
-                const Color lampCol=(lamp==SelectLamp::AllPerfect?Color{142,232,255,255}:(lamp==SelectLamp::FullCombo?gold:Color{152,236,194,255}));
-                VisualStyle::DrawBadgePill(r,{cardRect.x+cardRect.width-0.068f,y+0.050f,0.054f,0.024f},
-                    lampTxt,m_font,0.012f,{28,34,58,215},lampCol,lampCol);
+            const auto lampIt     = m_chartLamps.find(c.id);
+            const SelectLamp lamp = (lampIt != m_chartLamps.end()) ? lampIt->second : SelectLamp::Unplayed;
+            if (lamp != SelectLamp::Unplayed) {
+                const char* lampTxt = (lamp == SelectLamp::AllPerfect ? "✦ AP"
+                                     : (lamp == SelectLamp::FullCombo ? "★ FC" : "● CLR"));
+                const Color lampCol = (lamp == SelectLamp::AllPerfect ? cyan
+                                     : (lamp == SelectLamp::FullCombo ? gold : mint));
+                VisualStyle::DrawBadgePill(
+                    r, { cardRect.x + cardRect.width - 0.064f, y + 0.047f, 0.056f, 0.023f },
+                    lampTxt, m_font, 0.0118f, { 28, 34, 58, 218 }, lampCol, lampCol);
             } else {
-                r.DrawText(m_font,std::to_string(c.difficulties.size())+" 谱面",cardRect.x+cardRect.width-0.016f,y+0.055f,0.0145f,dim,TextAlign::Right);
+                r.DrawText(m_font, std::to_string(c.difficulties.size()) + " 谱面",
+                           cardRect.x + cardRect.width - 0.010f, y + 0.050f, 0.0138f, dim, TextAlign::Right);
             }
+
+            const float textX    = starRect.x + starRect.width + 0.004f;
+            const float textMaxW = std::max(0.04f, (cardRect.x + cardRect.width - badgeW - 0.016f) - textX);
+            VisualStyle::DrawTextFit(r, m_font, c.title, textX, y + 0.010f, 0.0235f, textMaxW, white);
+            VisualStyle::DrawTextFit(r, m_font, c.artist + "  ·  " + Number(c.bpm, 0) + " BPM",
+                                     textX, y + 0.048f, 0.0150f, textMaxW, dim);
         }
-        r.Flush();
-        SDL_SetRenderClipRect(raw,wasClipped?&prevClip:nullptr);
+        EndPanelClipped(*m_songScrollPanel, r);
+        DrawPanelScrollbar(*m_songScrollPanel, r);
+    } else if (m_visible.empty()) {
+        const NormRect emptyCard = SubNorm(songVp, 0.06f, 0.30f, 0.88f, 0.28f);
+        VisualStyle::DrawGlassCard(r, emptyCard,
+                                   { 26, 32, 58, 210 }, { 16, 20, 40, 224 },
+                                   { 250, 216, 157, 120 }, { 140, 150, 192, 48 }, 0.014f, 0.38f);
+        r.DrawText(m_font, "没有匹配的曲目",
+                   emptyCard.x + emptyCard.width * 0.5f, emptyCard.y + emptyCard.height * 0.26f,
+                   0.025f, white, TextAlign::Center);
+        r.DrawText(m_font, "清空搜索、切换灯态/定数筛选，或导入新谱面",
+                   emptyCard.x + emptyCard.width * 0.5f, emptyCard.y + emptyCard.height * 0.60f,
+                   0.0155f, dim, TextAlign::Center);
     }
-    if(m_visible.size()>6) {
-        constexpr NormRect trackRect{0.464f,0.242f,0.006f,0.600f};
-        r.DrawRoundedRect(trackRect,0.003f,{22,28,52,185},true);
-        const float maxScroll=static_cast<float>(std::max(1,static_cast<int>(m_visible.size())-6));
-        const float thumbH=std::max(0.056f,trackRect.height*(6.0f/static_cast<float>(m_visible.size())));
-        const float thumbY=trackRect.y+(trackRect.height-thumbH)*std::clamp(m_scrollPos/maxScroll,0.0f,1.0f);
-        const bool sbHover=m_draggingScrollbar || (mx>=trackRect.x-0.008f&&mx<=trackRect.x+trackRect.width+0.008f&&my>=trackRect.y&&my<=trackRect.y+trackRect.height);
-        r.DrawRoundedGradientRect({trackRect.x,thumbY,trackRect.width,thumbH},0.003f,sbHover?gold:pink,sbHover?gold:pink,pink,{156,128,210,225});
-    }
-    if(m_visible.empty()) {
-        VisualStyle::DrawGlassCard(r,{0.06f,0.42f,0.38f,0.16f},{26,32,58,210},{16,20,40,224},{250,216,157,120},{140,150,192,48},0.014f,0.40f);
-        r.DrawText(m_font,"没有匹配的曲目",0.25f,0.455f,0.029f,white,TextAlign::Center);
-        r.DrawText(m_font,"清空搜索、切换灯态/定数筛选，或导入谱面",0.25f,0.515f,0.018f,dim,TextAlign::Center);
-    }
-    r.DrawText(m_font,std::to_string(m_visible.size())+" 首曲目  ·  ↑↓ 选曲  /  ←→ 难度  /  F2 随机  /  Enter 演奏",0.04f,0.866f,0.0165f,dim);
 
-    VisualStyle::DrawGlassCard(r,{0.49f,0.16f,0.47f,0.72f},
-        {24,30,56,216},{14,18,36,232},{250,216,157,170},{168,158,214,68},0.018f,0.56f);
+    const NormRect slFooter = SubRect(m_layout.songListPanel, 0.022f, 0.942f, 0.595f, 0.042f);
+    VisualStyle::DrawTextFit(
+        r, m_font,
+        std::to_string(m_visible.size()) + " 首  ·  ↑↓选曲  ←→难度  Tab切页  Space演奏",
+        slFooter.x, slFooter.y + 0.004f, 0.0142f, slFooter.width, dim);
 
-    if(m_selected>=0) {
-        const auto& c=m_charts[m_selected];
-        const float discCX=0.585f, discCY=0.298f, coverH=0.205f, coverW=coverH*aspect;
-        const float spinDeg=m_previewPlaying?(m_time*24.0f):(m_time*4.0f);
+    // ── 3. 3-Tab Moonlit Glass Right Panel ───────────────────────────────────
+    VisualStyle::DrawGlassCard(r, ToNorm(m_layout.rightPanel),
+                               { 24, 30, 56, 216 }, { 14, 18, 36, 232 },
+                               { 250, 216, 157, 170 }, { 168, 158, 214, 68 }, 0.018f, 0.54f);
 
-        if(m_previewPlaying) {
-            sakura::audio::AudioVisualizer::GetInstance().RenderCircle(r,discCX,discCY,0.106f,{246,178,206,215},0.85f);
+    if (m_selected >= 0 && m_selected < static_cast<int>(m_charts.size())) {
+        const auto& c        = m_charts[m_selected];
+        const auto& diffInfo = c.difficulties[m_difficulty];
+        const auto& sb       = m_layout.songBanner;
+        const auto& ts       = m_layout.rightTabStrip;
+        const auto& tc       = m_layout.rightTabContent;
+        const NormRect sbNorm = ToNorm(sb);
+
+        // Top permanent Song Banner
+        const auto activeCover = (m_cover != INVALID_HANDLE) ? m_cover : VisualStyle::GetDefaultCoverTexture();
+        PushRendererClip(r, sbNorm);
+        r.DrawRoundedGradientRect(sbNorm, 0.013f,
+                                  { 36, 28, 58, 226 }, { 22, 28, 52, 220 },
+                                  { 18, 22, 42, 236 }, { 28, 24, 48, 232 }, 10, true);
+        if (activeCover != INVALID_HANDLE) {
+            r.DrawSpriteEx(activeCover, { 0.0f, 0.20f, 1.0f, 0.60f }, sbNorm, 0.0f, Color::White, 0.30f);
         }
-        r.DrawRingGradient(discCX,discCY,0.094f,0.114f,{250,216,157,95},{246,178,206,0},56);
-        r.DrawCircleFilled(discCX+0.022f*aspect,discCY,0.096f,{16,18,30,240},56);
-        r.DrawCircleOutline(discCX+0.022f*aspect,discCY,0.096f,{250,216,157,130},0.0015f,56);
-        r.DrawArc(discCX+0.022f*aspect,discCY,0.076f,spinDeg,spinDeg+110.0f,{246,178,206,115},0.0015f,36);
+        r.DrawGradientRect(sbNorm,
+                           { 12, 16, 32, 182 }, { 16, 20, 40, 218 },
+                           { 10, 14, 28, 226 }, { 14, 18, 36, 236 });
 
-        const NormRect coverRect{0.515f,0.194f,coverW,coverH};
-        r.DrawSoftShadow(coverRect,0.012f,0.016f,{4,6,14,175},0.005f,10);
-        const auto activeCover=(m_cover!=INVALID_HANDLE)?m_cover:VisualStyle::GetDefaultCoverTexture();
-        if(activeCover!=INVALID_HANDLE) {
-            r.DrawSprite(activeCover,coverRect,0.0f,Color::White,1.0f);
+        const float coverH = sb.height * 0.80f;
+        const float coverW = std::min(sb.width * 0.28f, coverH * invAspect);
+        const NormRect coverRect{ sb.x + sb.width * 0.026f, sb.y + (sb.height - coverH) * 0.5f, coverW, coverH };
+        const float discCX = coverRect.x + coverRect.width * 0.56f;
+        const float discCY = coverRect.y + coverRect.height * 0.50f;
+        if (m_previewPlaying) {
+            sakura::audio::AudioVisualizer::GetInstance().RenderCircle(
+                r, discCX, discCY, coverH * 0.48f, { 246, 178, 206, 185 }, 0.72f);
+        }
+        r.DrawSoftShadow(coverRect, 0.010f, 0.012f, { 4, 6, 14, 175 }, 0.004f, 8);
+        if (activeCover != INVALID_HANDLE) {
+            r.DrawSprite(activeCover, coverRect, 0.0f, Color::White, 1.0f);
         } else {
-            r.DrawRoundedGradientRect(coverRect,0.012f,{108,64,86,255},{42,55,81,255},{26,34,54,255},{64,48,77,255},10,true);
-            r.DrawText(m_font,"樱",coverRect.x+coverRect.width*0.5f,coverRect.y+0.04f,0.095f,pink,TextAlign::Center);
+            r.DrawRoundedGradientRect(coverRect, 0.010f,
+                                      { 108, 64, 86, 255 }, { 42, 55, 81, 255 },
+                                      { 26, 34, 54, 255 }, { 64, 48, 77, 255 }, 8, true);
+            r.DrawText(m_font, "樱", coverRect.x + coverRect.width * 0.5f, coverRect.y + coverRect.height * 0.22f,
+                       coverH * 0.46f, pink, TextAlign::Center);
         }
-        r.DrawRoundedRectOutlineGradient(coverRect,0.008f,{250,216,157,210},{246,178,206,115},0.0020f,10);
+        r.DrawRoundedRectOutlineGradient(coverRect, 0.008f, { 250, 216, 157, 215 }, { 246, 178, 206, 120 }, 0.0018f, 8);
 
-        const float metaX=std::max(0.66f,coverRect.x+coverRect.width+0.026f);
-        const float metaW=0.94f-metaX;
-        VisualStyle::DrawTextFit(r,m_font,c.title,metaX,0.228f,0.036f,metaW,white);
-        VisualStyle::DrawTextFit(r,m_font,c.artist,metaX,0.288f,0.021f,metaW,dim);
-        VisualStyle::DrawTextFit(r,m_font,"谱师  "+c.charter,metaX,0.328f,0.018f,metaW,dim);
-        r.DrawText(m_font,Number(c.bpm,0)+" BPM   ·   "+Duration(m_chartEnd)+"   ·   "+std::to_string(m_noteCount)+" 判定",metaX,0.372f,0.018f,gold);
+        const float metaX = coverRect.x + coverRect.width + sb.width * 0.032f;
+        const float metaW = std::max(0.05f, (sb.x + sb.width * 0.972f) - metaX);
+        VisualStyle::DrawTextFit(r, m_font, c.title, metaX, sb.y + sb.height * 0.11f,
+                                 std::min(0.031f, sb.height * 0.23f), metaW, white);
+        VisualStyle::DrawTextFit(r, m_font, c.artist, metaX, sb.y + sb.height * 0.43f,
+                                 std::min(0.0195f, sb.height * 0.15f), metaW, pink);
+        const std::string charterStr = "谱师  " + (c.charter.empty() ? std::string("Sakura Studio") : c.charter);
+        VisualStyle::DrawTextFit(r, m_font, charterStr, metaX, sb.y + sb.height * 0.67f,
+                                 std::min(0.0165f, sb.height * 0.13f), metaW, dim);
+        if (IsSelectedMatchingDaily() && m_dailyActiveSpec.has_value()) {
+            const std::string dGoal = !m_dailyActiveSpec->goalText.empty()
+                ? m_dailyActiveSpec->goalText
+                : ("目标 " + std::to_string(m_dailyActiveSpec->targetScore));
+            VisualStyle::DrawTextFit(r, m_font, "✦ 今日课题 [" + m_dailyActiveSpec->dateUtc8 + "] · " + dGoal,
+                                     metaX, sb.y + sb.height * 0.84f, 0.0135f, metaW, gold);
+        }
+        PopRendererClip(r);
+        r.DrawRoundedRectOutlineGradient(sbNorm, 0.013f, { 250, 216, 157, 140 }, { 164, 174, 214, 52 }, 0.0014f, 10);
 
-        VisualStyle::DrawGildedDivider(r,0.515f,0.938f,0.416f,0.68f);
-        r.DrawText(m_font,"DIFFICULTY / 难度选择",0.515f,0.430f,0.016f,dim);
-
-        if(m_best && !m_globalEntries.empty()) {
-            const std::string targetRivalId=Config::GetInstance().Get<std::string>(ConfigKeys::kTargetRivalId,"");
-            const auto me=sakura::net::APIClient::GetInstance().GetCurrentUser();
-            const sakura::net::LeaderboardRow* rivalRow=nullptr;
-            for(const auto& er:m_globalEntries) {
-                if(!targetRivalId.empty() && er.userId==targetRivalId) { rivalRow=&er; break; }
-            }
-            if(!rivalRow && m_leaderboardViewMode==2) {
-                for(const auto& er:m_globalEntries) if(er.userId!=me.id) { rivalRow=&er; break; }
-            }
-            if(rivalRow) {
-                const std::string deltaTxt=sakura::net::APIClient::FormatScoreDeltaText(rivalRow->username,m_best->score,rivalRow->score);
-                const bool ahead=(m_best->score>=rivalRow->score);
-                VisualStyle::DrawBadgePill(r,{0.752f,0.428f,0.188f,0.030f},deltaTxt,m_font,0.0132f,
-                    ahead?Color{28,58,52,225}:Color{74,34,54,225},ahead?Color{152,236,194,215}:pink,ahead?Color{152,236,194,255}:pink);
-            }
+        // Active tab luminous indicator underline
+        {
+            const float tabRx = static_cast<float>(m_rightTab) * 0.338f;
+            const float tabRw = (m_rightTab == 1) ? 0.324f : 0.323f;
+            const NormRect ind = SubRect(ts, tabRx + 0.03f, 0.88f, tabRw - 0.06f, 0.08f);
+            r.DrawRoundedGradientRect(ind, 0.002f, gold, pink, gold, pink, 4, true);
         }
 
-        if(m_showGlobalLeaderboard) {
-            const std::string scopePrefix=(m_leaderboardViewMode==2)?"劲敌圈对决  ·  ":"全球高分榜  ·  ";
-            const std::string hdr=m_globalMyRank.has_value()?(scopePrefix+"我的名次 #"+std::to_string(*m_globalMyRank)):(scopePrefix+"点击选手查看名片");
-            r.DrawText(m_font,hdr,0.515f,0.533f,0.019f,gold);
-            const int rows=std::min(5,static_cast<int>(m_globalEntries.size()));
-            for(int i=0;i<rows;++i) {
-                const auto& row=m_globalEntries[i];
-                const float ry=0.572f+i*0.046f;
-                r.DrawRoundedRect({0.515f,ry,0.350f,0.039f},0.007f,i==0?Color{66,44,76,195}:Color{26,32,58,185},true,6);
-                r.DrawText(m_font,"#"+std::to_string(row.rank),0.524f,ry+0.008f,0.017f,i==0?gold:pink);
-                const std::string userLabel=row.danBadge.empty()?row.username:("["+row.danBadge+"] "+row.username);
-                VisualStyle::DrawTextFit(r,m_font,userLabel,0.558f,ry+0.008f,0.017f,0.165f,white);
-                r.DrawText(m_font,std::to_string(row.score)+"  "+Number(row.accuracy,1)+"%",0.855f,ry+0.008f,0.016f,gold,TextAlign::Right);
+        // Helper to draw Dual-Zone NPS curve inside any target NormRect
+        auto drawNpsCurve = [&](const NormRect& box, bool showPracticeOverlay) {
+            r.DrawRoundedRect(box, 0.008f, { 15, 19, 36, 208 }, true, 8);
+            r.DrawRoundedRectOutlineGradient(box, 0.008f, { 250, 216, 157, 100 }, { 140, 150, 196, 44 }, 0.0011f, 8);
+            r.DrawText(m_font, "NPS 密度  ·  键(金) / 鼠(粉)", box.x + 0.010f, box.y + 0.005f, 0.0125f, dim);
+            r.DrawText(m_font,
+                       "Avg " + Number(m_npsProfile.avgTotalNps, 1) + "  ·  Peak " + Number(m_npsProfile.peakTotalNps, 1) + " NPS",
+                       box.x + box.width - 0.010f, box.y + 0.005f, 0.0125f, gold, TextAlign::Right);
+            const float plotX   = box.x + 0.009f;
+            const float plotW   = std::max(0.02f, box.width - 0.018f);
+            const float plotBot = box.y + box.height - 0.007f;
+            const float plotH   = std::max(0.015f, box.height - 0.028f);
+            r.DrawLine(plotX, plotBot - plotH * 0.5f, plotX + plotW, plotBot - plotH * 0.5f, { 160, 170, 210, 36 }, 0.0010f);
+            if (!m_npsProfile.keyboardNps.empty() && m_npsProfile.peakTotalNps > 0.01f) {
+                const int nB     = static_cast<int>(m_npsProfile.keyboardNps.size());
+                const float peak = std::max(1.0f, m_npsProfile.peakTotalNps);
+                for (int bi = 0; bi + 1 < nB; ++bi) {
+                    const float x1 = plotX + (static_cast<float>(bi) / static_cast<float>(nB - 1)) * plotW;
+                    const float x2 = plotX + (static_cast<float>(bi + 1) / static_cast<float>(nB - 1)) * plotW;
+                    const float kb1  = std::clamp(m_npsProfile.keyboardNps[bi] / peak, 0.0f, 1.0f);
+                    const float kb2  = std::clamp(m_npsProfile.keyboardNps[bi + 1] / peak, 0.0f, 1.0f);
+                    const float tot1 = std::clamp((m_npsProfile.keyboardNps[bi] + m_npsProfile.mouseNps[bi]) / peak, 0.0f, 1.0f);
+                    const float tot2 = std::clamp((m_npsProfile.keyboardNps[bi + 1] + m_npsProfile.mouseNps[bi + 1]) / peak, 0.0f, 1.0f);
+                    r.DrawLine(x1, plotBot - tot1 * plotH, x2, plotBot - tot2 * plotH, pink, 0.0018f);
+                    r.DrawLine(x1, plotBot - kb1 * plotH, x2, plotBot - kb2 * plotH, gold, 0.0018f);
+                }
             }
-            if(m_globalEntries.empty()) {
-                r.DrawRoundedRect({0.515f,0.590f,0.425f,0.120f},0.010f,{22,28,52,185},true,8);
-                VisualStyle::DrawTextFit(r,m_font,m_leaderboardStatus.empty()?"暂无全球排行数据":m_leaderboardStatus,0.535f,0.638f,0.018f,0.385f,dim);
+            if (showPracticeOverlay) {
+                const float durSec = std::max(1.0f, static_cast<float>(m_chartEnd) / 1000.0f);
+                float sSec = 0.0f;
+                float eSec = durSec;
+                try { if (m_startInput) sSec = std::clamp(std::stof(m_startInput->GetText()), 0.0f, durSec); } catch (...) {}
+                try {
+                    if (m_endInput) {
+                        const float rawE = std::stof(m_endInput->GetText());
+                        eSec = (rawE <= 0.0f) ? durSec : std::clamp(rawE, sSec, durSec);
+                    }
+                } catch (...) {}
+                const float hx1 = plotX + (sSec / durSec) * plotW;
+                const float hx2 = plotX + (eSec / durSec) * plotW;
+                r.DrawFilledRect({ hx1, box.y + 0.020f, std::max(0.002f, hx2 - hx1), box.height - 0.025f }, { 250, 216, 157, 46 });
+                r.DrawLine(hx1, box.y + 0.018f, hx1, box.y + box.height - 0.004f, gold, 0.0025f);
+                r.DrawLine(hx2, box.y + 0.018f, hx2, box.y + box.height - 0.004f, pink, 0.0025f);
+                r.DrawCircleFilled(hx1, box.y + 0.022f, 0.0055f, gold, 18);
+                r.DrawCircleFilled(hx2, box.y + 0.022f, 0.0055f, pink, 18);
             }
-        } else {
-            r.DrawRoundedGradientRect({0.515f,0.525f,0.425f,0.052f},0.009f,{34,40,70,185},{24,30,54,185},{28,34,60,195},{20,24,46,195},8,true);
-            r.DrawRoundedRectOutlineGradient({0.515f,0.525f,0.425f,0.052f},0.009f,{250,216,157,110},{164,174,214,45},0.0012f,8);
-            if(m_best) {
-                r.DrawText(m_font,"个人最佳  "+std::to_string(m_best->score)+"   ·   "+Number(m_best->accuracy,2)+"%",0.530f,0.538f,0.021f,gold);
-                const char* gStr=(m_best->grade==Grade::SS?"SS":m_best->grade==Grade::S?"S":m_best->grade==Grade::A?"A":m_best->grade==Grade::B?"B":m_best->grade==Grade::C?"C":"D");
-                VisualStyle::DrawBadgePill(r,{0.872f,0.535f,0.056f,0.032f},gStr,m_font,0.017f,{72,48,84,225},gold,gold);
-            } else {
-                r.DrawText(m_font,"个人最佳  —  等待第一次演奏",0.530f,0.538f,0.020f,pink);
+        };
+
+        if (m_rightTab == 0) {
+            // Tab 0: 曲目详情 (Telemetry + PB Showcase Card + Quick Actions + Dual-Zone NPS)
+            const std::string bpmVal = (m_maxBpm - m_minBpm > 0.5f)
+                ? (Number(m_minBpm, 0) + "~" + Number(m_maxBpm, 0))
+                : Number(c.bpm, 0);
+            const std::string statTitles[4] = { "BPM", "曲目时长", "键盘物量", "鼠标物量" };
+            const std::string statValues[4] = {
+                bpmVal,
+                Duration(m_chartEnd),
+                std::to_string(m_kbNoteCount) + (m_holdNoteCount > 0 ? (" (长" + std::to_string(m_holdNoteCount) + ")") : ""),
+                std::to_string(m_mouseNoteCount) + " (判" + std::to_string(m_noteCount) + ")"
+            };
+            for (int k = 0; k < 4; ++k) {
+                const NormRect tile = SubRect(tc, static_cast<float>(k) * 0.254f, 0.005f, 0.238f, 0.115f);
+                r.DrawRoundedGradientRect(tile, 0.007f,
+                                          { 30, 36, 64, 195 }, { 20, 26, 48, 205 },
+                                          { 22, 28, 52, 210 }, { 16, 20, 38, 215 }, 6, true);
+                r.DrawRoundedRectOutlineGradient(tile, 0.007f, { 250, 216, 157, 92 }, { 150, 160, 204, 38 }, 0.0010f, 6);
+                r.DrawText(m_font, statTitles[k], tile.x + 0.008f, tile.y + tile.height * 0.10f, 0.0118f, dim);
+                VisualStyle::DrawTextFit(r, m_font, statValues[k],
+                                         tile.x + 0.008f, tile.y + tile.height * 0.48f,
+                                         0.0160f, tile.width - 0.014f, k == 2 ? gold : (k == 3 ? pink : white));
             }
 
-            if(m_options.mode==PlayMode::Standard && m_dailyActiveSpec.has_value() && IsSelectedMatchingDaily()) {
-                r.DrawRoundedGradientRect({0.515f,0.652f,0.425f,0.044f},0.008f,{68,44,78,205},{36,30,62,205},{52,36,68,215},{28,24,50,215},8,true);
-                r.DrawRoundedRectOutlineGradient({0.515f,0.652f,0.425f,0.044f},0.008f,{250,216,157,175},{246,178,206,95},0.0013f,8);
-                const std::string goalStr=!m_dailyActiveSpec->goalText.empty()?m_dailyActiveSpec->goalText:("目标 "+std::to_string(m_dailyActiveSpec->targetScore));
-                const std::string rankTag=m_dailyMyRank.has_value()?(" · #"+std::to_string(*m_dailyMyRank)):"";
-                VisualStyle::DrawTextFit(r,m_font,"今日挑战 ["+m_dailyActiveSpec->dateUtc8+"] · "+goalStr+rankTag,0.528f,0.663f,0.016f,0.312f,m_playAsDaily?gold:dim);
+            // Personal Best Showcase Card
+            const NormRect pbCard = SubRect(tc, 0.0f, 0.135f, 1.0f, 0.220f);
+            VisualStyle::DrawGlassCard(r, pbCard,
+                                       { 40, 36, 72, 215 }, { 22, 26, 50, 228 },
+                                       { 250, 216, 157, 155 }, { 246, 178, 206, 75 }, 0.011f, 0.34f);
+            if (m_best.has_value()) {
+                const char* gStr   = GradeLabel(m_best->grade);
+                const double ppVal = PPCalculator::CalculatePP(*m_best, diffInfo.level);
+                const double rtVal = PPCalculator::CalculateChartRating(*m_best, diffInfo.level);
+                const NormRect gradeBox = SubNorm(pbCard, 0.024f, 0.16f, 0.135f, 0.68f);
+                VisualStyle::DrawBadgePill(r, gradeBox, gStr, m_font, 0.023f,
+                                           { 78, 48, 88, 232 }, gold, gold);
+
+                const float infoX = gradeBox.x + gradeBox.width + pbCard.width * 0.030f;
+                r.DrawText(m_font, "个人最佳  " + std::to_string(m_best->score),
+                           infoX, pbCard.y + pbCard.height * 0.14f, 0.0205f, white);
+                const std::string lampTag = m_best->isAllPerfect ? " · ✦ AP"
+                    : (m_best->isFullCombo ? " · ★ FC" : " · ● CLR");
+                VisualStyle::DrawTextFit(
+                    r, m_font,
+                    "准确率 " + Number(m_best->accuracy, 2) + "%   ·   连击 " + std::to_string(m_best->maxCombo) + "x" + lampTag,
+                    infoX, pbCard.y + pbCard.height * 0.56f, 0.0148f, pbCard.width * 0.54f, dim);
+
+                r.DrawText(m_font, Number(static_cast<float>(ppVal), 1) + " PP",
+                           pbCard.x + pbCard.width - 0.014f, pbCard.y + pbCard.height * 0.15f,
+                           0.0195f, gold, TextAlign::Right);
+                r.DrawText(m_font, "Rating ★ " + PPCalculator::FormatRating(rtVal),
+                           pbCard.x + pbCard.width - 0.014f, pbCard.y + pbCard.height * 0.56f,
+                           0.0142f, pink, TextAlign::Right);
             } else {
-                r.DrawText(m_font,m_options.mode==PlayMode::Standard?"正式成绩将保存到记录与统计":"辅助模式 · 不计入正式成绩与成就",0.515f,0.656f,0.019f,dim);
+                r.DrawText(m_font, "个人最佳记录  —  尚未游玩该难度",
+                           pbCard.x + 0.018f, pbCard.y + pbCard.height * 0.20f, 0.0190f, pink);
+                r.DrawText(m_font, "完成正式演奏后将自动结算评级、连击灯态与单曲 PP / Rating",
+                           pbCard.x + 0.018f, pbCard.y + pbCard.height * 0.58f, 0.0142f, dim);
             }
-            if(m_options.mode==PlayMode::Standard && m_options.ghostMode!=GhostMode::Off) {
-                std::string ghostHint;
-                Color ghostColor=pink;
-                if(m_options.ghostMode==GhostMode::PersonalBest) {
-                    ghostHint=m_best?("目标  "+std::to_string(m_best->score)):"暂无本地 PB 回放";
-                    ghostColor=m_best?gold:dim;
-                } else if(m_options.ghostMode==GhostMode::OnlineRival) {
-                    if(!m_globalEntries.empty() && m_globalEntries[0].hasReplay && !m_globalEntries[0].scoreId.empty()) {
-                        ghostHint="对手 #1 "+m_globalEntries[0].username;
-                        ghostColor=gold;
-                    } else if(m_leaderboardLoading || m_leaderboardPendingFetch) {
-                        ghostHint="正在同步榜首...";
-                        ghostColor=dim;
-                    } else {
-                        ghostHint="无线上回放 · 自动回退";
-                        ghostColor=dim;
+
+            const float quickH = tc.height * 0.105f;
+            const float minQY  = tc.y + tc.height * 0.370f;
+            const float maxQY  = std::max(minQY, tc.y + tc.height * 0.525f - quickH);
+            const float quickY = std::clamp(0.615f - quickH * 0.5f, minQY, maxQY);
+            const float npsY   = quickY + quickH + tc.height * 0.024f;
+            const float npsH   = std::max(0.055f, (tc.y + tc.height * 0.992f) - npsY);
+            drawNpsCurve({ tc.x, npsY, tc.width, npsH }, false);
+        } else if (m_rightTab == 1) {
+            // Tab 1: 排行天梯 (本地 / 全球 / 劲敌 + ScrollPanel Top-50)
+            const NormRect subBar = SubRect(tc, 0.0f, 0.128f, 1.0f, 0.074f);
+            if (m_leaderboardViewMode == 0) {
+                r.DrawText(m_font, "本地历史高分榜 (Top " + std::to_string(m_localScores.size()) + ")  ·  含回放记录可直接观战",
+                           subBar.x + 0.004f, subBar.y + 0.006f, 0.0148f, gold);
+            } else {
+                const std::string prefix = (m_leaderboardViewMode == 2) ? "劲敌圈对决  ·  " : "全球高分榜  ·  ";
+                const std::string rankPart = m_globalMyRank.has_value()
+                    ? ("我的名次 #" + std::to_string(*m_globalMyRank))
+                    : "点击选手查看生涯名片与劲敌操作";
+                VisualStyle::DrawTextFit(r, m_font, prefix + rankPart,
+                                         subBar.x + 0.004f, subBar.y + 0.006f, 0.0148f, subBar.width * 0.62f, gold);
+
+                if (m_best.has_value() && !m_globalEntries.empty()) {
+                    const std::string targetRivalId = Config::GetInstance().Get<std::string>(ConfigKeys::kTargetRivalId, "");
+                    const auto me = sakura::net::APIClient::GetInstance().GetCurrentUser();
+                    const sakura::net::LeaderboardRow* rivalRow = nullptr;
+                    for (const auto& er : m_globalEntries) {
+                        if (!targetRivalId.empty() && er.userId == targetRivalId) { rivalRow = &er; break; }
+                    }
+                    if (!rivalRow && m_leaderboardViewMode == 2) {
+                        for (const auto& er : m_globalEntries) if (er.userId != me.id) { rivalRow = &er; break; }
+                    }
+                    if (rivalRow) {
+                        const std::string deltaTxt = sakura::net::APIClient::FormatScoreDeltaText(
+                            rivalRow->username, m_best->score, rivalRow->score);
+                        const bool ahead = (m_best->score >= rivalRow->score);
+                        VisualStyle::DrawBadgePill(
+                            r, { subBar.x + subBar.width * 0.64f, subBar.y + 0.002f, subBar.width * 0.36f, subBar.height * 0.88f },
+                            deltaTxt, m_font, 0.0125f,
+                            ahead ? Color{ 26, 56, 50, 225 } : Color{ 72, 34, 54, 225 },
+                            ahead ? mint : pink, ahead ? mint : pink);
                     }
                 }
-                if(!ghostHint.empty()) {
-                    VisualStyle::DrawTextFit(r,m_font,ghostHint,0.760f,0.720f,0.0155f,0.178f,ghostColor);
-                }
             }
-            if(m_options.mode!=PlayMode::Standard) r.DrawText(m_font,"播放速度  "+Number(m_options.rate)+"×",0.515f,0.654f,0.021f,gold);
 
-            // Dual-Zone NPS Density Curve (Gold = Keyboard 4K/Thumb, Pink = Mouse Circle/Slider)
-            const NormRect npsBox=(m_options.mode==PlayMode::Practice)
-                ? NormRect{0.515f,0.692f,0.425f,0.058f}
-                : NormRect{0.515f,0.754f,0.425f,0.062f};
-            r.DrawRoundedRect(npsBox,0.008f,{16,20,38,200},true);
-            r.DrawRoundedRectOutlineGradient(npsBox,0.008f,{250,216,157,95},{140,150,196,42},0.0010f);
-            r.DrawText(m_font,"NPS DENSITY · 键(金) / 鼠(粉)",npsBox.x+0.010f,npsBox.y+0.005f,0.012f,dim);
-            r.DrawText(m_font,"Peak "+Number(m_npsProfile.peakTotalNps,1)+" NPS",npsBox.x+npsBox.width-0.010f,npsBox.y+0.005f,0.012f,gold,TextAlign::Right);
-            if(!m_npsProfile.keyboardNps.empty() && m_npsProfile.peakTotalNps>0.01f) {
-                const int nB=static_cast<int>(m_npsProfile.keyboardNps.size());
-                const float plotX=npsBox.x+0.008f, plotW=npsBox.width-0.016f;
-                const float plotBot=npsBox.y+npsBox.height-0.006f, plotH=npsBox.height-0.024f;
-                const float peak=std::max(1.0f,m_npsProfile.peakTotalNps);
-                for(int bi=0;bi+1<nB;++bi) {
-                    const float x1=plotX+(static_cast<float>(bi)/static_cast<float>(nB-1))*plotW;
-                    const float x2=plotX+(static_cast<float>(bi+1)/static_cast<float>(nB-1))*plotW;
-                    const float kb1=std::clamp(m_npsProfile.keyboardNps[bi]/peak,0.0f,1.0f);
-                    const float kb2=std::clamp(m_npsProfile.keyboardNps[bi+1]/peak,0.0f,1.0f);
-                    const float tot1=std::clamp((m_npsProfile.keyboardNps[bi]+m_npsProfile.mouseNps[bi])/peak,0.0f,1.0f);
-                    const float tot2=std::clamp((m_npsProfile.keyboardNps[bi+1]+m_npsProfile.mouseNps[bi+1])/peak,0.0f,1.0f);
-                    r.DrawLine(x1,plotBot-tot1*plotH,x2,plotBot-tot2*plotH,pink,0.0018f);
-                    r.DrawLine(x1,plotBot-kb1*plotH,x2,plotBot-kb2*plotH,gold,0.0018f);
+            const NormRect lbVp = LeaderboardViewport();
+            r.DrawRoundedRect(lbVp, 0.009f, { 14, 18, 34, 188 }, true, 8);
+            if (m_leaderboardScrollPanel) {
+                const float lbOff = m_leaderboardScrollPanel->GetScrollOffset();
+                if (m_leaderboardViewMode == 0) {
+                    const int count = std::min(50, static_cast<int>(m_localScores.size()));
+                    if (count > 0) {
+                        const bool hasSb   = (static_cast<float>(count) * kLbRowStep > lbVp.height + 1e-4f);
+                        const float rowW   = std::max(0.08f, lbVp.width - (hasSb ? 0.018f : 0.006f));
+                        BeginPanelClipped(*m_leaderboardScrollPanel, r, lbVp);
+                        const int firstRow = std::max(0, static_cast<int>(std::floor(lbOff / kLbRowStep)) - 1);
+                        for (int i = firstRow; i < count; ++i) {
+                            const float ry = lbVp.y + static_cast<float>(i) * kLbRowStep - lbOff;
+                            if (ry > lbVp.y + lbVp.height + 0.002f) break;
+                            if (ry + kLbRowHeight < lbVp.y - 0.002f) continue;
+                            const auto& rec    = m_localScores[static_cast<size_t>(i)];
+                            const NormRect rr{ lbVp.x + 0.003f, ry, rowW - 0.003f, kLbRowHeight };
+                            r.DrawRoundedRect(rr, 0.006f, i == 0 ? Color{ 62, 42, 74, 205 } : Color{ 24, 30, 54, 190 }, true, 6);
+                            r.DrawText(m_font, "#" + std::to_string(i + 1), rr.x + 0.008f, ry + 0.010f, 0.0155f, i == 0 ? gold : pink);
+                            VisualStyle::DrawBadgePill(r, { rr.x + 0.044f, ry + 0.008f, 0.036f, kLbRowHeight - 0.016f },
+                                                       GradeLabel(rec.grade), m_font, 0.0125f, { 48, 36, 68, 220 }, gold, gold);
+                            const double recPP = PPCalculator::CalculatePP(rec, diffInfo.level);
+                            r.DrawText(m_font, std::to_string(rec.score) + "  ·  " + Number(rec.accuracy, 2) + "%  ·  " + Number(static_cast<float>(recPP), 1) + "PP",
+                                       rr.x + 0.088f, ry + 0.011f, 0.0145f, white);
+                            if (ReplayFileExists(rec.replayFile)) {
+                                const NormRect btnR{ rr.x + rr.width - 0.062f, ry + 0.007f, 0.055f, kLbRowHeight - 0.014f };
+                                VisualStyle::DrawBadgePill(r, btnR, "回放", m_font, 0.0120f,
+                                                           { 42, 52, 86, 225 }, pink, white);
+                            }
+                        }
+                        EndPanelClipped(*m_leaderboardScrollPanel, r);
+                        DrawPanelScrollbar(*m_leaderboardScrollPanel, r);
+                    } else {
+                        r.DrawText(m_font, "暂无本地成绩记录  ·  完成一次正式演奏即可上榜",
+                                   lbVp.x + lbVp.width * 0.5f, lbVp.y + lbVp.height * 0.44f, 0.0165f, dim, TextAlign::Center);
+                    }
+                } else {
+                    const int count = std::min(50, static_cast<int>(m_globalEntries.size()));
+                    if (count > 0) {
+                        const std::string targetRivalId = Config::GetInstance().Get<std::string>(ConfigKeys::kTargetRivalId, "");
+                        const auto me = sakura::net::APIClient::GetInstance().GetCurrentUser();
+                        const bool hasSb = (static_cast<float>(count) * kLbRowStep > lbVp.height + 1e-4f);
+                        const float rowW = std::max(0.08f, lbVp.width - (hasSb ? 0.018f : 0.006f));
+                        BeginPanelClipped(*m_leaderboardScrollPanel, r, lbVp);
+                        const int firstRow = std::max(0, static_cast<int>(std::floor(lbOff / kLbRowStep)) - 1);
+                        for (int i = firstRow; i < count; ++i) {
+                            const float ry = lbVp.y + static_cast<float>(i) * kLbRowStep - lbOff;
+                            if (ry > lbVp.y + lbVp.height + 0.002f) break;
+                            if (ry + kLbRowHeight < lbVp.y - 0.002f) continue;
+                            const auto& row     = m_globalEntries[static_cast<size_t>(i)];
+                            const bool isTarget = (!targetRivalId.empty() && row.userId == targetRivalId);
+                            const bool rowHover = IsInsidePanelViewport(*m_leaderboardScrollPanel, mx, my, lbVp)
+                                && mx >= lbVp.x && mx <= lbVp.x + rowW && my >= ry && my <= ry + kLbRowHeight;
+                            const NormRect rr{ lbVp.x + 0.003f, ry, rowW - 0.003f, kLbRowHeight };
+                            r.DrawRoundedRect(rr, 0.006f,
+                                              isTarget ? Color{ 56, 38, 72, 220 }
+                                                       : (i == 0 ? Color{ 66, 44, 76, 205 }
+                                                                 : (rowHover ? Color{ 34, 42, 72, 210 } : Color{ 24, 30, 54, 188 })),
+                                              true, 6);
+                            r.DrawText(m_font, "#" + std::to_string(row.rank), rr.x + 0.007f, ry + 0.010f,
+                                       0.0150f, i == 0 ? gold : (i < 3 ? pink : dim));
+                            const std::string userLabel = row.danBadge.empty()
+                                ? row.username
+                                : ("[" + row.danBadge + "] " + row.username);
+                            const float rightReserve = row.hasReplay ? 0.210f : 0.148f;
+                            VisualStyle::DrawTextFit(r, m_font, userLabel, rr.x + 0.044f, ry + 0.010f,
+                                                     0.0152f, std::max(0.04f, rr.width - rightReserve - 0.052f), white);
+
+                            if (m_best.has_value() && row.userId != me.id && (isTarget || m_leaderboardViewMode == 2)) {
+                                const int delta = m_best->score - row.score;
+                                const std::string dStr = (delta >= 0 ? "+" : "") + std::to_string(delta);
+                                const NormRect dPill{ rr.x + rr.width - rightReserve - 0.058f, ry + 0.008f, 0.054f, kLbRowHeight - 0.016f };
+                                VisualStyle::DrawBadgePill(r, dPill, dStr, m_font, 0.0112f,
+                                                           delta >= 0 ? Color{ 24, 52, 46, 220 } : Color{ 68, 32, 50, 220 },
+                                                           delta >= 0 ? mint : pink, delta >= 0 ? mint : pink);
+                            }
+
+                            const float scoreRightX = rr.x + rr.width - (row.hasReplay ? 0.068f : 0.010f);
+                            r.DrawText(m_font, std::to_string(row.score) + "  " + Number(row.accuracy, 1) + "%",
+                                       scoreRightX, ry + 0.011f, 0.0142f, gold, TextAlign::Right);
+
+                            if (row.hasReplay) {
+                                const NormRect watchBtn{ rr.x + rr.width - 0.060f, ry + 0.007f, 0.054f, kLbRowHeight - 0.014f };
+                                VisualStyle::DrawBadgePill(r, watchBtn, "观战", m_font, 0.0118f,
+                                                           { 46, 54, 88, 228 }, gold, gold);
+                            }
+                        }
+                        EndPanelClipped(*m_leaderboardScrollPanel, r);
+                        DrawPanelScrollbar(*m_leaderboardScrollPanel, r);
+                    } else {
+                        const std::string msg = m_leaderboardStatus.empty()
+                            ? (m_leaderboardLoading ? "正在同步排行榜..." : "暂无全球排行数据")
+                            : m_leaderboardStatus;
+                        VisualStyle::DrawTextFit(r, m_font, msg,
+                                                 lbVp.x + 0.020f, lbVp.y + lbVp.height * 0.44f,
+                                                 0.0165f, lbVp.width - 0.040f, dim);
+                    }
                 }
             }
-            if(m_options.mode==PlayMode::Practice) {
-                const float durSec=std::max(1.0f,static_cast<float>(m_chartEnd)/1000.0f);
-                float sSec=0.0f, eSec=durSec;
-                try { sSec=std::clamp(std::stof(m_startInput->GetText()),0.0f,durSec); } catch(...) {}
-                try { const float rawE=std::stof(m_endInput->GetText()); eSec=(rawE<=0.0f)?durSec:std::clamp(rawE,sSec,durSec); } catch(...) {}
-                const float hx1=npsBox.x+0.008f+(sSec/durSec)*(npsBox.width-0.016f);
-                const float hx2=npsBox.x+0.008f+(eSec/durSec)*(npsBox.width-0.016f);
-                r.DrawFilledRect({hx1,npsBox.y+0.018f,std::max(0.002f,hx2-hx1),npsBox.height-0.022f},{250,216,157,42});
-                r.DrawLine(hx1,npsBox.y+0.014f,hx1,npsBox.y+npsBox.height-0.003f,gold,0.0024f);
-                r.DrawLine(hx2,npsBox.y+0.014f,hx2,npsBox.y+npsBox.height-0.003f,pink,0.0024f);
-                r.DrawText(m_font,"秒",0.522f,0.77f,0.02f,dim);r.DrawText(m_font,"至",0.674f,0.77f,0.02f,dim);m_startInput->Render(r);m_endInput->Render(r);
+        } else if (m_rightTab == 2) {
+            // Tab 2: 练习与回放 (Mode + Speed 0.50x~2.00x + Ghost + Draggable NPS + Replays)
+            const NormRect spRect = SpeedTrackRect();
+            r.DrawRoundedRect(spRect, 0.007f, { 18, 24, 44, 215 }, true, 6);
+            const float rateFrac = std::clamp((m_options.rate - 0.50f) / 1.50f, 0.0f, 1.0f);
+            if (rateFrac > 0.005f) {
+                r.DrawRoundedGradientRect(
+                    { spRect.x + 0.003f, spRect.y + 0.003f, (spRect.width - 0.006f) * rateFrac, spRect.height - 0.006f },
+                    0.006f, { 98, 56, 86, 225 }, { 122, 82, 98, 225 }, { 72, 42, 74, 225 }, { 96, 64, 86, 225 }, 6, true);
+            }
+            r.DrawRoundedRectOutlineGradient(spRect, 0.007f, { 250, 216, 157, 130 }, { 164, 174, 214, 52 }, 0.0011f, 6);
+            r.DrawText(m_font, "倍速 " + Number(m_options.rate, 2) + "x",
+                       spRect.x + spRect.width * 0.5f, spRect.y + spRect.height * 0.24f,
+                       0.0152f, gold, TextAlign::Center);
+
+            drawNpsCurve(PracticeNpsRect(), true);
+
+            const NormRect startLbl = SubRect(tc, 0.0f, 0.525f, 0.130f, 0.075f);
+            const NormRect endLbl   = SubRect(tc, 0.370f, 0.525f, 0.130f, 0.075f);
+            r.DrawText(m_font, "起点(秒)", startLbl.x + 0.004f, startLbl.y, 0.0148f, dim);
+            r.DrawText(m_font, "终点(秒)", endLbl.x + 0.004f, endLbl.y, 0.0148f, dim);
+            if (m_startInput) m_startInput->Render(r);
+            if (m_endInput) m_endInput->Render(r);
+
+            const NormRect repHdr = SubRect(tc, 0.0f, 0.624f, 1.0f, 0.052f);
+            r.DrawText(m_font, "本地回放列表 (" + std::to_string(m_localReplays.size()) + ")  ·  点击条目播放回放",
+                       repHdr.x + 0.004f, repHdr.y + 0.003f, 0.0138f, gold);
+
+            const NormRect repVp = ReplayListViewport();
+            r.DrawRoundedRect(repVp, 0.008f, { 14, 18, 34, 192 }, true, 6);
+            if (m_replayScrollPanel && !m_localReplays.empty()) {
+                const float repOff = m_replayScrollPanel->GetScrollOffset();
+                const int count    = static_cast<int>(m_localReplays.size());
+                const bool hasSb   = (static_cast<float>(count) * kReplayRowStep > repVp.height + 1e-4f);
+                const float rowW   = std::max(0.08f, repVp.width - (hasSb ? 0.018f : 0.006f));
+                BeginPanelClipped(*m_replayScrollPanel, r, repVp);
+                const int firstRow = std::max(0, static_cast<int>(std::floor(repOff / kReplayRowStep)) - 1);
+                for (int i = firstRow; i < count; ++i) {
+                    const float ry = repVp.y + static_cast<float>(i) * kReplayRowStep - repOff;
+                    if (ry > repVp.y + repVp.height + 0.002f) break;
+                    if (ry + kReplayRowHeight < repVp.y - 0.002f) continue;
+                    const auto& item   = m_localReplays[static_cast<size_t>(i)];
+                    const bool rHover  = IsInsidePanelViewport(*m_replayScrollPanel, mx, my, repVp)
+                        && mx >= repVp.x && mx <= repVp.x + rowW && my >= ry && my <= ry + kReplayRowHeight;
+                    const NormRect rr{ repVp.x + 0.003f, ry, rowW - 0.003f, kReplayRowHeight };
+                    r.DrawRoundedRect(rr, 0.006f,
+                                      item.isPersonalBest ? Color{ 58, 40, 74, 212 }
+                                                          : (rHover ? Color{ 34, 42, 72, 208 } : Color{ 22, 28, 50, 188 }),
+                                      true, 6);
+                    VisualStyle::DrawTextFit(r, m_font, item.title + "   " + item.subtitle,
+                                             rr.x + 0.010f, ry + 0.010f, 0.0142f,
+                                             std::max(0.04f, rr.width - 0.078f), item.isPersonalBest ? gold : white);
+                    VisualStyle::DrawBadgePill(
+                        r, { rr.x + rr.width - 0.060f, ry + 0.007f, 0.054f, kReplayRowHeight - 0.014f },
+                        "播放", m_font, 0.0118f, { 44, 52, 84, 228 }, pink, white);
+                }
+                EndPanelClipped(*m_replayScrollPanel, r);
+                DrawPanelScrollbar(*m_replayScrollPanel, r);
+            } else {
+                r.DrawText(m_font, "暂无本地回放  ·  完成一次正式演奏后自动收录",
+                           repVp.x + repVp.width * 0.5f, repVp.y + repVp.height * 0.36f, 0.0148f, dim, TextAlign::Center);
             }
         }
 
-        if(m_previewPlaying && m_options.mode!=PlayMode::Practice && m_showGlobalLeaderboard) {
-            sakura::audio::AudioVisualizer::GetInstance().RenderWave(r,{0.515f,0.792f,0.425f,0.024f},{246,178,206,150},0.65f);
-        }
-        for(auto& b:m_detailButtons)b->Render(r);
+        for (auto& b : m_detailButtons) b->Render(r);
     }
-    for(auto& b:m_buttons)b->Render(r);
+
+    for (auto& b : m_buttons) b->Render(r);
+    if (m_startButton) m_startButton->Render(r);
     m_particles.Render(r);
-    if(m_profileModal) m_profileModal->Render(r);
-    if(m_topBar) {
+    if (m_profileModal) m_profileModal->Render(r);
+    if (m_topBar) {
         m_topBar->Render(r);
         m_topBar->RenderDrawer(r);
     }
 }
+
 void SceneSelect::OnEvent(const SDL_Event& e) {
-    if(m_topBar && m_topBar->HandleEvent(e)) return;
-    if(m_profileModal && m_profileModal->HandleEvent(e)) return;
-    if(m_showGlobalLeaderboard && e.type==SDL_EVENT_MOUSE_BUTTON_DOWN && e.button.button==SDL_BUTTON_LEFT) {
-        const auto [mx,my]=Input::GetMousePosition();
-        const int rows=std::min(5,static_cast<int>(m_globalEntries.size()));
-        for(int i=0;i<rows;++i) {
-            const float ry=0.572f+i*0.046f;
-            if(mx>=0.515f && mx<=0.865f && my>=ry && my<=ry+0.039f && !m_globalEntries[i].userId.empty()) {
-                sakura::audio::AudioManager::GetInstance().PlayUISFX(sakura::audio::UISFXType::ButtonClick);
-                m_profileModal->Open(m_globalEntries[i].userId,m_globalEntries[i].username);
+    if (m_topBar && m_topBar->HandleEvent(e)) return;
+    if (m_profileModal && m_profileModal->HandleEvent(e)) return;
+    if (e.type == SDL_EVENT_DROP_FILE && e.drop.data) { AcceptImport(e.drop.data); return; }
+
+    const auto mouse = Input::GetMousePosition();
+
+    if (e.type == SDL_EVENT_MOUSE_BUTTON_UP && e.button.button == SDL_BUTTON_LEFT) {
+        m_draggingPracticeHandle = 0;
+        m_draggingSpeedTrack     = false;
+        if (m_songScrollPanel) DispatchPanelEvent(*m_songScrollPanel, e);
+        if (m_leaderboardScrollPanel) DispatchPanelEvent(*m_leaderboardScrollPanel, e);
+        if (m_replayScrollPanel) DispatchPanelEvent(*m_replayScrollPanel, e);
+    }
+
+    if (e.type == SDL_EVENT_MOUSE_MOTION) {
+        if (m_draggingPracticeHandle != 0 && m_rightTab == 2 && m_chartEnd > 0) {
+            const NormRect npsBox = PracticeNpsRect();
+            const float plotX     = npsBox.x + 0.009f;
+            const float plotW     = std::max(0.02f, npsBox.width - 0.018f);
+            const float durSec    = std::max(1.0f, static_cast<float>(m_chartEnd) / 1000.0f);
+            const float frac      = std::clamp((mouse.x - plotX) / plotW, 0.0f, 1.0f);
+            const int maxSec      = std::max(1, m_chartEnd / 1000);
+            const int sec         = std::clamp(static_cast<int>(std::lround(frac * durSec)), 0, maxSec);
+            if (m_draggingPracticeHandle == 1 && m_startInput) {
+                int curEnd = maxSec;
+                try {
+                    const int rawE = std::stoi(m_endInput ? m_endInput->GetText() : "0");
+                    curEnd = (rawE <= 0) ? maxSec : std::clamp(rawE, 1, maxSec);
+                } catch (...) {}
+                m_startInput->SetText(std::to_string(std::clamp(sec, 0, std::max(0, curEnd - 1))));
+            } else if (m_draggingPracticeHandle == 2 && m_endInput) {
+                int curStart = 0;
+                try { curStart = std::clamp(std::stoi(m_startInput ? m_startInput->GetText() : "0"), 0, maxSec - 1); } catch (...) {}
+                m_endInput->SetText(std::to_string(std::clamp(sec, curStart + 1, maxSec)));
+            }
+            return;
+        }
+        if (m_draggingSpeedTrack && m_rightTab == 2) {
+            const NormRect spRect = SpeedTrackRect();
+            const float frac = std::clamp((mouse.x - spRect.x) / std::max(0.01f, spRect.width), 0.0f, 1.0f);
+            const float snapped = std::clamp(std::round((0.50f + frac * 1.50f) * 20.0f) / 20.0f, 0.50f, 2.00f);
+            if (m_options.mode == PlayMode::Standard && std::abs(snapped - 1.0f) > 1e-3f)
+                m_options.mode = PlayMode::Practice;
+            m_options.rate = snapped;
+            RefreshStartButtonLabel();
+            m_rebuild = true;
+            return;
+        }
+        if (m_songScrollPanel && DispatchPanelEvent(*m_songScrollPanel, e)) {
+            PersistSelectContext(false);
+            return;
+        }
+        if (m_rightTab == 1 && m_leaderboardScrollPanel && DispatchPanelEvent(*m_leaderboardScrollPanel, e)) return;
+        if (m_rightTab == 2 && m_replayScrollPanel && DispatchPanelEvent(*m_replayScrollPanel, e)) return;
+    }
+
+    if (e.type == SDL_EVENT_MOUSE_WHEEL) {
+        const NormRect songVp = SongListViewport();
+        if (m_songScrollPanel && IsInsidePanelViewport(*m_songScrollPanel, mouse.x, mouse.y, songVp)) {
+            DispatchPanelEvent(*m_songScrollPanel, e);
+            PersistSelectContext(false);
+            return;
+        }
+        if (m_rightTab == 1 && m_leaderboardScrollPanel &&
+            IsInsidePanelViewport(*m_leaderboardScrollPanel, mouse.x, mouse.y, LeaderboardViewport())) {
+            DispatchPanelEvent(*m_leaderboardScrollPanel, e);
+            return;
+        }
+        if (m_rightTab == 2 && m_replayScrollPanel &&
+            IsInsidePanelViewport(*m_replayScrollPanel, mouse.x, mouse.y, ReplayListViewport())) {
+            DispatchPanelEvent(*m_replayScrollPanel, e);
+            return;
+        }
+    }
+
+    bool consumed = m_search ? m_search->HandleEvent(e) : false;
+    if (m_selected >= 0 && m_rightTab == 2) {
+        if (m_startInput) consumed = m_startInput->HandleEvent(e) || consumed;
+        if (m_endInput) consumed = m_endInput->HandleEvent(e) || consumed;
+    }
+    if (consumed && (e.type == SDL_EVENT_KEY_DOWN || e.type == SDL_EVENT_TEXT_INPUT || e.type == SDL_EVENT_TEXT_EDITING))
+        return;
+
+    const bool typing = (m_search && m_search->IsFocused())
+        || (m_startInput && m_startInput->IsFocused())
+        || (m_endInput && m_endInput->IsFocused());
+
+    if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && !typing) {
+        if (e.key.scancode == SDL_SCANCODE_ESCAPE) { Back(); return; }
+        if (e.key.scancode == SDL_SCANCODE_F5) { Scan(); return; }
+        if (e.key.scancode == SDL_SCANCODE_F2) { TriggerRandomRoulette(); return; }
+        if (e.key.scancode == SDL_SCANCODE_F && (e.key.mod & SDL_KMOD_CTRL)) {
+            if (m_search) m_search->SetFocused(true);
+            return;
+        }
+        if (e.key.scancode == SDL_SCANCODE_TAB) {
+            const int step = (e.key.mod & SDL_KMOD_SHIFT) ? 2 : 1;
+            SetRightTab((m_rightTab + step) % 3);
+            return;
+        }
+        if (e.key.scancode == SDL_SCANCODE_UP) { SelectRelative(-1); return; }
+        if (e.key.scancode == SDL_SCANCODE_DOWN) { SelectRelative(1); return; }
+        if (e.key.scancode == SDL_SCANCODE_PAGEUP) { SelectRelative(-6); return; }
+        if (e.key.scancode == SDL_SCANCODE_PAGEDOWN) { SelectRelative(6); return; }
+        if (e.key.scancode == SDL_SCANCODE_HOME && !m_visible.empty()) { Select(m_visible.front()); return; }
+        if (e.key.scancode == SDL_SCANCODE_END && !m_visible.empty()) { Select(m_visible.back()); return; }
+        if (e.key.scancode == SDL_SCANCODE_RETURN ||
+            e.key.scancode == SDL_SCANCODE_KP_ENTER ||
+            e.key.scancode == SDL_SCANCODE_SPACE) {
+            Start(m_options.mode);
+            return;
+        }
+        if (m_selected >= 0 && (e.key.scancode == SDL_SCANCODE_LEFT || e.key.scancode == SDL_SCANCODE_RIGHT)) {
+            Select(m_selected, m_difficulty + (e.key.scancode == SDL_SCANCODE_LEFT ? -1 : 1));
+            return;
+        }
+    }
+
+    if (m_startButton && m_startButton->HandleEvent(e)) return;
+    for (auto& b : m_buttons) if (b->HandleEvent(e)) return;
+    if (m_selected >= 0) {
+        for (auto& b : m_detailButtons) if (b->HandleEvent(e)) return;
+    }
+
+    if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN && e.button.button == SDL_BUTTON_LEFT) {
+        // 1. Song List Panel click (scrollbar or song card / favorite star)
+        const NormRect songVp = SongListViewport();
+        if (m_songScrollPanel && IsInsidePanelViewport(*m_songScrollPanel, mouse.x, mouse.y, songVp)) {
+            DispatchPanelEvent(*m_songScrollPanel, e);
+            const float contentH = static_cast<float>(m_visible.size()) * kSongRowStep - kSongRowGap + 0.008f;
+            const bool hasSb     = (contentH > songVp.height + 1e-4f);
+            const float availW   = std::max(0.08f, songVp.width - (hasSb ? 0.020f : 0.004f));
+            if (mouse.x <= songVp.x + availW && !m_visible.empty()) {
+                const float localY = (mouse.y - songVp.y) + m_songScrollPanel->GetScrollOffset();
+                const int row      = static_cast<int>(std::floor(localY / kSongRowStep));
+                const float inCard = localY - static_cast<float>(row) * kSongRowStep;
+                if (row >= 0 && row < static_cast<int>(m_visible.size()) && inCard <= kSongRowHeight) {
+                    const int chartIdx = m_visible[row];
+                    const float invAspect = static_cast<float>(std::max(1, m_layoutH)) / static_cast<float>(std::max(1, m_layoutW));
+                    const float indent    = (chartIdx == m_selected) ? 0.008f : 0.004f;
+                    const float thumbH    = kSongRowHeight * 0.74f;
+                    const float thumbW    = std::min((availW - indent) * 0.14f, thumbH * invAspect);
+                    const float starX     = songVp.x + indent + 0.012f + thumbW + 0.006f;
+                    if (mouse.x >= starX && mouse.x <= starX + 0.024f && inCard >= 0.008f && inCard <= 0.040f) {
+                        sakura::audio::AudioManager::GetInstance().PlayUISFX(sakura::audio::UISFXType::ButtonClick);
+                        FavoriteById(m_charts[chartIdx].id);
+                        return;
+                    }
+                    Select(chartIdx);
+                    if (e.button.clicks == 2) Start(m_options.mode);
+                    return;
+                }
+            }
+            return;
+        }
+
+        // 2. Tab 1 Leaderboard click (watch online/local replay or open player ProfileCardModal)
+        if (m_selected >= 0 && m_rightTab == 1 && m_leaderboardScrollPanel) {
+            const NormRect lbVp = LeaderboardViewport();
+            if (IsInsidePanelViewport(*m_leaderboardScrollPanel, mouse.x, mouse.y, lbVp)) {
+                DispatchPanelEvent(*m_leaderboardScrollPanel, e);
+                const int count  = (m_leaderboardViewMode == 0)
+                    ? std::min(50, static_cast<int>(m_localScores.size()))
+                    : std::min(50, static_cast<int>(m_globalEntries.size()));
+                const bool hasSb = (static_cast<float>(count) * kLbRowStep > lbVp.height + 1e-4f);
+                const float rowW = std::max(0.08f, lbVp.width - (hasSb ? 0.018f : 0.006f));
+                if (mouse.x <= lbVp.x + rowW && count > 0) {
+                    const float localY = (mouse.y - lbVp.y) + m_leaderboardScrollPanel->GetScrollOffset();
+                    const int rowIdx   = static_cast<int>(std::floor(localY / kLbRowStep));
+                    const float inRow  = localY - static_cast<float>(rowIdx) * kLbRowStep;
+                    if (rowIdx >= 0 && rowIdx < count && inRow <= kLbRowHeight) {
+                        const float watchX = lbVp.x + rowW - 0.062f;
+                        if (m_leaderboardViewMode == 0) {
+                            const auto& rec = m_localScores[static_cast<size_t>(rowIdx)];
+                            if (mouse.x >= watchX && ReplayFileExists(rec.replayFile)) {
+                                sakura::audio::AudioManager::GetInstance().PlayUISFX(sakura::audio::UISFXType::ButtonClick);
+                                StartReplayFile(rec.replayFile);
+                            }
+                        } else {
+                            const auto& row = m_globalEntries[static_cast<size_t>(rowIdx)];
+                            if (row.hasReplay && mouse.x >= watchX) {
+                                sakura::audio::AudioManager::GetInstance().PlayUISFX(sakura::audio::UISFXType::ButtonClick);
+                                WatchOnlineReplay(row);
+                            } else if (!row.userId.empty() && m_profileModal) {
+                                sakura::audio::AudioManager::GetInstance().PlayUISFX(sakura::audio::UISFXType::ButtonClick);
+                                m_profileModal->Open(row.userId, row.username);
+                            }
+                        }
+                        return;
+                    }
+                }
+                return;
+            }
+        }
+
+        // 3. Tab 2 Practice Speed Track, Draggable NPS Handles, and Replay List
+        if (m_selected >= 0 && m_rightTab == 2) {
+            const NormRect spRect = SpeedTrackRect();
+            if (HitNormRect(spRect, mouse.x, mouse.y)) {
+                m_draggingSpeedTrack = true;
+                const float frac    = std::clamp((mouse.x - spRect.x) / std::max(0.01f, spRect.width), 0.0f, 1.0f);
+                const float snapped = std::clamp(std::round((0.50f + frac * 1.50f) * 20.0f) / 20.0f, 0.50f, 2.00f);
+                if (m_options.mode == PlayMode::Standard && std::abs(snapped - 1.0f) > 1e-3f)
+                    m_options.mode = PlayMode::Practice;
+                m_options.rate = snapped;
+                RefreshStartButtonLabel();
+                m_rebuild = true;
+                return;
+            }
+
+            const NormRect npsBox = PracticeNpsRect();
+            if (m_chartEnd > 0 && HitNormRect(npsBox, mouse.x, mouse.y)) {
+                if (m_options.mode == PlayMode::Standard) {
+                    m_options.mode = PlayMode::Practice;
+                    RefreshStartButtonLabel();
+                    m_rebuild = true;
+                }
+                const float plotX  = npsBox.x + 0.009f;
+                const float plotW  = std::max(0.02f, npsBox.width - 0.018f);
+                const float durSec = std::max(1.0f, static_cast<float>(m_chartEnd) / 1000.0f);
+                const int maxSec   = std::max(1, m_chartEnd / 1000);
+                float sSec = 0.0f;
+                float eSec = durSec;
+                try { if (m_startInput) sSec = std::clamp(std::stof(m_startInput->GetText()), 0.0f, durSec); } catch (...) {}
+                try {
+                    if (m_endInput) {
+                        const float rawE = std::stof(m_endInput->GetText());
+                        eSec = (rawE <= 0.0f) ? durSec : std::clamp(rawE, sSec, durSec);
+                    }
+                } catch (...) {}
+                const float hx1 = plotX + (sSec / durSec) * plotW;
+                const float hx2 = plotX + (eSec / durSec) * plotW;
+                m_draggingPracticeHandle = (std::abs(mouse.x - hx1) <= std::abs(mouse.x - hx2)) ? 1 : 2;
+                const int sec = std::clamp(static_cast<int>(std::lround(std::clamp((mouse.x - plotX) / plotW, 0.0f, 1.0f) * durSec)), 0, maxSec);
+                if (m_draggingPracticeHandle == 1 && m_startInput) {
+                    const int curEnd = static_cast<int>(std::lround(eSec));
+                    m_startInput->SetText(std::to_string(std::clamp(sec, 0, std::max(0, curEnd - 1))));
+                } else if (m_draggingPracticeHandle == 2 && m_endInput) {
+                    const int curStart = static_cast<int>(std::lround(sSec));
+                    m_endInput->SetText(std::to_string(std::clamp(sec, curStart + 1, maxSec)));
+                }
+                return;
+            }
+
+            const NormRect repVp = ReplayListViewport();
+            if (m_replayScrollPanel && IsInsidePanelViewport(*m_replayScrollPanel, mouse.x, mouse.y, repVp)) {
+                DispatchPanelEvent(*m_replayScrollPanel, e);
+                const int count  = static_cast<int>(m_localReplays.size());
+                const bool hasSb = (static_cast<float>(count) * kReplayRowStep > repVp.height + 1e-4f);
+                const float rowW = std::max(0.08f, repVp.width - (hasSb ? 0.018f : 0.006f));
+                if (mouse.x <= repVp.x + rowW && count > 0) {
+                    const float localY = (mouse.y - repVp.y) + m_replayScrollPanel->GetScrollOffset();
+                    const int rowIdx   = static_cast<int>(std::floor(localY / kReplayRowStep));
+                    const float inRow  = localY - static_cast<float>(rowIdx) * kReplayRowStep;
+                    if (rowIdx >= 0 && rowIdx < count && inRow <= kReplayRowHeight) {
+                        sakura::audio::AudioManager::GetInstance().PlayUISFX(sakura::audio::UISFXType::ButtonClick);
+                        StartReplayFile(m_localReplays[static_cast<size_t>(rowIdx)].path);
+                        return;
+                    }
+                }
                 return;
             }
         }
     }
-    if(e.type==SDL_EVENT_DROP_FILE && e.drop.data){AcceptImport(e.drop.data);return;}
-    if(e.type==SDL_EVENT_MOUSE_BUTTON_UP && e.button.button==SDL_BUTTON_LEFT) {
-        m_draggingScrollbar=false;
-        m_draggingPracticeHandle=0;
-    }
-    auto mouse=Input::GetMousePosition();
-    if(e.type==SDL_EVENT_MOUSE_MOTION) {
-        if(m_draggingScrollbar && m_visible.size()>6) {
-            const float maxScroll=static_cast<float>(std::max(1,static_cast<int>(m_visible.size())-6));
-            const float ratio=std::clamp((mouse.y-0.242f)/0.600f,0.0f,1.0f);
-            m_scrollTarget=ratio*maxScroll;
-            m_scrollPos=m_scrollTarget;
-            return;
-        }
-        if(m_draggingPracticeHandle!=0 && m_options.mode==PlayMode::Practice && m_chartEnd>0) {
-            const float durSec=std::max(1.0f,static_cast<float>(m_chartEnd)/1000.0f);
-            const float frac=std::clamp((mouse.x-0.523f)/0.409f,0.0f,1.0f);
-            const int sec=static_cast<int>(std::lround(frac*durSec));
-            if(m_draggingPracticeHandle==1) m_startInput->SetText(std::to_string(std::max(0,sec)));
-            else m_endInput->SetText(std::to_string(std::max(1,sec)));
-            return;
-        }
-    }
-    bool consumed=m_search->HandleEvent(e);
-    if(m_options.mode==PlayMode::Practice){consumed=m_startInput->HandleEvent(e)||consumed;consumed=m_endInput->HandleEvent(e)||consumed;}
-    if(consumed && (e.type==SDL_EVENT_KEY_DOWN || e.type==SDL_EVENT_TEXT_INPUT || e.type==SDL_EVENT_TEXT_EDITING))return;
-    const bool typing=m_search->IsFocused()||m_startInput->IsFocused()||m_endInput->IsFocused();
-    if(e.type==SDL_EVENT_KEY_DOWN&&!e.key.repeat&&!typing) {
-        if(e.key.scancode==SDL_SCANCODE_ESCAPE){Back();return;}
-        if(e.key.scancode==SDL_SCANCODE_F5){Scan();return;}
-        if(e.key.scancode==SDL_SCANCODE_F2){TriggerRandomRoulette();return;}
-        if(e.key.scancode==SDL_SCANCODE_F&&(e.key.mod&SDL_KMOD_CTRL)){m_search->SetFocused(true);return;}
-        if(e.key.scancode==SDL_SCANCODE_UP){SelectRelative(-1);return;}
-        if(e.key.scancode==SDL_SCANCODE_DOWN){SelectRelative(1);return;}
-        if(e.key.scancode==SDL_SCANCODE_PAGEUP){SelectRelative(-6);return;}
-        if(e.key.scancode==SDL_SCANCODE_PAGEDOWN){SelectRelative(6);return;}
-        if(e.key.scancode==SDL_SCANCODE_HOME && !m_visible.empty()){Select(m_visible.front());return;}
-        if(e.key.scancode==SDL_SCANCODE_END && !m_visible.empty()){Select(m_visible.back());return;}
-        if(e.key.scancode==SDL_SCANCODE_RETURN){Start(m_options.mode);return;}
-        if(m_selected>=0&&(e.key.scancode==SDL_SCANCODE_LEFT||e.key.scancode==SDL_SCANCODE_RIGHT)){Select(m_selected,m_difficulty+(e.key.scancode==SDL_SCANCODE_LEFT?-1:1));return;}
-    }
-    if(e.type==SDL_EVENT_MOUSE_WHEEL&&mouse.x<0.475f){
-        const float maxScroll=static_cast<float>(std::max(0,static_cast<int>(m_visible.size())-6));
-        m_scrollTarget=std::clamp(m_scrollTarget-e.wheel.y*0.85f,0.0f,maxScroll);
-        PersistSelectContext(false);
-        return;
-    }
-    if(e.type==SDL_EVENT_MOUSE_BUTTON_DOWN&&e.button.button==SDL_BUTTON_LEFT) {
-        if(m_visible.size()>6 && mouse.x>=0.458f && mouse.x<=0.478f && mouse.y>=0.240f && mouse.y<=0.848f) {
-            m_draggingScrollbar=true;
-            const float maxScroll=static_cast<float>(std::max(1,static_cast<int>(m_visible.size())-6));
-            m_scrollTarget=std::clamp((mouse.y-0.242f)/0.600f,0.0f,1.0f)*maxScroll;
-            m_scrollPos=m_scrollTarget;
-            return;
-        }
-        if(m_selected>=0 && !m_showGlobalLeaderboard && m_options.mode==PlayMode::Practice &&
-           mouse.x>=0.515f && mouse.x<=0.940f && mouse.y>=0.692f && mouse.y<=0.750f && m_chartEnd>0) {
-            const float durSec=std::max(1.0f,static_cast<float>(m_chartEnd)/1000.0f);
-            float sSec=0.0f, eSec=durSec;
-            try { sSec=std::clamp(std::stof(m_startInput->GetText()),0.0f,durSec); } catch(...) {}
-            try { const float rawE=std::stof(m_endInput->GetText()); eSec=(rawE<=0.0f)?durSec:std::clamp(rawE,sSec,durSec); } catch(...) {}
-            const float hx1=0.523f+(sSec/durSec)*0.409f;
-            const float hx2=0.523f+(eSec/durSec)*0.409f;
-            m_draggingPracticeHandle=(std::abs(mouse.x-hx1)<=std::abs(mouse.x-hx2))?1:2;
-            const int sec=static_cast<int>(std::lround(std::clamp((mouse.x-0.523f)/0.409f,0.0f,1.0f)*durSec));
-            if(m_draggingPracticeHandle==1) m_startInput->SetText(std::to_string(std::max(0,sec)));
-            else m_endInput->SetText(std::to_string(std::max(1,sec)));
-            return;
-        }
-        if(mouse.x>=0.04f&&mouse.x<0.458f&&mouse.y>=0.24f&&mouse.y<0.852f){
-            const int row=static_cast<int>(std::floor(((mouse.y-0.24f)/0.102f)+m_scrollPos));
-            if(row>=0 && row<static_cast<int>(m_visible.size())){Select(m_visible[row]);if(e.button.clicks==2)Start(m_options.mode);return;}
-        }
-    }
-    for(auto& b:m_buttons)if(b->HandleEvent(e))return;
-    if(m_selected>=0) for(auto& b:m_detailButtons)if(b->HandleEvent(e))return;
 }
 }

@@ -2,6 +2,7 @@
 
 #include <SDL3/SDL.h>
 #include "resource_manager.h"
+#include "ui/scroll_layout_math.h"
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -290,6 +291,13 @@ public:
     // ── 混合模式 ──────────────────────────────────────────────────────────────
     void SetBlendMode(BlendMode mode);
 
+    // ── 归一化裁剪矩形栈 ──────────────────────────────────────────────────────
+    void PushClipRect(NormRect normRect);
+    void PopClipRect();
+    void ResetClipRects();
+    bool HasActiveClipRect() const noexcept;
+    NormRect GetCurrentClipRect() const noexcept;
+
     // ── 屏幕震动 viewport 偏移 ────────────────────────────────────────────────
     // 每帧在 Clear() 之前调用，设置渲染偏移（单位：像素）
     // 正值 => 内容向右/下移；负值 => 向左/上移
@@ -328,6 +336,7 @@ private:
     void TrimTextCache();
     void ClearTextCache();
     void QueueGeometry(const SDL_Vertex* vertices, int vertexCount, const int* indices, int indexCount);
+    void ApplyClipRect(sakura::ui::LayoutRect rect);
 
     static constexpr std::size_t MAX_TEXT_CACHE_ENTRIES = 256;
 
@@ -343,6 +352,7 @@ private:
     // 屏幕震动用 viewport 偏移（像素）
     int m_shakeOffsetX = 0;
     int m_shakeOffsetY = 0;
+    sakura::ui::ClipRectStack m_clipStack;
     mutable RenderFrameStats m_currFrameStats{};
     RenderFrameStats         m_lastFrameStats{};
 };

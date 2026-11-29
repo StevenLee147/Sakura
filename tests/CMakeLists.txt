@@ -37,6 +37,7 @@ add_executable(SakuraTests
     test_v310_roaming_auth_resilience.cpp
     test_v320_websocket_and_arena_rt.cpp
     test_v330_market_preview_and_range.cpp
+    test_v340_scroll_ui_and_layout.cpp
 )
 
 target_compile_definitions(SakuraTests PRIVATE

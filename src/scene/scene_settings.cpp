@@ -4,10 +4,12 @@
 #include "scene_calibration.h"
 #include "audio/audio_manager.h"
 #include "core/config.h"
+#include "core/input.h"
 #include "core/paths.h"
 #include "core/skin_manager.h"
 #include "core/theme.h"
 #include "data/database.h"
+#include "ui/scroll_layout_math.h"
 #include "ui/visual_style.h"
 #include "ui/slider.h"
 #include "ui/toggle.h"
@@ -34,7 +36,113 @@ const char* titles[] = {"游玩", "声音", "操作", "显示", "视觉", "数�
 const char* subtitles[] = {"找到属于你的节奏", "让每一次击打准确回应", "左手节奏，右手旋律", "让画面跟上你的反应", "樱花与光，恰到好处", "每一次进步，都值得保留"};
 const char* keyNames[] = {"input.key_lane_0", "input.key_lane_1", "input.key_lane_2", "input.key_lane_3", "input.key_thumb", "input.key_pause", "input.key_retry"};
 constexpr int defaultKeys[] = {4, 22, 7, 9, 44, 41, 21};
-NormRect ControlBounds(size_t row) { return {0.685f, 0.235f + static_cast<float>(row) * 0.079f, 0.235f, 0.042f}; }
+
+constexpr NormRect kRightPanelRect{ 0.220f, 0.118f, 0.748f, 0.762f };
+constexpr NormRect kSearchInputRect{ 0.635f, 0.130f, 0.290f, 0.044f };
+constexpr NormRect kClearSearchRect{ 0.930f, 0.130f, 0.030f, 0.044f };
+constexpr NormRect kPreviewStripRect{ 0.238f, 0.180f, 0.722f, 0.038f };
+constexpr NormRect kScrollViewportRect{ 0.225f, 0.225f, 0.735f, 0.640f };
+
+constexpr float kRowCardX       = 0.238f;
+constexpr float kRowCardWidth   = 0.706f;
+constexpr float kRowHeight      = 0.068f;
+constexpr float kRowGap         = 0.014f;
+constexpr float kRowStride      = kRowHeight + kRowGap; // 0.082f
+constexpr float kRowTopPad      = 0.004f;
+constexpr float kControlX       = 0.692f;
+constexpr float kControlWidth   = 0.240f;
+constexpr float kControlHeight  = 0.042f;
+constexpr float kToggleX        = 0.875f;
+constexpr float kToggleWidth    = 0.057f;
+
+NormRect ControlBounds(std::size_t row)
+{
+    const float cardY = kScrollViewportRect.y + kRowTopPad + static_cast<float>(row) * kRowStride;
+    return { kControlX, cardY + (kRowHeight - kControlHeight) * 0.5f, kControlWidth, kControlHeight };
+}
+
+bool HasNonWhitespace(std::string_view sv) noexcept
+{
+    for (unsigned char ch : sv)
+    {
+        if (ch > 0x20U && ch != 0x7FU)
+            return true;
+    }
+    return false;
+}
+
+uint8_t ClampByte(float v) noexcept
+{
+    const long rounded = std::lround(std::clamp(v, 0.0f, 255.0f));
+    return static_cast<uint8_t>(std::clamp(rounded, 0L, 255L));
+}
+
+Color SkinToColor(const SkinColor& sc, float alphaScale = 1.0f) noexcept
+{
+    return Color{
+        sc.r,
+        sc.g,
+        sc.b,
+        ClampByte(static_cast<float>(sc.a) * std::clamp(alphaScale, 0.0f, 1.0f))
+    };
+}
+
+std::string FormatAudioPipelineSummary()
+{
+    auto& am = sakura::audio::AudioManager::GetInstance();
+    const int sr = am.GetActualSampleRate() > 0 ? am.GetActualSampleRate() : 48000;
+    const int pf = am.GetPeriodFrames() > 0 ? am.GetPeriodFrames() : 256;
+    float latMs = am.GetEstimatedOutputLatencyMs();
+    if (!std::isfinite(latMs) || latMs <= 0.0f)
+        latMs = static_cast<float>(pf) * 1000.0f / static_cast<float>(sr);
+    std::ostringstream oss;
+    oss << sr << " Hz · " << pf << "f · ~" << std::fixed << std::setprecision(1) << latMs << " ms";
+    return oss.str();
+}
+
+NormPoint ResolvePointerNorm(const SDL_Event& event) noexcept
+{
+    const auto [ix, iy] = Input::GetMousePosition();
+    if (ix != 0.0f || iy != 0.0f)
+        return { ix, iy };
+
+    float rawX = 0.0f;
+    float rawY = 0.0f;
+    bool hasRaw = false;
+    if (event.type == SDL_EVENT_MOUSE_MOTION)
+    {
+        rawX = event.motion.x;
+        rawY = event.motion.y;
+        hasRaw = true;
+    }
+    else if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN || event.type == SDL_EVENT_MOUSE_BUTTON_UP)
+    {
+        rawX = event.button.x;
+        rawY = event.button.y;
+        hasRaw = true;
+    }
+    else if (event.type == SDL_EVENT_MOUSE_WHEEL)
+    {
+        rawX = event.wheel.mouse_x;
+        rawY = event.wheel.mouse_y;
+        hasRaw = true;
+    }
+
+    if (hasRaw)
+    {
+        if (SDL_Window* win = SDL_GetWindowFromEvent(&event))
+        {
+            int winW = 0;
+            int winH = 0;
+            if (SDL_GetWindowSize(win, &winW, &winH) && winW > 0 && winH > 0)
+                return { rawX / static_cast<float>(winW), rawY / static_cast<float>(winH) };
+        }
+        if (rawX >= 0.0f && rawX <= 1.0f && rawY >= 0.0f && rawY <= 1.0f)
+            return { rawX, rawY };
+    }
+    return { ix, iy };
+}
+
 std::unique_ptr<Button> MakeButton(NormRect bounds, const std::string& text, FontHandle font, std::function<void()> action)
 {
     auto button = std::make_unique<Button>(bounds, text, font, 0.023f, 0.009f);
@@ -107,13 +215,36 @@ void SceneSettings::OnEnter()
     m_saved = StripLegacyOnlineCredentials(Config::GetInstance().GetRoot());
     m_dirty = false;
     m_modal = 0;
+    m_listening = -1;
+    m_focusedVisibleIndex = -1;
+    m_draggingSlider = nullptr;
+    m_previewTime = 0.0f;
+    m_audioPreviewPulse = 0.0f;
+    m_lastAudioPulseMs = 0;
+    m_searchQuery.clear();
+    m_isSearching = false;
+    m_tabScrollOffsets.fill(0.0f);
+
+    m_scrollPanel = std::make_unique<ScrollPanel>(kScrollViewportRect);
+    m_scrollPanel->SetWheelStep(kRowStride);
+    m_scrollPanel->SetReducedMotion(Config::GetInstance().Get<bool>("graphics.reduced_motion", false));
+
+    m_searchInput = std::make_unique<TextInput>(kSearchInputRect, m_font, 0.0185f, 96);
+    m_searchInput->SetPlaceholder("搜索设置项...");
+    m_searchInput->SetOnChange([this](const std::string& text) { ApplySearchQuery(text); });
+
+    m_clearSearchBtn = MakeButton(kClearSearchRect, "×", m_font, [this] { ClearSearch(); });
+    m_clearSearchBtn->SetFontSize(0.022f);
+
     for (int i = 0; i < 6; ++i)
-        m_tabs[i] = MakeButton({0.04f, 0.225f + i * 0.093f, 0.15f, 0.066f}, titles[i], m_font, [this, i]
-        {
-            m_page = i; m_listening = -1;
-            for (auto& page : m_pages) for (auto& row : page)
-                if (auto* dropdown = dynamic_cast<Dropdown*>(row.control.get())) dropdown->Close();
-        });
+    {
+        m_tabs[i] = MakeButton(
+            { 0.04f, 0.225f + static_cast<float>(i) * 0.093f, 0.15f, 0.066f },
+            titles[i],
+            m_font,
+            [this, i] { SwitchToTab(i); });
+    }
+
     m_footer.clear();
     m_footer.push_back(MakeButton({0.04f, 0.914f, 0.15f, 0.052f}, "返回", m_font, [this] { Back(); }));
     m_footer.push_back(MakeButton({0.68f, 0.914f, 0.12f, 0.052f}, "恢复默认", m_font, [this] { ShowModal(2); }));
@@ -122,15 +253,220 @@ void SceneSettings::OnEnter()
     BuildPages();
 }
 
+void SceneSettings::SwitchToTab(int pageIndex)
+{
+    const int clampedPage = std::clamp(pageIndex, 0, 5);
+    if (!m_isSearching && m_scrollPanel)
+    {
+        m_tabScrollOffsets[static_cast<std::size_t>(m_page)] = m_scrollPanel->GetScrollTarget();
+    }
+    if (m_isSearching || !m_searchQuery.empty())
+    {
+        m_searchQuery.clear();
+        m_isSearching = false;
+        if (m_searchInput)
+        {
+            m_searchInput->SetText("");
+            m_searchInput->SetFocused(false);
+        }
+    }
+    m_page = clampedPage;
+    m_listening = -1;
+    m_focusedVisibleIndex = -1;
+    m_draggingSlider = nullptr;
+    CloseAllDropdowns();
+    RebuildVisibleRows();
+    if (m_scrollPanel)
+    {
+        m_scrollPanel->SetScrollTarget(m_tabScrollOffsets[static_cast<std::size_t>(m_page)], true);
+    }
+    SyncVisibleLayout();
+}
+
+void SceneSettings::ApplySearchQuery(const std::string& query)
+{
+    const bool nowSearching = HasNonWhitespace(query);
+    if (!m_isSearching && nowSearching && m_scrollPanel)
+    {
+        m_tabScrollOffsets[static_cast<std::size_t>(m_page)] = m_scrollPanel->GetScrollTarget();
+    }
+
+    const bool wasSearching = m_isSearching;
+    m_searchQuery = query;
+    m_isSearching = nowSearching;
+    m_listening = -1;
+    m_focusedVisibleIndex = -1;
+    m_draggingSlider = nullptr;
+    CloseAllDropdowns();
+    RebuildVisibleRows();
+
+    if (m_scrollPanel)
+    {
+        if (m_isSearching)
+        {
+            m_scrollPanel->SetScrollTarget(0.0f, true);
+        }
+        else if (wasSearching)
+        {
+            m_scrollPanel->SetScrollTarget(m_tabScrollOffsets[static_cast<std::size_t>(m_page)], true);
+        }
+    }
+    SyncVisibleLayout();
+}
+
+void SceneSettings::ClearSearch()
+{
+    if (m_searchInput)
+    {
+        m_searchInput->SetText("");
+        m_searchInput->SetFocused(false);
+    }
+    if (m_isSearching || !m_searchQuery.empty())
+    {
+        ApplySearchQuery("");
+    }
+}
+
+void SceneSettings::RebuildVisibleRows()
+{
+    m_visibleRows.clear();
+    if (m_isSearching)
+    {
+        for (int p = 0; p < 6; ++p)
+        {
+            const auto& pageRows = m_pages[static_cast<std::size_t>(p)];
+            for (std::size_t r = 0; r < pageRows.size(); ++r)
+            {
+                const Row& row = pageRows[r];
+                if (MatchesSettingsQuery(m_searchQuery, titles[p], row.title, row.hint, row.keywords))
+                {
+                    m_visibleRows.push_back(VisibleRowRef{ p, r });
+                }
+            }
+        }
+    }
+    else
+    {
+        const auto& activeRows = m_pages[static_cast<std::size_t>(m_page)];
+        m_visibleRows.reserve(activeRows.size());
+        for (std::size_t r = 0; r < activeRows.size(); ++r)
+        {
+            m_visibleRows.push_back(VisibleRowRef{ m_page, r });
+        }
+    }
+
+    if (m_focusedVisibleIndex >= static_cast<int>(m_visibleRows.size()))
+    {
+        m_focusedVisibleIndex = m_visibleRows.empty() ? -1 : static_cast<int>(m_visibleRows.size()) - 1;
+    }
+
+    if (m_scrollPanel)
+    {
+        const float contentHeight = m_visibleRows.empty()
+            ? 0.0f
+            : (kRowTopPad * 2.0f + static_cast<float>(m_visibleRows.size()) * kRowStride - kRowGap);
+        m_scrollPanel->SetContentHeight(contentHeight);
+    }
+}
+
+void SceneSettings::SyncVisibleLayout()
+{
+    if (!m_scrollPanel)
+        return;
+
+    const NormRect vp = m_scrollPanel->GetViewportBounds();
+    const float scrollOffset = m_scrollPanel->GetScrollOffset();
+    for (std::size_t i = 0; i < m_visibleRows.size(); ++i)
+    {
+        const VisibleRowRef ref = m_visibleRows[i];
+        Row& row = m_pages[static_cast<std::size_t>(ref.pageIndex)][ref.rowIndex];
+        if (!row.control)
+            continue;
+        const float localY = kRowTopPad + static_cast<float>(i) * kRowStride;
+        const float cardY  = vp.y + localY - scrollOffset;
+        NormRect cb        = row.control->GetBounds();
+        cb.y               = cardY + (kRowHeight - cb.height) * 0.5f;
+        row.control->SetBounds(cb);
+    }
+}
+
+void SceneSettings::EnsureFocusedRowVisible()
+{
+    if (!m_scrollPanel || m_focusedVisibleIndex < 0 ||
+        m_focusedVisibleIndex >= static_cast<int>(m_visibleRows.size()))
+    {
+        return;
+    }
+    const float localY = kRowTopPad + static_cast<float>(m_focusedVisibleIndex) * kRowStride;
+    m_scrollPanel->EnsureVisible(
+        NormRect{ 0.0f, localY, m_scrollPanel->GetViewportBounds().width, kRowHeight },
+        0.016f);
+}
+
+void SceneSettings::CloseAllDropdowns()
+{
+    for (auto& page : m_pages)
+    {
+        for (auto& row : page)
+        {
+            if (auto* dropdown = dynamic_cast<Dropdown*>(row.control.get()))
+                dropdown->Close();
+        }
+    }
+}
+
+Dropdown* SceneSettings::FindExpandedDropdown() const
+{
+    for (const VisibleRowRef& ref : m_visibleRows)
+    {
+        const Row& row = m_pages[static_cast<std::size_t>(ref.pageIndex)][ref.rowIndex];
+        if (auto* dropdown = dynamic_cast<Dropdown*>(row.control.get()); dropdown && dropdown->IsOpen())
+            return dropdown;
+    }
+    return nullptr;
+}
+
+void SceneSettings::TriggerAudioVolumePreviewPulse(std::string_view key)
+{
+    m_audioPreviewPulse = 1.0f;
+    const Uint64 nowMs = SDL_GetTicks();
+    if (nowMs >= m_lastAudioPulseMs + 120ULL)
+    {
+        m_lastAudioPulseMs = nowMs;
+        auto& am = sakura::audio::AudioManager::GetInstance();
+        if (key == "audio.hitsound_volume" && am.GetUISFXVolume() <= 0.005f)
+        {
+            am.PlayHitsound(sakura::audio::HitsoundType::Tap);
+        }
+        else
+        {
+            am.PlayUISFX(sakura::audio::UISFXType::ButtonHover);
+        }
+    }
+}
+
+void SceneSettings::RefreshAudioPipelineHint()
+{
+    const std::string summary = "当前管线：" + FormatAudioPipelineSummary();
+    for (auto& row : m_pages[1])
+    {
+        if (row.title == "音频缓冲延迟档位")
+        {
+            row.hint = summary;
+            break;
+        }
+    }
+}
+
 void SceneSettings::AddSlider(int page, const std::string& title, const std::string& hint,
-    const std::string& key, float low, float high, float step, bool integral)
+    const std::string& key, float low, float high, float step, bool integral, const std::string& keywords)
 {
     auto& cfg = Config::GetInstance();
-    auto slider = std::make_unique<Slider>(ControlBounds(m_pages[page].size()), low, high,
+    auto slider = std::make_unique<Slider>(ControlBounds(m_pages[static_cast<std::size_t>(page)].size()), low, high,
         cfg.Get<float>(key, low), step, m_font, 0.020f);
     slider->SetValueFormatter([high, integral](float value)
     {
-        if (high <= 1.0f && !integral) return std::to_string(static_cast<int>(std::round(value * 100))) + "%";
+        if (high <= 1.0f && !integral) return std::to_string(static_cast<int>(std::round(value * 100.0f))) + "%";
         if (integral) return std::to_string(static_cast<int>(value));
         std::ostringstream text; text << std::fixed << std::setprecision(1) << value;
         return text.str();
@@ -140,35 +476,48 @@ void SceneSettings::AddSlider(int page, const std::string& title, const std::str
         if (integral) Config::GetInstance().Set(key, static_cast<int>(std::round(value)));
         else Config::GetInstance().Set(key, value);
         m_dirty = true;
-        if (key.starts_with("audio.")) SyncAudio();
+        if (key.starts_with("audio."))
+        {
+            SyncAudio();
+            if (key.ends_with("_volume"))
+                TriggerAudioVolumePreviewPulse(key);
+        }
     });
-    m_pages[page].push_back({title, hint, std::move(slider)});
+    m_pages[static_cast<std::size_t>(page)].push_back({title, hint, keywords, std::move(slider)});
 }
 
-void SceneSettings::AddToggle(int page, const std::string& title, const std::string& hint, const std::string& key)
+void SceneSettings::AddToggle(int page, const std::string& title, const std::string& hint,
+    const std::string& key, const std::string& keywords)
 {
-    auto bounds = ControlBounds(m_pages[page].size());
-    bounds.x = 0.864f; bounds.width = 0.057f;
+    auto bounds = ControlBounds(m_pages[static_cast<std::size_t>(page)].size());
+    bounds.x = kToggleX;
+    bounds.width = kToggleWidth;
     auto toggle = std::make_unique<Toggle>(bounds, Config::GetInstance().Get<bool>(key, true), m_font, 0.022f);
     toggle->SetOnChange([this, key](bool value)
     {
         Config::GetInstance().Set(key, value);
         if (key == "audio.menu_bgm_enabled")
             sakura::audio::AudioManager::GetInstance().EnsureMenuBgm();
+        if (key == "graphics.reduced_motion" && m_scrollPanel)
+            m_scrollPanel->SetReducedMotion(value);
         m_dirty = true;
     });
-    m_pages[page].push_back({title, hint, std::move(toggle)});
+    m_pages[static_cast<std::size_t>(page)].push_back({title, hint, keywords, std::move(toggle)});
 }
 
 void SceneSettings::AddChoice(int page, const std::string& title, const std::string& hint, const std::string& key,
-    const std::vector<std::string>& labels, const std::vector<nlohmann::json>& values)
+    const std::vector<std::string>& labels, const std::vector<nlohmann::json>& values, const std::string& keywords)
 {
-    auto choiceLabels=labels;auto choiceValues=values;
+    auto choiceLabels = labels;
+    auto choiceValues = values;
     int selected = 0;
     nlohmann::json current;
     if (key == "display.resolution")
     {
-        current = nlohmann::json::array({Config::GetInstance().Get<int>("display.window_width",1600),Config::GetInstance().Get<int>("display.window_height",900)});
+        current = nlohmann::json::array({
+            Config::GetInstance().Get<int>("display.window_width", 1600),
+            Config::GetInstance().Get<int>("display.window_height", 900)
+        });
     }
     else if (key == "graphics.skin_path")
     {
@@ -182,37 +531,51 @@ void SceneSettings::AddChoice(int page, const std::string& title, const std::str
     {
         current = Config::GetInstance().Get<nlohmann::json>(key);
     }
-    for (int i = 0; i < static_cast<int>(values.size()); ++i) if (values[i] == current) selected = i;
-    if(key=="display.resolution" && std::find(choiceValues.begin(),choiceValues.end(),current)==choiceValues.end()){
-        selected=static_cast<int>(choiceValues.size());choiceValues.push_back(current);
-        choiceLabels.push_back(std::to_string(current[0].get<int>())+" × "+std::to_string(current[1].get<int>()));
-    }
-    auto dropdown = std::make_unique<Dropdown>(ControlBounds(m_pages[page].size()), choiceLabels, selected, m_font, 0.022f);
-    dropdown->SetOnChange([this, key, values=std::move(choiceValues)](int index, const std::string&)
+    for (int i = 0; i < static_cast<int>(values.size()); ++i)
     {
-        Config::GetInstance().Set(key, values[index]);
+        if (values[static_cast<std::size_t>(i)] == current)
+            selected = i;
+    }
+    if (key == "display.resolution" && std::find(choiceValues.begin(), choiceValues.end(), current) == choiceValues.end())
+    {
+        selected = static_cast<int>(choiceValues.size());
+        choiceValues.push_back(current);
+        choiceLabels.push_back(std::to_string(current[0].get<int>()) + " × " + std::to_string(current[1].get<int>()));
+    }
+    auto dropdown = std::make_unique<Dropdown>(
+        ControlBounds(m_pages[static_cast<std::size_t>(page)].size()),
+        choiceLabels,
+        selected,
+        m_font,
+        0.022f);
+    dropdown->SetOnChange([this, key, optValues = std::move(choiceValues)](int index, const std::string&)
+    {
+        const auto& chosenVal = optValues[static_cast<std::size_t>(index)];
+        Config::GetInstance().Set(key, chosenVal);
         if (key == "display.resolution")
         {
-            const auto& size = values[index];
-            Config::GetInstance().Set("display.window_width", size[0].get<int>());
-            Config::GetInstance().Set("display.window_height", size[1].get<int>());
+            Config::GetInstance().Set("display.window_width", chosenVal[0].get<int>());
+            Config::GetInstance().Set("display.window_height", chosenVal[1].get<int>());
         }
         if (key == "audio.hitsound")
         {
-            sakura::audio::AudioManager::GetInstance().LoadHitsoundSet(values[index].get<std::string>());
+            sakura::audio::AudioManager::GetInstance().LoadHitsoundSet(chosenVal.get<std::string>());
             sakura::audio::AudioManager::GetInstance().PlayHitsound(sakura::audio::HitsoundType::Tap);
+            m_audioPreviewPulse = 1.0f;
         }
         if (key == "audio.latency_mode")
         {
-            sakura::audio::AudioManager::GetInstance().SetLatencyMode(values[index].get<std::string>());
+            sakura::audio::AudioManager::GetInstance().SetLatencyMode(chosenVal.get<std::string>());
+            RefreshAudioPipelineHint();
         }
         if (key == "audio.output_device")
         {
-            sakura::audio::AudioManager::GetInstance().SetOutputDevice(values[index].get<std::string>());
+            sakura::audio::AudioManager::GetInstance().SetOutputDevice(chosenVal.get<std::string>());
+            RefreshAudioPipelineHint();
         }
         if (key == "graphics.skin_path")
         {
-            SkinManager::GetInstance().SetActiveSkin(values[index].get<std::string>());
+            SkinManager::GetInstance().SetActiveSkin(chosenVal.get<std::string>());
             const std::string& hitsoundSet = SkinManager::GetInstance().GetActiveSkin().hitsoundSet;
             Config::GetInstance().Set("audio.hitsound", hitsoundSet);
             sakura::audio::AudioManager::GetInstance().LoadHitsoundSet(hitsoundSet);
@@ -239,43 +602,64 @@ void SceneSettings::AddChoice(int page, const std::string& title, const std::str
         }
         m_dirty = true;
     });
-    m_pages[page].push_back({title, hint, std::move(dropdown)});
+    m_pages[static_cast<std::size_t>(page)].push_back({title, hint, keywords, std::move(dropdown)});
 }
 
 void SceneSettings::AddAction(int page, const std::string& title, const std::string& hint,
-    const std::string& label, std::function<void()> action)
+    const std::string& label, std::function<void()> action, const std::string& keywords)
 {
-    m_pages[page].push_back({title, hint, MakeButton(ControlBounds(m_pages[page].size()), label, m_font, std::move(action))});
+    m_pages[static_cast<std::size_t>(page)].push_back({
+        title,
+        hint,
+        keywords,
+        MakeButton(ControlBounds(m_pages[static_cast<std::size_t>(page)].size()), label, m_font, std::move(action))
+    });
 }
 
 void SceneSettings::BuildPages()
 {
+    m_draggingSlider = nullptr;
     for (auto& page : m_pages) page.clear();
     auto& cfg = Config::GetInstance();
-    AddSlider(0, "下落速度", "只改变阅读速度，不影响歌曲速度与判定", "gameplay.note_speed", 0.5f, 15, 0.1f);
-    AddSlider(0, "鼠标预读时间 / ms", "接近圈从出现到命中的时间", "gameplay.mouse_approach_ms", 400, 2000, 50, true);
-    AddSlider(0, "背景压暗", "让谱面始终清晰可读", "gameplay.background_dim", 0, 1, 0.05f);
-    AddSlider(0, "轨道不透明度", "调整键盘区域与背景的对比", "gameplay.lane_opacity", 0.2f, 1, 0.05f);
-    AddToggle(0, "判定偏差", "显示 EARLY / LATE 和实时偏差条", "gameplay.show_hit_error");
-    AddToggle(0, "连击数字", "在舞台中显示当前连击", "gameplay.show_combo");
-    AddToggle(0, "双语同步歌词", "在舞台底部展示 Chart v4 时间轴歌词", "gameplay.show_lyrics");
-    AddToggle(0, "变速锁定音高", "练习与回放变速时采用 WSOLA 保持原调", "audio.pitch_lock");
-    AddAction(0, "练习与自动演示", "在曲库选择模式、速度与练习区间", "前往曲库", [this]
-    { if (Save()) m_manager.SwitchScene(std::make_unique<SceneSelect>(m_manager), TransitionType::Fade, 0.25f); });
 
-    AddSlider(1, "主音量", "音乐与音效的总音量", "audio.master_volume", 0, 1, 0.01f);
-    AddSlider(1, "音乐音量", "歌曲、选曲交叉试听与夜樱菜单环境音", "audio.music_volume", 0, 1, 0.01f);
-    AddSlider(1, "打击音独立音量", "双区 10 类音符打击音效增益", "audio.hitsound_volume", 0, 1, 0.01f);
-    AddSlider(1, "界面音独立音量", "按钮悬停、点击与转场反馈音增益", "audio.ui_sfx_volume", 0, 1, 0.01f);
-    AddSlider(1, "全局音频偏移 / ms", "正值延后判定；建议先进行节拍校准", "audio.global_offset_ms", -500, 500, 1, true);
+    // 0: 游玩
+    AddSlider(0, "下落速度", "只改变阅读速度，不影响歌曲速度与判定", "gameplay.note_speed", 0.5f, 15.0f, 0.1f, false,
+        "speed approach hi-speed scroll note 流速 阅读速度 下落");
+    AddSlider(0, "鼠标预读时间 / ms", "接近圈从出现到命中的时间", "gameplay.mouse_approach_ms", 400.0f, 2000.0f, 50.0f, true,
+        "speed approach ar mouse ring 流速 缩圈 预读 接近圈");
+    AddSlider(0, "背景压暗", "让谱面始终清晰可读", "gameplay.background_dim", 0.0f, 1.0f, 0.05f, false,
+        "dim opacity background stage 背景 压暗 透明度 暗化");
+    AddSlider(0, "轨道不透明度", "调整键盘区域与背景的对比", "gameplay.lane_opacity", 0.2f, 1.0f, 0.05f, false,
+        "dim opacity lane track alpha 轨道 透明度 不透明度");
+    AddToggle(0, "判定偏差", "显示 EARLY / LATE 和实时偏差条", "gameplay.show_hit_error",
+        "hit error bar early late timing offset 判定 偏差 误差条");
+    AddToggle(0, "连击数字", "在舞台中显示当前连击", "gameplay.show_combo",
+        "combo counter stage 连击 数字 计数");
+    AddToggle(0, "双语同步歌词", "在舞台底部展示 Chart v4 时间轴歌词", "gameplay.show_lyrics",
+        "lyrics subtitle chart v4 歌词 字幕 双语");
+    AddToggle(0, "变速锁定音高", "练习与回放变速时采用 WSOLA 保持原调", "audio.pitch_lock",
+        "pitch lock wsola rate speed 音高 原调 变速");
+    AddAction(0, "练习与自动演示", "在曲库选择模式、速度与练习区间", "前往曲库", [this]
+    { if (Save()) m_manager.SwitchScene(std::make_unique<SceneSelect>(m_manager), TransitionType::Fade, 0.25f); },
+        "practice autoplay demo select 练习 自动演示 曲库");
+
+    // 1: 声音
+    AddSlider(1, "主音量", "音乐与音效的总音量", "audio.master_volume", 0.0f, 1.0f, 0.01f, false,
+        "master volume loudness audio 总音量 主音量 响度");
+    AddSlider(1, "音乐音量", "歌曲、选曲交叉试听与夜樱菜单环境音", "audio.music_volume", 0.0f, 1.0f, 0.01f, false,
+        "music bgm song volume loudness 音乐 背景乐 音量");
+    AddSlider(1, "打击音独立音量", "双区 10 类音符打击音效增益", "audio.hitsound_volume", 0.0f, 1.0f, 0.01f, false,
+        "hitsound sfx tap volume loudness 打击音 敲击 音效音量");
+    AddSlider(1, "界面音独立音量", "按钮悬停、点击与转场反馈音增益", "audio.ui_sfx_volume", 0.0f, 1.0f, 0.01f, false,
+        "ui sfx click hover volume 界面音 按钮音 音效");
+    AddSlider(1, "全局音频偏移 / ms", "正值延后判定；建议先进行节拍校准", "audio.global_offset_ms", -500.0f, 500.0f, 1.0f, true,
+        "offset latency delay timing sync 延迟 偏移 同步 音频偏移");
     {
         auto& am = sakura::audio::AudioManager::GetInstance();
-        std::ostringstream latHint;
-        latHint << "当前管线：" << am.GetActualSampleRate() << " Hz · " << am.GetPeriodFrames()
-                << " frames (~" << std::fixed << std::setprecision(1) << am.GetEstimatedOutputLatencyMs() << " ms)";
-        AddChoice(1, "音频缓冲延迟档位", latHint.str(), "audio.latency_mode",
+        AddChoice(1, "音频缓冲延迟档位", "当前管线：" + FormatAudioPipelineSummary(), "audio.latency_mode",
             {"超低延迟 (128f)", "均衡推荐 (256f)", "安全防爆 (512f)"},
-            {"ultra_low", "balanced", "safe"});
+            {"ultra_low", "balanced", "safe"},
+            "wasapi buffer exclusive latency sample 48000 128 256 512 独占 采样 缓冲 低延迟");
         std::vector<std::string> devLabels;
         std::vector<nlohmann::json> devValues;
         for (const auto& d : am.GetPlaybackDevices())
@@ -283,42 +667,66 @@ void SceneSettings::BuildPages()
             devLabels.push_back(d.name);
             devValues.push_back(d.id);
         }
-        AddChoice(1, "音频输出设备", "支持耳机与蓝牙设备热插拔无感自动重连", "audio.output_device", devLabels, devValues);
+        AddChoice(1, "音频输出设备", "支持耳机与蓝牙设备热插拔无感自动重连", "audio.output_device", devLabels, devValues,
+            "output device speaker headphone bluetooth spatial wasapi 输出设备 耳机 蓝牙 扬声器 空间");
     }
     AddChoice(1, "打击音色", "6 套双区 12 复音防爆音包，选择后试听", "audio.hitsound",
         {"墨樱晶石 / Default", "霓虹电音 / Cyber", "竞技极简 / Pure", "浮世竹韵 / Ukiyo", "轻柔 / Soft", "鼓点 / Drum"},
-        {"default", "cyber", "pure", "ukiyo", "soft", "drum"});
-    AddToggle(1, "打击音效与微调", "启用双区打击音及 ±1.5% 防疲劳人性化微变调", "audio.hitsounds_enabled");
-    AddToggle(1, "大厅夜樱环境音", "在主菜单、统计、道场与市场无缝播放夜樱背景乐", "audio.menu_bgm_enabled");
+        {"default", "cyber", "pure", "ukiyo", "soft", "drum"},
+        "hitsound pack skin default cyber pure ukiyo soft drum 打击音色 音包 鼓点");
+    AddToggle(1, "打击音效与微调", "启用双区打击音及 ±1.5% 防疲劳人性化微变调", "audio.hitsounds_enabled",
+        "hitsounds humanize pitch sfx 打击音效 微调 防疲劳");
+    AddToggle(1, "大厅夜樱环境音", "在主菜单、统计、道场与市场无缝播放夜樱背景乐", "audio.menu_bgm_enabled",
+        "menu bgm ambient lobby 大厅 环境音 夜樱 背景乐");
     AddAction(1, "节拍校准", "跟随节拍按空格，测量设备与操作延迟", "开始校准", [this]
-    { if (Save()) m_manager.SwitchScene(std::make_unique<SceneCalibration>(m_manager), TransitionType::Fade, 0.25f); });
+    { if (Save()) m_manager.SwitchScene(std::make_unique<SceneCalibration>(m_manager), TransitionType::Fade, 0.25f); },
+        "calibration offset latency wizard tap 节拍校准 测延迟 偏移校准");
 
+    // 2: 操作
     for (int i = 0; i < 7; ++i)
     {
-        m_keys[i] = cfg.Get<int>(keyNames[i], defaultKeys[i]);
+        m_keys[static_cast<std::size_t>(i)] = cfg.Get<int>(keyNames[i], defaultKeys[i]);
         const std::string rowTitle = i < 4 ? ("轨道 " + std::to_string(i + 1))
             : (i == 4 ? "樱枝横梁" : (i == 5 ? "暂停 / 继续" : "快速重试"));
         const std::string rowHint = i < 4 ? "左手操作，默认 A / S / D / F"
             : (i == 4 ? "左手大拇指，默认 Space；用于横梁与组合技"
             : (i == 5 ? "Esc 始终可用；失去焦点时自动暂停" : "重新进入同一歌曲、难度和模式"));
+        const std::string rowKeywords = i < 4 ? "keybind key lane 4k keyboard input asdf 键位 按键 轨道 键盘"
+            : (i == 4 ? "keybind key thumb space bar chord 键位 横梁 空格 大拇指"
+            : (i == 5 ? "keybind key pause resume escape esc 键位 暂停 继续"
+                      : "keybind key retry restart quick r 键位 重试 重开"));
         AddAction(2, rowTitle, rowHint,
-            SDL_GetScancodeName(static_cast<SDL_Scancode>(m_keys[i])), [this, i] { m_listening = i; m_listenTime = 0; });
+            SDL_GetScancodeName(static_cast<SDL_Scancode>(m_keys[static_cast<std::size_t>(i)])),
+            [this, i] { m_listening = i; m_listenTime = 0.0f; },
+            rowKeywords);
     }
     AddAction(2, "恢复默认键位", "A / S / D / F / Space · Esc 暂停 · R 重试", "重置键位", [this]
     {
-        for (int i = 0; i < 7; ++i) { m_keys[i] = defaultKeys[i]; Config::GetInstance().Set(keyNames[i], defaultKeys[i]); }
+        for (int i = 0; i < 7; ++i)
+        {
+            m_keys[static_cast<std::size_t>(i)] = defaultKeys[i];
+            Config::GetInstance().Set(keyNames[i], defaultKeys[i]);
+        }
         m_dirty = true;
-    });
+    }, "reset default keys keybind asdf 默认键位 重置按键");
 
-    AddToggle(3, "全屏显示", "F11 随时切换，设置会保持同步", "display.fullscreen");
-    AddToggle(3, "垂直同步", "减少撕裂；关闭可降低输入延迟", "display.vsync");
-    AddToggle(3, "显示帧率", "在右上角显示实时 FPS", "graphics.show_fps");
+    // 3: 显示
+    AddToggle(3, "全屏显示", "F11 随时切换，设置会保持同步", "display.fullscreen",
+        "fullscreen window borderless f11 全屏 窗口 显示器");
+    AddToggle(3, "垂直同步", "减少撕裂；关闭可降低输入延迟", "display.vsync",
+        "fps vsync tearing refresh hz 垂直同步 帧率 撕裂 刷新率");
+    AddToggle(3, "显示帧率", "在右上角显示实时 FPS", "graphics.show_fps",
+        "fps framerate overlay counter performance 帧率 帧数 性能显示");
     AddChoice(3, "窗口分辨率", "全屏时使用显示器分辨率", "display.resolution",
         {"1280 × 720", "1600 × 900", "1920 × 1080", "2560 × 1440"},
-        {nlohmann::json::array({1280,720}), nlohmann::json::array({1600,900}), nlohmann::json::array({1920,1080}), nlohmann::json::array({2560,1440})});
+        {nlohmann::json::array({1280,720}), nlohmann::json::array({1600,900}), nlohmann::json::array({1920,1080}), nlohmann::json::array({2560,1440})},
+        "resolution window size width height 720p 1080p 1440p 4k 分辨率 窗口大小");
     AddChoice(3, "帧率上限", "垂直同步启用时受显示器刷新率限制", "display.fps_limit",
-        {"60 FPS", "120 FPS", "144 FPS", "165 FPS", "240 FPS", "360 FPS", "480 FPS", "不限制"}, {60,120,144,165,240,360,480,0});
+        {"60 FPS", "120 FPS", "144 FPS", "165 FPS", "240 FPS", "360 FPS", "480 FPS", "不限制"},
+        {60,120,144,165,240,360,480,0},
+        "fps vsync framerate limit cap hz 60 120 144 165 240 360 480 帧率 帧率上限 刷新率");
 
+    // 4: 视觉
     {
         auto& skinMgr = SkinManager::GetInstance();
         skinMgr.ScanSkins();
@@ -337,23 +745,38 @@ void SceneSettings::BuildPages()
                 skinValues.push_back(skin.id);
             }
         }
-        AddChoice(4, "舞台皮肤主题", "实时切换音符晶石、滑条配色与专属打击音包", "graphics.skin_path", skinLabels, skinValues);
+        AddChoice(4, "舞台皮肤主题", "实时切换音符晶石、滑条配色与专属打击音包", "graphics.skin_path", skinLabels, skinValues,
+            "skin theme note palette color 皮肤 主题 晶石 配色");
     }
-    AddToggle(4, "樱花与命中粒子", "飘落花瓣、击打碎光与连击庆祝", "graphics.particles");
-    AddToggle(4, "柔光", "音符、轨道和界面的辉光", "graphics.glow");
-    AddToggle(4, "屏幕震动", "仅在连击中断时提供轻微反馈", "graphics.shake");
-    AddToggle(4, "暗角", "为舞台边缘添加柔和阴影", "graphics.vignette");
-    AddToggle(4, "减少动态效果", "静止背景并关闭震动与转场动画", "graphics.reduced_motion");
-    AddSlider(4, "特效强度", "降低亮度和粒子数量，保持节奏清晰", "graphics.effect_intensity", 0, 1, 0.05f);
-    AddToggle(4, "鼠标轨迹", "在鼠标区域显示短暂的光点轨迹", "gameplay.cursor_trail");
-    AddToggle(4, "背景柔化", "柔化自定义歌曲背景，让音符更清晰", "graphics.background_blur");
-    AddToggle(4, "背景视频舞台", "启用谱面原生硬件加速 MP4 / WebM 动态舞台", "visual.bga_enabled");
-    AddSlider(4, "舞台暗化度", "动态视频与夜樱舞台压暗比例 (20% ~ 90%)", "visual.bg_dim", 0.20f, 0.90f, 0.05f);
+    AddToggle(4, "樱花与命中粒子", "飘落花瓣、击打碎光与连击庆祝", "graphics.particles",
+        "particles sakura petals splash effect 粒子 樱花 花瓣 特效");
+    AddToggle(4, "柔光", "音符、轨道和界面的辉光", "graphics.glow",
+        "glow bloom luminous aura 辉光 柔光 泛光 轨道");
+    AddToggle(4, "屏幕震动", "仅在连击中断时提供轻微反馈", "graphics.shake",
+        "shake camera vibration feedback 屏幕震动 震动 抖动");
+    AddToggle(4, "暗角", "为舞台边缘添加柔和阴影", "graphics.vignette",
+        "vignette edge shadow border 暗角 晕影 边缘阴影");
+    AddToggle(4, "减少动态效果", "静止背景并关闭震动与转场动画", "graphics.reduced_motion",
+        "reduced motion accessibility animation parallax 减少动态 无障碍 静止 动画");
+    AddSlider(4, "特效强度", "降低亮度和粒子数量，保持节奏清晰", "graphics.effect_intensity", 0.0f, 1.0f, 0.05f, false,
+        "glow effect intensity brightness opacity 特效强度 辉光 亮度");
+    AddToggle(4, "鼠标轨迹", "在鼠标区域显示短暂的光点轨迹", "gameplay.cursor_trail",
+        "cursor trail mouse ribbon 鼠标轨迹 光标 拖尾");
+    AddToggle(4, "背景柔化", "柔化自定义歌曲背景，让音符更清晰", "graphics.background_blur",
+        "blur background frosted cover 背景柔化 模糊 磨砂");
+    AddToggle(4, "背景视频舞台", "启用谱面原生硬件加速 MP4 / WebM 动态舞台", "visual.bga_enabled",
+        "bga video mp4 webm background stage 背景视频 动态舞台 动画");
+    AddSlider(4, "舞台暗化度", "动态视频与夜樱舞台压暗比例 (20% ~ 90%)", "visual.bg_dim", 0.20f, 0.90f, 0.05f, false,
+        "dim opacity bga background stage 背景 压暗 舞台暗化 视频压暗");
 
-    AddToggle(5, "保存回放", "正常模式结束后保留输入记录，可在结算观看", "gameplay.save_replays");
+    // 5: 数据
+    AddToggle(5, "保存回放", "正常模式结束后保留输入记录，可在结算观看", "gameplay.save_replays",
+        "replay save record skr 回放 录像 保存");
     AddAction(5, "用户数据", "设置、成绩、自制谱面和回放均保存在这里", "打开数据目录", []
-    { SDL_OpenURL(("file:///" + Paths::User()).c_str()); });
-    AddAction(5, "存档备份", "包含成绩、设置、回放与自制谱面；创建独立快照", "创建备份", [this] { CreateBackup(); });
+    { SDL_OpenURL(("file:///" + Paths::User()).c_str()); },
+        "userdata folder directory database path 用户数据 目录 存档文件夹");
+    AddAction(5, "存档备份", "包含成绩、设置、回放与自制谱面；创建独立快照", "创建备份", [this] { CreateBackup(); },
+        "backup account sync snapshot export sqlite 备份 快照 存档备份");
     AddAction(5, "恢复存档", "选择备份文件夹；恢复前会备份当前存档", "选择备份", [this]
     {
         auto* request = new std::shared_ptr<DialogState>(m_dialog);
@@ -363,13 +786,14 @@ void SceneSettings::BuildPages()
             if (files && files[0])
             { std::lock_guard lock((*state)->mutex); (*state)->directory = files[0]; }
         }, request, nullptr, nullptr, false);
-    });
+    }, "restore backup import recovery 恢复存档 导入备份 回档");
     AddAction(5, "备份记录", "每个备份包含可独立恢复的 SQLite 快照", "打开备份目录", []
     {
         std::filesystem::create_directories(Paths::User("backups"));
         SDL_OpenURL(("file:///" + Paths::User("backups")).c_str());
-    });
-    AddToggle(5, "自动云端同步", "启动与正式结算后自动幂等合并云端成绩与成就", "online.auto_cloud_sync");
+    }, "backup history folder snapshots 备份记录 备份目录");
+    AddToggle(5, "自动云端同步", "启动与正式结算后自动幂等合并云端成绩与成就", "online.auto_cloud_sync",
+        "backup account sync cloud online auto 云同步 自动同步 账号 备份");
     {
         const long long lastTs = cfg.Get<long long>("online.last_cloud_sync_ts", 0LL);
         std::string syncHint = "合并多设备最高成绩、最早解锁成就与核心键位流速设置";
@@ -412,9 +836,10 @@ void SceneSettings::BuildPages()
                     + " 项 / 拉取恢复 " + std::to_string(res.scoresPulled + res.achievementsPulled) + " 项",
                     ToastType::Success, 4.0f);
             });
-        });
+        }, "backup account sync cloud save roaming 云存档 云同步 账号 多端");
     }
-    AddToggle(5, "自动检查更新", "启动时后台静默检测 GitHub Releases 新版本", "online.auto_check_updates");
+    AddToggle(5, "自动检查更新", "启动时后台静默检测 GitHub Releases 新版本", "online.auto_check_updates",
+        "update check version release auto 自动更新 检查更新 版本");
     AddAction(5, "版本更新", std::string("当前版本 v") + SAKURA_VERSION_STRING + " · 后台核验 SHA-256 并执行原子热更新", "检查并热更新", []
     {
         static std::atomic<bool> s_updateBusy{ false };
@@ -492,20 +917,14 @@ void SceneSettings::BuildPages()
             Updater::GetInstance().DownloadAndStageUpdateAsync(
                 res, installMode, appDir, stagingDir, std::move(onProgress), std::move(onComplete));
         });
-    });
+    }, "update upgrade version hot-swap sha256 版本更新 热更新 升级");
 
-    for (auto& page : m_pages)
+    if (m_scrollPanel)
     {
-        if (page.size() <= 8) continue;
-        const float rowStep = 0.630f / static_cast<float>(page.size());
-        for (size_t r = 0; r < page.size(); ++r)
-        {
-            NormRect b = page[r].control->GetBounds();
-            b.y = 0.232f + static_cast<float>(r) * rowStep + 0.004f;
-            b.height = std::min(b.height, rowStep - 0.016f);
-            page[r].control->SetBounds(b);
-        }
+        m_scrollPanel->SetReducedMotion(cfg.Get<bool>("graphics.reduced_motion", false));
     }
+    RebuildVisibleRows();
+    SyncVisibleLayout();
 }
 
 void SceneSettings::SyncAudio()
@@ -538,6 +957,10 @@ bool SceneSettings::Save()
 
 void SceneSettings::OnExit()
 {
+    if (m_searchInput)
+        m_searchInput->SetFocused(false);
+    CloseAllDropdowns();
+    m_draggingSlider = nullptr;
     if (m_dirty)
     {
         RestoreConfigPreservingAuth(m_saved);
@@ -562,6 +985,10 @@ bool SceneSettings::CanClose(){
 
 void SceneSettings::ShowModal(int kind)
 {
+    CloseAllDropdowns();
+    if (m_searchInput)
+        m_searchInput->SetFocused(false);
+    m_draggingSlider = nullptr;
     m_modal = kind;
     m_modalButtons.clear();
     m_modalButtons.push_back(MakeButton({0.29f,0.59f,0.13f,0.05f}, "取消", m_font, [this] { m_modal = 0; m_closeRequested=false; }));
@@ -670,60 +1097,638 @@ void SceneSettings::OnUpdate(float dt)
     {
         std::lock_guard lock(m_dialog->mutex);
         if (!m_dialog->directory.empty())
-        { m_restoreDirectory = std::move(m_dialog->directory); m_dialog->directory.clear(); ShowModal(3); }
+        {
+            m_restoreDirectory = std::move(m_dialog->directory);
+            m_dialog->directory.clear();
+            ShowModal(3);
+        }
     }
-    if (m_listening >= 0 && (m_listenTime += dt) > 6) m_listening = -1;
+
+    const float safeDt = (std::isfinite(dt) && dt > 0.0f) ? dt : 0.0f;
+    const bool reducedMotion = Config::GetInstance().Get<bool>("graphics.reduced_motion", false);
+    if (!reducedMotion)
+    {
+        m_previewTime += safeDt;
+        if (m_previewTime > 3600.0f)
+            m_previewTime = std::fmod(m_previewTime, 60.0f);
+    }
+    m_audioPreviewPulse = std::max(0.0f, m_audioPreviewPulse - safeDt * 3.2f);
+
+    if (m_listening >= 0 && (m_listenTime += safeDt) > 6.0f)
+        m_listening = -1;
+
     for (int i = 0; i < 6; ++i)
     {
-        VisualStyle::ApplyButton(m_tabs[i].get(), i == m_page ? ButtonVariant::Primary : ButtonVariant::Secondary);
-        m_tabs[i]->Update(dt);
+        const bool activeTab = (!m_isSearching && i == m_page);
+        VisualStyle::ApplyButton(m_tabs[static_cast<std::size_t>(i)].get(), activeTab ? ButtonVariant::Primary : ButtonVariant::Secondary);
+        m_tabs[static_cast<std::size_t>(i)]->Update(safeDt);
     }
-    static_cast<Toggle*>(m_pages[3][0].control.get())->SetOn(Config::GetInstance().Get<bool>("display.fullscreen",false));
-    for (auto& row : m_pages[m_page]) row.control->Update(dt);
-    if (m_page == 2)
-        for (int i = 0; i < 7; ++i)
-            static_cast<Button*>(m_pages[2][i].control.get())->SetText(m_listening == i ? "请按键…" : SDL_GetScancodeName(static_cast<SDL_Scancode>(m_keys[i])));
-    for (auto& button : m_footer) button->Update(dt);
-    for (auto& button : m_modalButtons) button->Update(dt);
+
+    if (!m_pages[3].empty())
+    {
+        if (auto* fsToggle = dynamic_cast<Toggle*>(m_pages[3][0].control.get()))
+            fsToggle->SetOn(Config::GetInstance().Get<bool>("display.fullscreen", false));
+    }
+    for (int i = 0; i < 7 && static_cast<std::size_t>(i) < m_pages[2].size(); ++i)
+    {
+        if (auto* keyBtn = dynamic_cast<Button*>(m_pages[2][static_cast<std::size_t>(i)].control.get()))
+        {
+            keyBtn->SetText(m_listening == i
+                ? "请按键…"
+                : SDL_GetScancodeName(static_cast<SDL_Scancode>(m_keys[static_cast<std::size_t>(i)])));
+        }
+    }
+
+    if (m_searchInput)
+        m_searchInput->Update(safeDt);
+    if (m_clearSearchBtn)
+    {
+        m_clearSearchBtn->SetOpacity((!m_searchQuery.empty() || (m_searchInput && m_searchInput->IsFocused())) ? 1.0f : 0.55f);
+        m_clearSearchBtn->Update(safeDt);
+    }
+
+    if (m_scrollPanel)
+    {
+        m_scrollPanel->SetReducedMotion(reducedMotion);
+        m_scrollPanel->Update(safeDt);
+        if (!m_isSearching)
+            m_tabScrollOffsets[static_cast<std::size_t>(m_page)] = m_scrollPanel->GetScrollTarget();
+    }
+    SyncVisibleLayout();
+
+    for (const VisibleRowRef& ref : m_visibleRows)
+    {
+        Row& row = m_pages[static_cast<std::size_t>(ref.pageIndex)][ref.rowIndex];
+        if (row.control)
+            row.control->Update(safeDt);
+    }
+    for (auto& button : m_footer) button->Update(safeDt);
+    for (auto& button : m_modalButtons) button->Update(safeDt);
 }
 
 void SceneSettings::OnEvent(const SDL_Event& event)
 {
     if (!m_modal && m_listening < 0 && m_topBar && m_topBar->HandleEvent(event))
         return;
+
     if (m_modal)
     {
-        if (event.type == SDL_EVENT_KEY_DOWN && event.key.scancode == SDL_SCANCODE_ESCAPE) {m_modal = 0;m_closeRequested=false;}
-        else for (auto& button : m_modalButtons) if (button->HandleEvent(event)) break;
+        if (event.type == SDL_EVENT_KEY_DOWN && event.key.scancode == SDL_SCANCODE_ESCAPE)
+        {
+            m_modal = 0;
+            m_closeRequested = false;
+        }
+        else
+        {
+            for (auto& button : m_modalButtons)
+            {
+                if (button->HandleEvent(event))
+                    break;
+            }
+        }
         return;
     }
+
+    // Key rebinding capture takes top priority before shortcuts/search
+    if (m_listening >= 0)
+    {
+        if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat)
+        {
+            const int code = event.key.scancode;
+            if (code == SDL_SCANCODE_ESCAPE && m_listening != 5)
+            {
+                m_listening = -1;
+                return;
+            }
+            const int curListeningKey = m_keys[static_cast<std::size_t>(m_listening)];
+            const bool conflict = code == SDL_SCANCODE_F11 || code == SDL_SCANCODE_UNKNOWN ||
+                (code == SDL_SCANCODE_ESCAPE && m_listening != 5) ||
+                std::any_of(m_keys.begin(), m_keys.end(), [curListeningKey, code](int value) {
+                    return value == code && value != curListeningKey;
+                });
+            if (conflict)
+            {
+                ToastManager::Instance().Show("此按键已使用或为系统保留，请换一个", ToastType::Warning);
+            }
+            else
+            {
+                m_keys[static_cast<std::size_t>(m_listening)] = code;
+                Config::GetInstance().Set(keyNames[m_listening], code);
+                m_dirty = true;
+                m_listening = -1;
+            }
+        }
+        return;
+    }
+
+    SyncVisibleLayout();
+
+    // 1. Expanded Dropdown overlay priority (even when popup extends below ScrollPanel viewport)
+    if (Dropdown* openDropdown = FindExpandedDropdown())
+    {
+        const bool isPointerOrWheel =
+            event.type == SDL_EVENT_MOUSE_MOTION ||
+            event.type == SDL_EVENT_MOUSE_BUTTON_DOWN ||
+            event.type == SDL_EVENT_MOUSE_BUTTON_UP ||
+            event.type == SDL_EVENT_MOUSE_WHEEL;
+
+        if (openDropdown->HandleEvent(event))
+            return;
+
+        if (event.type == SDL_EVENT_MOUSE_WHEEL)
+        {
+            openDropdown->Close();
+            return;
+        }
+
+        if (isPointerOrWheel)
+            return;
+    }
+
+    // 2. Global Ctrl+S / Ctrl+F shortcuts before TextInput
     if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat)
     {
         const int code = event.key.scancode;
-        if (m_listening >= 0)
+        const bool ctrl = (event.key.mod & SDL_KMOD_CTRL) != 0;
+        if (ctrl && code == SDL_SCANCODE_S)
         {
-            if(code==SDL_SCANCODE_ESCAPE && m_listening!=5){m_listening=-1;return;}
-            const bool conflict = code == SDL_SCANCODE_F11 || code == SDL_SCANCODE_UNKNOWN ||
-                (code == SDL_SCANCODE_ESCAPE && m_listening != 5) ||
-                std::any_of(m_keys.begin(), m_keys.end(), [this, code](int value) { return value == code && value != m_keys[m_listening]; });
-            if (conflict) ToastManager::Instance().Show("此按键已使用或为系统保留，请换一个", ToastType::Warning);
-            else { m_keys[m_listening] = code; Config::GetInstance().Set(keyNames[m_listening], code); m_dirty = true; m_listening = -1; }
+            Save();
             return;
         }
-        if (code == SDL_SCANCODE_ESCAPE) { Back(); return; }
-        if (code == SDL_SCANCODE_S && (event.key.mod & SDL_KMOD_CTRL)) { Save(); return; }
-        if (code == SDL_SCANCODE_TAB) { m_page = (m_page + 1) % 6; return; }
+        if (ctrl && code == SDL_SCANCODE_F)
+        {
+            CloseAllDropdowns();
+            if (m_searchInput)
+                m_searchInput->SetFocused(true);
+            return;
+        }
     }
-    for (auto& row : m_pages[m_page])
-        if (auto* dropdown = dynamic_cast<Dropdown*>(row.control.get()); dropdown && dropdown->IsOpen())
-        { dropdown->HandleEvent(event); return; }
-    for (auto& button : m_tabs) if (button->HandleEvent(event)) return;
-    for (auto& button : m_footer) if (button->HandleEvent(event)) return;
-    for (auto& row : m_pages[m_page]) if (row.control->HandleEvent(event)) return;
+
+    // 3. Active ScrollPanel scrollbar drag or active Slider drag capture
+    if (m_scrollPanel && m_scrollPanel->IsScrollbarDragging())
+    {
+        if (m_scrollPanel->HandleEvent(event))
+        {
+            SyncVisibleLayout();
+            return;
+        }
+    }
+    if (m_draggingSlider)
+    {
+        if (event.type == SDL_EVENT_MOUSE_MOTION)
+        {
+            m_draggingSlider->HandleEvent(event);
+            return;
+        }
+        if (event.type == SDL_EVENT_MOUSE_BUTTON_UP && event.button.button == SDL_BUTTON_LEFT)
+        {
+            m_draggingSlider->HandleEvent(event);
+            m_draggingSlider = nullptr;
+            return;
+        }
+    }
+
+    // 4. Search input & clear button
+    if (m_clearSearchBtn && (!m_searchQuery.empty() || (m_searchInput && m_searchInput->IsFocused())))
+    {
+        if (m_clearSearchBtn->HandleEvent(event))
+            return;
+    }
+    if (m_searchInput && m_searchInput->HandleEvent(event))
+        return;
+
+    // 5. Keyboard navigation & scene shortcuts
+    if (event.type == SDL_EVENT_KEY_DOWN)
+    {
+        const int code = event.key.scancode;
+        const bool searchFocused = (m_searchInput && m_searchInput->IsFocused());
+        if (!event.key.repeat)
+        {
+            if (code == SDL_SCANCODE_ESCAPE)
+            {
+                if (m_isSearching)
+                {
+                    ClearSearch();
+                    return;
+                }
+                Back();
+                return;
+            }
+            if (code == SDL_SCANCODE_TAB)
+            {
+                const int step = (event.key.mod & SDL_KMOD_SHIFT) ? 5 : 1;
+                SwitchToTab((m_page + step) % 6);
+                return;
+            }
+        }
+
+        const int visCount = static_cast<int>(m_visibleRows.size());
+        if (visCount > 0)
+        {
+            if (code == SDL_SCANCODE_UP)
+            {
+                m_focusedVisibleIndex = (m_focusedVisibleIndex <= 0) ? 0 : (m_focusedVisibleIndex - 1);
+                EnsureFocusedRowVisible();
+                return;
+            }
+            if (code == SDL_SCANCODE_DOWN)
+            {
+                m_focusedVisibleIndex = (m_focusedVisibleIndex < 0) ? 0 : std::min(visCount - 1, m_focusedVisibleIndex + 1);
+                EnsureFocusedRowVisible();
+                return;
+            }
+            if (code == SDL_SCANCODE_PAGEUP)
+            {
+                const int base = (m_focusedVisibleIndex < 0) ? 0 : m_focusedVisibleIndex;
+                m_focusedVisibleIndex = std::max(0, base - 6);
+                EnsureFocusedRowVisible();
+                return;
+            }
+            if (code == SDL_SCANCODE_PAGEDOWN)
+            {
+                const int base = (m_focusedVisibleIndex < 0) ? 0 : m_focusedVisibleIndex;
+                m_focusedVisibleIndex = std::min(visCount - 1, base + 6);
+                EnsureFocusedRowVisible();
+                return;
+            }
+            if (!searchFocused && code == SDL_SCANCODE_HOME)
+            {
+                m_focusedVisibleIndex = 0;
+                EnsureFocusedRowVisible();
+                return;
+            }
+            if (!searchFocused && code == SDL_SCANCODE_END)
+            {
+                m_focusedVisibleIndex = visCount - 1;
+                EnsureFocusedRowVisible();
+                return;
+            }
+        }
+    }
+
+    // 6. Left tabs & bottom footer buttons
+    for (auto& button : m_tabs)
+    {
+        if (button && button->HandleEvent(event))
+            return;
+    }
+    for (auto& button : m_footer)
+    {
+        if (button && button->HandleEvent(event))
+            return;
+    }
+
+    // 7. ScrollPanel wheel & scrollbar interaction + viewport-clipped row controls
+    const NormPoint pt = ResolvePointerNorm(event);
+    const bool insideViewport = m_scrollPanel && m_scrollPanel->IsPointInsideViewport(pt.x, pt.y);
+
+    if (event.type == SDL_EVENT_MOUSE_WHEEL)
+    {
+        if (m_scrollPanel && m_scrollPanel->HandleEvent(event))
+        {
+            SyncVisibleLayout();
+            return;
+        }
+        return;
+    }
+
+    // Let ScrollPanel claim scrollbar track/thumb clicks & hover first
+    if (m_scrollPanel && m_scrollPanel->HandleEvent(event))
+    {
+        SyncVisibleLayout();
+        return;
+    }
+
+    const bool isPointerEvent =
+        event.type == SDL_EVENT_MOUSE_BUTTON_DOWN ||
+        event.type == SDL_EVENT_MOUSE_BUTTON_UP ||
+        event.type == SDL_EVENT_MOUSE_MOTION;
+
+    if (isPointerEvent && !insideViewport)
+    {
+        // Clear stale hover/press states safely on controls whose bounds do not contain pt
+        if (event.type == SDL_EVENT_MOUSE_MOTION || event.type == SDL_EVENT_MOUSE_BUTTON_UP)
+        {
+            for (const VisibleRowRef& ref : m_visibleRows)
+            {
+                Row& row = m_pages[static_cast<std::size_t>(ref.pageIndex)][ref.rowIndex];
+                if (row.control && !row.control->HitTest(pt.x, pt.y))
+                    row.control->HandleEvent(event);
+            }
+        }
+        return;
+    }
+
+    for (std::size_t i = 0; i < m_visibleRows.size(); ++i)
+    {
+        const VisibleRowRef ref = m_visibleRows[i];
+        Row& row = m_pages[static_cast<std::size_t>(ref.pageIndex)][ref.rowIndex];
+        if (!row.control)
+            continue;
+        if (row.control->HandleEvent(event))
+        {
+            m_focusedVisibleIndex = static_cast<int>(i);
+            if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN && event.button.button == SDL_BUTTON_LEFT)
+            {
+                if (auto* slider = dynamic_cast<Slider*>(row.control.get()))
+                    m_draggingSlider = slider;
+            }
+            return;
+        }
+    }
+}
+
+void SceneSettings::RenderLivePreviewStrip(Renderer& renderer) const
+{
+    const auto& palette = Theme::GetInstance().Colors();
+    const auto& cfg = Config::GetInstance();
+    const bool reducedMotion = cfg.Get<bool>("graphics.reduced_motion", false);
+
+    int previewPage = m_page;
+    if (m_isSearching && m_focusedVisibleIndex >= 0 &&
+        m_focusedVisibleIndex < static_cast<int>(m_visibleRows.size()))
+    {
+        previewPage = m_visibleRows[static_cast<std::size_t>(m_focusedVisibleIndex)].pageIndex;
+    }
+
+    renderer.DrawRoundedGradientRect(
+        kPreviewStripRect,
+        0.008f,
+        Color{ 14, 18, 34, 210 },
+        Color{ 20, 24, 44, 210 },
+        Color{ 10, 14, 26, 224 },
+        Color{ 16, 20, 38, 224 },
+        10,
+        true);
+    renderer.DrawRoundedRectOutlineGradient(
+        kPreviewStripRect,
+        0.008f,
+        Color{ 216, 196, 232, 92 },
+        Color{ 126, 138, 182, 46 },
+        0.0010f,
+        10);
+
+    const float stripMidY = kPreviewStripRect.y + kPreviewStripRect.height * 0.5f;
+
+    if (previewPage == 1)
+    {
+        // Audio low-latency pipeline badge + animated L/R stereo output level bars
+        const std::string pipeText = FormatAudioPipelineSummary();
+        VisualStyle::DrawBadgePill(
+            renderer,
+            { kPreviewStripRect.x + 0.008f, kPreviewStripRect.y + 0.005f, 0.242f, 0.028f },
+            pipeText,
+            m_font,
+            0.0142f,
+            Color{ 30, 24, 52, 220 },
+            palette.gildedHairline,
+            palette.accent);
+
+        auto& am = sakura::audio::AudioManager::GetInstance();
+        const float masterVol = std::clamp(cfg.Get<float>("audio.master_volume", 1.0f), 0.0f, 1.0f);
+        const float musicVol  = std::clamp(cfg.Get<float>("audio.music_volume", 0.8f), 0.0f, 1.0f);
+        const float hsVol     = std::clamp(cfg.Get<float>("audio.hitsound_volume", 0.85f), 0.0f, 1.0f);
+        const float uiVol     = std::clamp(cfg.Get<float>("audio.ui_sfx_volume", 0.75f), 0.0f, 1.0f);
+        const bool bgmActive  = am.IsPlaying() && !am.IsPaused();
+
+        const float baseSignal = bgmActive ? (0.28f + 0.52f * musicVol) : (0.14f + 0.34f * std::max(hsVol, uiVol));
+        const float waveL = reducedMotion ? 0.76f : (0.68f + 0.32f * std::sin(m_previewTime * 7.4f) * std::cos(m_previewTime * 2.9f));
+        const float waveR = reducedMotion ? 0.72f : (0.68f + 0.32f * std::sin(m_previewTime * 6.7f + 0.85f) * std::cos(m_previewTime * 3.3f));
+        const float levelL = std::clamp(masterVol * std::max(baseSignal * waveL, m_audioPreviewPulse * 0.96f), 0.0f, 1.0f);
+        const float levelR = std::clamp(masterVol * std::max(baseSignal * waveR, m_audioPreviewPulse * 0.90f), 0.0f, 1.0f);
+
+        const float meterX = kPreviewStripRect.x + 0.274f;
+        const float meterW = 0.275f;
+        const float barH   = 0.0085f;
+        const float topBarY = kPreviewStripRect.y + 0.0085f;
+        const float botBarY = kPreviewStripRect.y + 0.0210f;
+
+        renderer.DrawText(m_font, "L", meterX - 0.015f, topBarY - 0.003f, 0.013f, palette.textDim);
+        renderer.DrawText(m_font, "R", meterX - 0.015f, botBarY - 0.003f, 0.013f, palette.textDim);
+
+        renderer.DrawRoundedRect({ meterX, topBarY, meterW, barH }, 0.004f, Color{ 18, 24, 42, 210 }, true, 6);
+        renderer.DrawRoundedRect({ meterX, botBarY, meterW, barH }, 0.004f, Color{ 18, 24, 42, 210 }, true, 6);
+
+        if (levelL > 0.005f)
+        {
+            renderer.DrawRoundedGradientRect(
+                { meterX, topBarY, std::max(0.008f, meterW * levelL), barH },
+                0.004f,
+                Color{ 132, 224, 248, 235 },
+                Color{ 246, 172, 204, 245 },
+                Color{ 112, 198, 238, 235 },
+                Color{ 250, 216, 157, 245 },
+                6,
+                true);
+        }
+        if (levelR > 0.005f)
+        {
+            renderer.DrawRoundedGradientRect(
+                { meterX, botBarY, std::max(0.008f, meterW * levelR), barH },
+                0.004f,
+                Color{ 132, 224, 248, 235 },
+                Color{ 246, 172, 204, 245 },
+                Color{ 112, 198, 238, 235 },
+                Color{ 250, 216, 157, 245 },
+                6,
+                true);
+        }
+
+        const int offsetMs = cfg.Get<int>("audio.global_offset_ms", 0);
+        std::ostringstream rightInfo;
+        rightInfo << "主音量 " << static_cast<int>(std::round(masterVol * 100.0f))
+                  << "% · 偏移 " << (offsetMs >= 0 ? "+" : "") << offsetMs << " ms";
+        renderer.DrawText(
+            m_font,
+            rightInfo.str(),
+            kPreviewStripRect.x + kPreviewStripRect.width - 0.012f,
+            stripMidY - 0.0085f,
+            0.0150f,
+            palette.textDim,
+            TextAlign::Right);
+        return;
+    }
+
+    if (previewPage == 0 || previewPage == 3 || previewPage == 4)
+    {
+        // Gameplay / Display / Visual: falling mini-note + pulsing mouse approach ring + dim/lane/glow swatch
+        const auto& skin = SkinManager::GetInstance().GetActiveSkin();
+        const float noteSpeed     = std::clamp(cfg.Get<float>("gameplay.note_speed", 5.0f), 0.5f, 15.0f);
+        const int   approachMs    = std::clamp(cfg.Get<int>("gameplay.mouse_approach_ms", 900), 400, 2000);
+        const float bgDim         = std::clamp(
+            previewPage == 4 ? cfg.Get<float>("visual.bg_dim", 0.55f) : cfg.Get<float>("gameplay.background_dim", 0.65f),
+            0.0f,
+            1.0f);
+        const float laneOpacity   = std::clamp(cfg.Get<float>("gameplay.lane_opacity", 0.85f), 0.2f, 1.0f);
+        const bool  glowOn        = cfg.Get<bool>("graphics.glow", true);
+        const float fxIntensity   = std::clamp(cfg.Get<float>("graphics.effect_intensity", 1.0f), 0.0f, 1.0f);
+        const float effectiveGlow = glowOn ? fxIntensity : 0.0f;
+
+        // 1. Mini stage lane & falling/gliding note toward judge line
+        const NormRect miniLane{ kPreviewStripRect.x + 0.008f, kPreviewStripRect.y + 0.005f, 0.138f, 0.028f };
+        const uint8_t stageLit = ClampByte((1.0f - bgDim) * 95.0f + 14.0f);
+        renderer.DrawRoundedRect(miniLane, 0.005f, Color{ stageLit, ClampByte(stageLit * 0.78f), ClampByte(stageLit * 1.28f), 235 }, true, 6);
+        renderer.DrawRoundedRect(
+            { miniLane.x + 0.004f, miniLane.y + 0.003f, miniLane.width - 0.008f, miniLane.height - 0.006f },
+            0.004f,
+            Color{ 22, 28, 52, ClampByte(laneOpacity * 225.0f) },
+            true,
+            6);
+
+        const float judgeX = miniLane.x + miniLane.width - 0.018f;
+        renderer.DrawLine(
+            judgeX,
+            miniLane.y + 0.003f,
+            judgeX,
+            miniLane.y + miniLane.height - 0.003f,
+            SkinToColor(skin.judgeLine),
+            0.0018f);
+
+        const float notePhase = reducedMotion
+            ? 0.66f
+            : std::fmod(m_previewTime * (0.42f + noteSpeed * 0.16f), 1.0f);
+        const float noteX = (miniLane.x + 0.012f) + notePhase * (judgeX - (miniLane.x + 0.018f));
+        if (effectiveGlow > 0.02f)
+        {
+            renderer.SetBlendMode(BlendMode::Additive);
+            renderer.DrawRadialGradient(
+                noteX + 0.004f,
+                stripMidY,
+                0.014f * (0.6f + 0.6f * effectiveGlow),
+                0.011f * (0.6f + 0.6f * effectiveGlow),
+                SkinToColor(skin.outerGemTop, 0.45f * effectiveGlow),
+                Color{ skin.outerGemTop.r, skin.outerGemTop.g, skin.outerGemTop.b, 0 },
+                24);
+            renderer.SetBlendMode(BlendMode::Alpha);
+        }
+        renderer.DrawRoundedGradientRect(
+            { noteX, stripMidY - 0.0075f, 0.0085f, 0.015f },
+            0.003f,
+            SkinToColor(skin.outerGemTop),
+            SkinToColor(skin.outerGemTop),
+            SkinToColor(skin.outerGemBot),
+            SkinToColor(skin.outerGemBot),
+            6,
+            true);
+
+        std::ostringstream spdText;
+        spdText << "流速 " << std::fixed << std::setprecision(1) << noteSpeed;
+        renderer.DrawText(m_font, spdText.str(), miniLane.x + miniLane.width + 0.008f, stripMidY - 0.0085f, 0.0145f, palette.text);
+
+        // 2. Pulsing mouse approach ring
+        const float ringCX = kPreviewStripRect.x + 0.252f;
+        const float approachPeriod = std::clamp(static_cast<float>(approachMs) / 1000.0f, 0.40f, 2.00f);
+        const float ringPhase = reducedMotion ? 0.45f : std::fmod(m_previewTime / approachPeriod, 1.0f);
+        const float baseR = 0.0065f;
+        const float approachR = baseR + (1.0f - ringPhase) * 0.0095f;
+        const Color ringCol{
+            ClampByte(static_cast<float>(skin.approachStart.r) + (static_cast<float>(skin.approachEnd.r) - static_cast<float>(skin.approachStart.r)) * ringPhase),
+            ClampByte(static_cast<float>(skin.approachStart.g) + (static_cast<float>(skin.approachEnd.g) - static_cast<float>(skin.approachStart.g)) * ringPhase),
+            ClampByte(static_cast<float>(skin.approachStart.b) + (static_cast<float>(skin.approachEnd.b) - static_cast<float>(skin.approachStart.b)) * ringPhase),
+            ClampByte(150.0f + 95.0f * ringPhase)
+        };
+        renderer.DrawCircleFilled(ringCX, stripMidY, baseR, SkinToColor(skin.circleColor, 0.85f), 28);
+        renderer.DrawCircleOutline(ringCX, stripMidY, approachR, ringCol, 0.0014f, 32);
+        renderer.DrawText(
+            m_font,
+            "缩圈 " + std::to_string(approachMs) + "ms",
+            ringCX + 0.020f,
+            stripMidY - 0.0085f,
+            0.0145f,
+            palette.text);
+
+        // 3. Background dim / lane opacity / glow intensity swatch & readout
+        const NormRect swatchRect{ kPreviewStripRect.x + 0.388f, kPreviewStripRect.y + 0.006f, 0.068f, 0.026f };
+        renderer.DrawRoundedGradientRect(
+            swatchRect,
+            0.005f,
+            Color{ ClampByte((1.0f - bgDim) * 196.0f + 22.0f), ClampByte((1.0f - bgDim) * 132.0f + 22.0f), ClampByte((1.0f - bgDim) * 172.0f + 38.0f), 235 },
+            Color{ 28, 34, 58, ClampByte(laneOpacity * 235.0f) },
+            Color{ 18, 22, 38, 235 },
+            Color{ 246, 178, 206, ClampByte(45.0f + effectiveGlow * 195.0f) },
+            6,
+            true);
+        renderer.DrawRoundedRectOutlineGradient(swatchRect, 0.005f, palette.gildedHairline, palette.surfaceBorder, 0.0010f, 6);
+
+        std::ostringstream swatchLabel;
+        swatchLabel << "压暗 " << static_cast<int>(std::round(bgDim * 100.0f))
+                    << "% · 轨道 " << static_cast<int>(std::round(laneOpacity * 100.0f))
+                    << "% · 辉光 " << static_cast<int>(std::round(effectiveGlow * 100.0f)) << "%";
+        if (previewPage == 3)
+        {
+            const bool vsync = cfg.Get<bool>("display.vsync", true);
+            const int fpsCap = cfg.Get<int>("display.fps_limit", 240);
+            swatchLabel << " · " << (vsync ? "VSync" : (fpsCap <= 0 ? "MAX" : (std::to_string(fpsCap) + "FPS")));
+        }
+        renderer.DrawText(
+            m_font,
+            swatchLabel.str(),
+            kPreviewStripRect.x + kPreviewStripRect.width - 0.012f,
+            stripMidY - 0.0085f,
+            0.0142f,
+            palette.accent,
+            TextAlign::Right);
+        return;
+    }
+
+    if (previewPage == 2)
+    {
+        // Controls live key state strip
+        for (int k = 0; k < 5; ++k)
+        {
+            const auto sc = static_cast<SDL_Scancode>(m_keys[static_cast<std::size_t>(k)]);
+            const bool held = Input::IsKeyHeld(sc);
+            const float pillW = (k == 4) ? 0.078f : 0.046f;
+            const float pillX = kPreviewStripRect.x + 0.010f + static_cast<float>(k) * 0.052f;
+            VisualStyle::DrawBadgePill(
+                renderer,
+                { pillX, kPreviewStripRect.y + 0.006f, pillW, 0.026f },
+                SDL_GetScancodeName(sc),
+                m_font,
+                0.0135f,
+                held ? Color{ 92, 48, 96, 235 } : Color{ 24, 30, 52, 205 },
+                held ? palette.accent : palette.surfaceBorder,
+                held ? palette.accent : palette.text);
+        }
+        renderer.DrawText(
+            m_font,
+            m_listening >= 0 ? "正在等待按键输入 · 按 Esc 取消绑定" : "实时按键状态测试 · 按下对应键位即可点亮",
+            kPreviewStripRect.x + kPreviewStripRect.width - 0.012f,
+            stripMidY - 0.0085f,
+            0.0145f,
+            m_listening >= 0 ? palette.accent : palette.textDim,
+            TextAlign::Right);
+        return;
+    }
+
+    // Data & cloud status strip
+    const bool cloudAuthed = sakura::net::APIClient::GetInstance().IsAuthenticated();
+    const bool autoSync    = cfg.Get<bool>("online.auto_cloud_sync", true);
+    VisualStyle::DrawBadgePill(
+        renderer,
+        { kPreviewStripRect.x + 0.008f, kPreviewStripRect.y + 0.005f, 0.145f, 0.028f },
+        std::string("Sakura v") + SAKURA_VERSION_STRING,
+        m_font,
+        0.0140f,
+        Color{ 30, 24, 52, 215 },
+        palette.gildedHairline,
+        palette.accent);
+    renderer.DrawText(
+        m_font,
+        cloudAuthed
+            ? (autoSync ? "云存档已连接 · 自动幂等同步开启" : "云存档已连接 · 手动同步模式")
+            : "本地离线存档受 SQLite 快照保护 · 登录账号可开启多端漫游",
+        kPreviewStripRect.x + kPreviewStripRect.width - 0.012f,
+        stripMidY - 0.0085f,
+        0.0145f,
+        palette.textDim,
+        TextAlign::Right);
 }
 
 void SceneSettings::OnRender(Renderer& renderer)
 {
+    SyncVisibleLayout();
+
     const auto& palette = Theme::GetInstance().Colors();
     VisualStyle::DrawSceneBackground(renderer);
 
@@ -737,74 +1742,200 @@ void SceneSettings::OnRender(Renderer& renderer)
         {20, 24, 42, 168}, {12, 15, 28, 192}, palette.surfaceBorder, {110, 120, 160, 36}, 0.014f, 0.32f);
     for (int t = 0; t < 6; ++t)
     {
-        if (!m_tabs[t]) continue;
-        if (t == m_page)
+        if (!m_tabs[static_cast<std::size_t>(t)]) continue;
+        if (!m_isSearching && t == m_page)
         {
-            const NormRect tb = m_tabs[t]->GetBounds();
+            const NormRect tb = m_tabs[static_cast<std::size_t>(t)]->GetBounds();
             renderer.DrawSoftShadow(tb, 0.010f, 0.010f, {palette.primary.r, palette.primary.g, palette.primary.b, 58}, 0.0f);
-            m_tabs[t]->Render(renderer);
+            m_tabs[static_cast<std::size_t>(t)]->Render(renderer);
             renderer.DrawRoundedGradientRect(
                 {tb.x - 0.006f, tb.y + 0.012f, 0.0045f, tb.height - 0.024f}, 0.002f,
                 palette.accent, palette.primary, palette.accent, palette.primary);
         }
         else
         {
-            m_tabs[t]->Render(renderer);
+            m_tabs[static_cast<std::size_t>(t)]->Render(renderer);
         }
     }
 
     // 右侧主琉璃面板
-    VisualStyle::DrawPanel(renderer, {0.22f, 0.155f, 0.74f, 0.725f}, false, true);
-    renderer.DrawText(m_font, titles[m_page], 0.253f, 0.174f, 0.030f, palette.text);
-    renderer.DrawText(m_font, subtitles[m_page], 0.927f, 0.183f, 0.018f, palette.accent, TextAlign::Right);
-    VisualStyle::DrawGildedDivider(renderer, 0.248f, 0.932f, 0.218f, 0.78f);
-
-    const size_t pageRows = m_pages[m_page].size();
-    const bool compactRows = pageRows > 8;
-    const float rowStep = compactRows ? (0.630f / static_cast<float>(pageRows)) : 0.079f;
-    const float rowStartY = compactRows ? 0.232f : 0.234f;
-    const float cardH = compactRows ? (rowStep - 0.007f) : 0.068f;
-    const float titleSz = compactRows ? 0.0205f : 0.023f;
-    const float hintSz  = compactRows ? 0.0148f : 0.0165f;
-    const float hintOff = compactRows ? 0.027f : 0.033f;
-
-    size_t i = 0;
-    for (auto& row : m_pages[m_page])
+    VisualStyle::DrawPanel(renderer, kRightPanelRect, false, true);
+    if (m_isSearching)
     {
-        const size_t rowIdx = i++;
-        const float y = rowStartY + static_cast<float>(rowIdx) * rowStep;
-        const bool isListeningRow = (m_page == 2 && m_listening >= 0 && static_cast<size_t>(m_listening) == rowIdx);
-        const Color rowTop = isListeningRow
-            ? Color{64, 38, 72, 135}
-            : ((rowIdx % 2 == 0) ? Color{28, 33, 56, 76} : Color{20, 24, 42, 42});
-        const Color rowBot = isListeningRow
-            ? Color{46, 28, 56, 115}
-            : ((rowIdx % 2 == 0) ? Color{22, 26, 46, 58} : Color{16, 20, 36, 28});
-        renderer.DrawRoundedGradientRect({0.242f, y - 0.005f, 0.696f, cardH}, 0.009f, rowTop, rowTop, rowBot, rowBot);
-        if (isListeningRow)
+        renderer.DrawText(m_font, "跨分类搜索结果", 0.242f, 0.126f, 0.026f, palette.text);
+        const std::string matchSub = "共匹配 " + std::to_string(m_visibleRows.size()) + " 项设置 · 支持原地直接修改";
+        renderer.DrawText(m_font, matchSub, 0.242f, 0.155f, 0.0152f, palette.accent);
+    }
+    else
+    {
+        renderer.DrawText(m_font, titles[m_page], 0.242f, 0.126f, 0.028f, palette.text);
+        renderer.DrawText(m_font, subtitles[m_page], 0.242f, 0.155f, 0.0158f, palette.accent);
+    }
+
+    if (m_searchInput)
+        m_searchInput->Render(renderer);
+    if (m_clearSearchBtn)
+        m_clearSearchBtn->Render(renderer);
+
+    // 顶部实时视听微缩预览条 (y ~ 0.180f, h ~ 0.038f)
+    RenderLivePreviewStrip(renderer);
+    VisualStyle::DrawGildedDivider(renderer, 0.238f, 0.958f, 0.221f, 0.78f);
+
+    Dropdown* expandedDropdown = nullptr;
+    if (m_scrollPanel)
+    {
+        const NormRect vp = m_scrollPanel->GetViewportBounds();
+        const float scrollOffset = m_scrollPanel->GetScrollOffset();
+
+        m_scrollPanel->BeginClippedContent(renderer);
+
+        if (m_visibleRows.empty())
         {
-            renderer.DrawRoundedRectOutlineGradient({0.242f, y - 0.005f, 0.696f, cardH}, 0.009f,
-                palette.accent, palette.primary, 0.0014f);
+            const NormRect emptyCard{ 0.330f, 0.425f, 0.520f, 0.185f };
+            VisualStyle::DrawGlassCard(
+                renderer,
+                emptyCard,
+                Color{ 26, 32, 54, 175 },
+                Color{ 16, 20, 36, 195 },
+                palette.surfaceBorder,
+                Color{ 110, 120, 160, 42 },
+                0.014f,
+                0.28f);
+            renderer.DrawText(m_font, "未找到匹配的设置项", 0.590f, 0.468f, 0.024f, palette.text, TextAlign::Center);
+            renderer.DrawText(
+                m_font,
+                "可尝试中文或英文同义词（如 fps / offset / wasapi / bga / 云同步）",
+                0.590f,
+                0.514f,
+                0.0160f,
+                palette.textDim,
+                TextAlign::Center);
+            renderer.DrawText(
+                m_font,
+                "点击右上角 × 或按 Esc 清空搜索并恢复原分类位置",
+                0.590f,
+                0.552f,
+                0.0152f,
+                palette.accent,
+                TextAlign::Center);
+        }
+        else
+        {
+            const std::size_t visCount = m_visibleRows.size();
+            for (std::size_t idx = 0; idx < visCount; ++idx)
+            {
+                const VisibleRowRef ref = m_visibleRows[idx];
+                Row& row = m_pages[static_cast<std::size_t>(ref.pageIndex)][ref.rowIndex];
+                const float localY = kRowTopPad + static_cast<float>(idx) * kRowStride;
+                const float cardY  = vp.y + localY - scrollOffset;
+
+                // Track expanded dropdown even if row card scrolled near edge
+                if (auto* dd = dynamic_cast<Dropdown*>(row.control.get()); dd && dd->IsOpen())
+                    expandedDropdown = dd;
+
+                // Cull offscreen rows cleanly outside viewport
+                if (cardY + kRowHeight < vp.y - 0.01f || cardY > vp.y + vp.height + 0.01f)
+                    continue;
+
+                const bool isListeningRow = (ref.pageIndex == 2 && m_listening >= 0 &&
+                                             static_cast<std::size_t>(m_listening) == ref.rowIndex);
+                const bool isFocusedRow   = (static_cast<int>(idx) == m_focusedVisibleIndex);
+
+                const Color rowTop = isListeningRow
+                    ? Color{64, 38, 72, 145}
+                    : ((idx % 2 == 0) ? Color{28, 33, 56, 82} : Color{20, 24, 42, 48});
+                const Color rowBot = isListeningRow
+                    ? Color{46, 28, 56, 125}
+                    : ((idx % 2 == 0) ? Color{22, 26, 46, 62} : Color{16, 20, 36, 34});
+
+                const NormRect cardRect{ kRowCardX, cardY, kRowCardWidth, kRowHeight };
+                renderer.DrawRoundedGradientRect(cardRect, 0.009f, rowTop, rowTop, rowBot, rowBot);
+                if (isListeningRow)
+                {
+                    renderer.DrawRoundedRectOutlineGradient(
+                        cardRect, 0.009f, palette.accent, palette.primary, 0.0015f);
+                }
+                else if (isFocusedRow)
+                {
+                    renderer.DrawRoundedRectOutlineGradient(
+                        cardRect,
+                        0.009f,
+                        Color{ palette.accent.r, palette.accent.g, palette.accent.b, 155 },
+                        Color{ palette.primary.r, palette.primary.g, palette.primary.b, 95 },
+                        0.0012f);
+                }
+
+                float titleX = 0.254f;
+                if (m_isSearching)
+                {
+                    const std::string catBadge = std::string("[") + titles[ref.pageIndex] + "]";
+                    VisualStyle::DrawBadgePill(
+                        renderer,
+                        { 0.252f, cardY + 0.009f, 0.054f, 0.023f },
+                        catBadge,
+                        m_font,
+                        0.0138f,
+                        Color{ 40, 32, 66, 210 },
+                        palette.gildedHairline,
+                        palette.accent);
+                    titleX = 0.314f;
+                }
+
+                VisualStyle::DrawTextFit(
+                    renderer,
+                    m_font,
+                    row.title,
+                    titleX,
+                    cardY + 0.008f,
+                    0.0225f,
+                    0.676f - titleX,
+                    palette.text);
+                VisualStyle::DrawTextFit(
+                    renderer,
+                    m_font,
+                    row.hint,
+                    0.254f,
+                    cardY + 0.039f,
+                    0.0160f,
+                    0.422f,
+                    palette.textDim);
+
+                if (idx + 1U < visCount)
+                {
+                    const float divY = cardY + kRowHeight + kRowGap * 0.5f;
+                    renderer.DrawLine(0.254f, divY, 0.930f, divY, {160, 152, 196, 26}, 0.001f);
+                }
+
+                if (auto* dropdown = dynamic_cast<Dropdown*>(row.control.get()); !dropdown || !dropdown->IsOpen())
+                {
+                    if (row.control)
+                        row.control->Render(renderer);
+                }
+            }
         }
 
-        renderer.DrawText(m_font, row.title, 0.256f, y, titleSz, palette.text);
-        renderer.DrawText(m_font, row.hint, 0.256f, y + hintOff, hintSz, palette.textDim);
-        if (i < pageRows)
-            renderer.DrawLine(0.256f, y + cardH, 0.924f, y + cardH, {160, 152, 196, 28}, 0.001f);
-        if (auto* dropdown = dynamic_cast<Dropdown*>(row.control.get()); !dropdown || !dropdown->IsOpen())
-            row.control->Render(renderer);
+        m_scrollPanel->RenderScrollbar(renderer);
+        m_scrollPanel->EndClippedContent(renderer);
     }
-    for (auto& row : m_pages[m_page])
-        if (auto* dropdown = dynamic_cast<Dropdown*>(row.control.get()); dropdown && dropdown->IsOpen())
-            dropdown->Render(renderer);
 
     for (auto& button : m_footer) button->Render(renderer);
-    VisualStyle::DrawBadgePill(renderer, {0.22f, 0.919f, 0.34f, 0.042f},
-        m_dirty ? "● 有未保存的修改 · Ctrl+S 立即保存" : "✓ 设置已同步 · Tab 切换分类 · Ctrl+S 保存",
-        m_font, 0.0175f,
+    VisualStyle::DrawBadgePill(renderer, {0.22f, 0.919f, 0.36f, 0.042f},
+        m_dirty
+            ? "● 有未保存的修改 · Ctrl+S 立即保存"
+            : "✓ 设置已同步 · Ctrl+F 搜索 · Tab 切换分类",
+        m_font, 0.0170f,
         m_dirty ? Color{58, 30, 52, 195} : Color{22, 28, 48, 175},
         m_dirty ? palette.primary : palette.surfaceBorder,
         m_dirty ? palette.accent : palette.textDim);
+
+    // 延迟无裁剪浮层通道：确保展开态 Dropdown 悬浮于面板与底部栏之上永不被截断
+    if (m_scrollPanel && expandedDropdown)
+    {
+        m_scrollPanel->RenderOverlays(renderer, [expandedDropdown](Renderer& overlayRenderer)
+        {
+            expandedDropdown->Render(overlayRenderer);
+        });
+    }
 
     if (m_modal)
     {
