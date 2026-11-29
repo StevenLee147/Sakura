@@ -175,6 +175,7 @@ void ProfileCardModal::Open(const std::string& userId, const std::string& fallba
 {
     if (userId.empty())
         return;
+    const bool wasOpen = m_open;
     EnsureButtons();
     m_open             = true;
     m_loading          = true;
@@ -187,6 +188,8 @@ void ProfileCardModal::Open(const std::string& userId, const std::string& fallba
     m_scrollOffset     = 0;
     m_statusMsg        = "正在同步选手生涯档案与 B15 代表作...";
     RefreshButtonLabels();
+    if (!wasOpen)
+        sakura::audio::AudioManager::GetInstance().PlayUISFX(sakura::audio::UISFXType::DrawerSlide);
 
     auto alive = m_alive;
     sakura::net::APIClient::GetInstance().FetchUserProfileAsync(userId, [this, alive, userId](sakura::net::UserProfileResult res)
@@ -208,7 +211,11 @@ void ProfileCardModal::Open(const std::string& userId, const std::string& fallba
 
 void ProfileCardModal::Close()
 {
+    if (!m_open)
+        return;
     m_open = false;
+    if (*m_alive)
+        sakura::audio::AudioManager::GetInstance().PlayUISFX(sakura::audio::UISFXType::DrawerSlide);
 }
 
 void ProfileCardModal::Update(float dt)
@@ -328,7 +335,6 @@ bool ProfileCardModal::HandleEvent(const SDL_Event& event)
 
     if (event.type == SDL_EVENT_KEY_DOWN && event.key.scancode == SDL_SCANCODE_ESCAPE)
     {
-        sakura::audio::AudioManager::GetInstance().PlayUISFX(sakura::audio::UISFXType::ButtonClick);
         Close();
         return true;
     }

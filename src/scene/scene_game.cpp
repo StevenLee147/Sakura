@@ -297,6 +297,10 @@ void SceneGame::OnEnter()
     m_stagePetalAccum = 0.0f;
     m_lastCheckedCombo = 0;
     m_lastFeverCount   = 0;
+    m_fcMilestoneTriggered = false;
+    m_prevSliderNormX      = 0.5f;
+    m_prevSliderNormY      = 0.5f;
+    m_wasSliderTracking    = false;
     m_lanePulse.fill(0.0f);
     m_lanePressed.fill(false);
 
@@ -323,10 +327,12 @@ void SceneGame::OnExit()
 {
     LOG_INFO("[SceneGame] 退出游戏场景");
     *m_alive = false;
+    m_wasSliderTracking = false;
     if (m_options.isArenaMatch && !m_options.arenaRoomCode.empty())
     {
         sakura::net::APIClient::GetInstance().UnsubscribeArenaRoom(m_options.arenaRoomCode);
     }
+    sakura::audio::AudioManager::GetInstance().StopSliderLoopImmediate();
     sakura::audio::AudioManager::GetInstance().StopMusic();
     m_judgeFlashes.clear();
     m_particles.Clear();
@@ -474,13 +480,15 @@ void SceneGame::AddJudgeFlash(sakura::game::JudgeResult r, bool isKb,
 
     // ── 判定音效与断连警示 ────────────────────────────────────────────────────
     if (r == sakura::game::JudgeResult::Miss && m_lastCheckedCombo >= 20)
-        sakura::audio::AudioManager::GetInstance().PlayHitsound(sakura::audio::HitsoundType::ComboBreak);
+        sakura::audio::AudioManager::GetInstance().PlayHitsoundSpatial(
+            sakura::audio::HitsoundType::ComboBreak, 0.0f);
     else if (r == sakura::game::JudgeResult::Miss || sakura::core::Config::GetInstance().Get<bool>("audio.judgment_sounds", false))
         sakura::audio::AudioManager::GetInstance().PlayJudgeSFX(r);
 
-    // ── 10 类双区分层打击音精准派发 (v2.4.0) ─────────────────────────────────
+    // ── 10 类双区分层打击音精准派发 + 双区空间声像定位 (v3.5.0) ──────────────
     if (r != sakura::game::JudgeResult::Miss)
     {
+        using sakura::audio::AudioManager;
         using sakura::audio::HitsoundType;
         using sakura::game::HitEventKind;
         HitsoundType hsType = HitsoundType::Tap;
@@ -501,7 +509,26 @@ void SceneGame::AddJudgeFlash(sakura::game::JudgeResult r, bool isKb,
                     : HitsoundType::Circle;
                 break;
         }
-        sakura::audio::AudioManager::GetInstance().PlayHitsound(hsType);
+
+        float pan = 0.0f;
+        if (hsType == HitsoundType::ThumbBar ||
+            hsType == HitsoundType::LinkChord ||
+            hsType == HitsoundType::SynergyBurst ||
+            hsType == HitsoundType::FeverTrigger ||
+            hsType == HitsoundType::ComboBreak)
+        {
+            pan = 0.0f;
+        }
+        else if (isKb && lane >= 0 && lane < 4)
+        {
+            pan = AudioManager::ComputeKeyboardLanePan(lane);
+        }
+        else if (!isKb)
+        {
+            pan = AudioManager::ComputeMouseHitPan(
+                std::clamp((px - MOUSE_X) / MOUSE_W, 0.0f, 1.0f));
+        }
+        AudioManager::GetInstance().PlayHitsoundSpatial(hsType, pan);
     }
 }
 
@@ -662,6 +689,8 @@ void SceneGame::OnUpdate(float dt)
         if (sakura::game::CourseSession::GetInstance().Gauge().IsFailed())
         {
             m_finishing = true;
+            m_wasSliderTracking = false;
+            sakura::audio::AudioManager::GetInstance().UpdateSliderLoop(false);
             sakura::audio::AudioManager::GetInstance().StopMusic();
             auto& cs = sakura::game::CourseSession::GetInstance();
             const auto& diff = m_chartInfo.difficulties[m_difficultyIndex];
@@ -682,7 +711,21 @@ void SceneGame::OnUpdate(float dt)
     if (m_gameState.IsFinished())
     {
         m_finishing = true;
+        m_wasSliderTracking = false;
+        sakura::audio::AudioManager::GetInstance().UpdateSliderLoop(false);
         m_session.Finish();
+        const int endCombo = m_session.Score().GetCombo();
+        const int prevChecked = std::max(0, m_lastCheckedCombo);
+        const bool endCrossedChime =
+            (prevChecked < 100 && endCombo >= 100) ||
+            (endCombo >= 250 && (endCombo / 250) > (prevChecked / 250));
+        const bool endFullCombo = !m_fcMilestoneTriggered && m_session.Total() > 0 &&
+            m_session.Complete() && m_session.Score().IsFullCombo();
+        if (endFullCombo)
+            m_fcMilestoneTriggered = true;
+        if (endCrossedChime || endFullCombo)
+            sakura::audio::AudioManager::GetInstance().PlayComboMilestone();
+        m_lastCheckedCombo = endCombo;
         if(m_options.returnToEditor){
             sakura::ui::ToastManager::Instance().Show("试玩结束 · "+std::to_string(m_session.Score().GetScore())+" 分",sakura::ui::ToastType::Success);
             m_manager.PopScene();return;
@@ -896,24 +939,64 @@ void SceneGame::OnUpdate(float dt)
         if (m_chromaTimer < 0.0f) m_chromaTimer = 0.0f;
     }
 
+    // 实时滑条追踪循环音更新
+    UpdateSliderAudioLoop(dt, now);
+
     m_comboPopTimer = std::max(0.0f, m_comboPopTimer - dt * 5.5f);
-    // 连击里程碑检测（50/100/200/500/1000）
-    int currCombo = m_session.Score().GetCombo();
+    // 连击里程碑检测（视觉粒子 + v3.5.0 100 / 250 / 500 / +250 / FC 风铃华彩）
+    const int currCombo = m_session.Score().GetCombo();
     if (currCombo > m_lastCheckedCombo && currCombo > 1)
         m_comboPopTimer = 1.0f;
-    static constexpr int MILESTONES[] = { 50, 100, 200, 500, 1000 };
+
+    bool emittedMilestoneParticles = false;
+    static constexpr int MILESTONES[] = { 50, 100, 200, 250, 500, 750, 1000 };
     for (int ms : MILESTONES)
     {
         if (m_lastCheckedCombo < ms && currCombo >= ms)
         {
             // 触发里程碑特效
-            float cx = TRACK_X + TRACK_W * 0.5f;
-            float cy = JUDGE_LINE_Y;
-            int count = (ms >= 500) ? 50 : 25;
+            const float cx = TRACK_X + TRACK_W * 0.5f;
+            const float cy = JUDGE_LINE_Y;
+            const int count = (ms >= 500) ? 50 : 25;
             m_particles.Emit(cx, cy, count,
                 sakura::effects::ParticlePresets::ComboMilestone());
             m_chromaTimer = 0.4f;  // 0.4s 色差效果
+            emittedMilestoneParticles = true;
             LOG_DEBUG("[SceneGame] 连击里程碑: {}", ms);
+        }
+    }
+
+    const int prevCombo = std::max(0, m_lastCheckedCombo);
+    const bool crossedComboChime =
+        (prevCombo < 100 && currCombo >= 100) ||
+        (currCombo >= 250 && (currCombo / 250) > (prevCombo / 250));
+    bool playedChimeThisFrame = false;
+    if (crossedComboChime)
+    {
+        if (!emittedMilestoneParticles)
+        {
+            m_particles.Emit(TRACK_X + TRACK_W * 0.5f, JUDGE_LINE_Y, 50,
+                sakura::effects::ParticlePresets::ComboMilestone());
+            m_chromaTimer = std::max(m_chromaTimer, 0.4f);
+            emittedMilestoneParticles = true;
+        }
+        sakura::audio::AudioManager::GetInstance().PlayComboMilestone();
+        playedChimeThisFrame = true;
+    }
+
+    if (!m_fcMilestoneTriggered && m_session.Total() > 0 &&
+        m_session.Complete() && m_session.Score().IsFullCombo())
+    {
+        m_fcMilestoneTriggered = true;
+        if (!emittedMilestoneParticles)
+        {
+            m_particles.Emit(0.50f, JUDGE_LINE_Y, 56,
+                sakura::effects::ParticlePresets::ComboMilestone());
+            m_chromaTimer = std::max(m_chromaTimer, 0.45f);
+        }
+        if (!playedChimeThisFrame)
+        {
+            sakura::audio::AudioManager::GetInstance().PlayComboMilestone();
         }
     }
     m_lastCheckedCombo = currCombo;
@@ -924,7 +1007,8 @@ void SceneGame::OnUpdate(float dt)
         m_particles.Emit(0.50f, JUDGE_LINE_Y, 36,
             sakura::effects::ParticlePresets::ComboMilestone());
         m_chromaTimer = std::max(m_chromaTimer, 0.36f);
-        sakura::audio::AudioManager::GetInstance().PlayHitsound(sakura::audio::HitsoundType::FeverTrigger);
+        sakura::audio::AudioManager::GetInstance().PlayHitsoundSpatial(
+            sakura::audio::HitsoundType::FeverTrigger, 0.0f);
         m_lastFeverCount = feverCount;
     }
 
@@ -940,10 +1024,104 @@ void SceneGame::OnUpdate(float dt)
     if(m_trailSample>=0.008f){m_trailSample=0; m_cursorTrail.push_back({MOUSE_X+m_session.MouseX()*MOUSE_W,MOUSE_Y+m_session.MouseY()*MOUSE_H,0});}
 }
 
+void SceneGame::UpdateSliderAudioLoop(float dt, int currentTimeMs)
+{
+    if (!m_gameState.IsPlaying())
+    {
+        m_wasSliderTracking = false;
+        sakura::audio::AudioManager::GetInstance().UpdateSliderLoop(false);
+        return;
+    }
+
+    const auto& sliders = m_session.Sliders();
+    const auto& msNotes = m_gameState.GetMouseNotes();
+    const bool isAuto   = (m_options.mode == sakura::game::PlayMode::AutoPlay);
+
+    bool  anyTracking = false;
+    float activeNormX = 0.5f;
+    float activeNormY = 0.5f;
+    float pathSpeed   = 0.0f;
+
+    for (const auto& s : sliders)
+    {
+        if (!s.headJudged || s.isMissed || s.finalized ||
+            s.headResult == sakura::game::JudgeResult::Miss ||
+            s.headResult == sakura::game::JudgeResult::None)
+        {
+            continue;
+        }
+        if (s.noteIndex < 0 || static_cast<std::size_t>(s.noteIndex) >= msNotes.size())
+        {
+            continue;
+        }
+        const bool isHeld = isAuto ||
+            (s.lastDownTimeMs >= 0 &&
+             (currentTimeMs - s.lastDownTimeMs) <= sakura::game::SliderState::INPUT_GAP_TOLERANCE_MS);
+        if (!isHeld)
+        {
+            continue;
+        }
+
+        const auto& note  = msNotes[static_cast<std::size_t>(s.noteIndex)];
+        const float durMs = static_cast<float>(std::max(1, note.sliderDuration));
+        const float t0    = std::clamp(static_cast<float>(currentTimeMs - note.time) / durMs, 0.0f, 1.0f);
+        const auto [bx, by] = sakura::game::Judge::GetSliderPosition(note, t0);
+
+        const float dtNorm = std::min(1.0f, 16.0f / durMs);
+        const float tA     = std::max(0.0f, t0 - dtNorm * 0.5f);
+        const float tB     = std::min(1.0f, tA + dtNorm);
+        const auto [xA, yA] = sakura::game::Judge::GetSliderPosition(note, tA);
+        const auto [xB, yB] = sakura::game::Judge::GetSliderPosition(note, tB);
+        const float spanSec = std::max(0.001f, (tB - tA) * (durMs * 0.001f));
+        pathSpeed = std::hypot((xB - xA) * m_pointerScaleX, (yB - yA) * m_pointerScaleY) / spanSec;
+
+        if (isAuto)
+        {
+            activeNormX = std::clamp(bx, 0.0f, 1.0f);
+            activeNormY = std::clamp(by, 0.0f, 1.0f);
+        }
+        else
+        {
+            const float curX = std::clamp(m_session.MouseX(), 0.0f, 1.0f);
+            const float curY = std::clamp(m_session.MouseY(), 0.0f, 1.0f);
+            activeNormX = std::clamp(0.5f * bx + 0.5f * curX, 0.0f, 1.0f);
+            activeNormY = std::clamp(0.5f * by + 0.5f * curY, 0.0f, 1.0f);
+        }
+
+        anyTracking = true;
+        break;
+    }
+
+    float normSpeed = 0.0f;
+    if (anyTracking)
+    {
+        float combinedSpeed = pathSpeed;
+        if (m_wasSliderTracking && dt > 1.0e-4f)
+        {
+            const float dx = (activeNormX - m_prevSliderNormX) * m_pointerScaleX;
+            const float dy = (activeNormY - m_prevSliderNormY) * m_pointerScaleY;
+            const float instSpeed = std::hypot(dx, dy) / dt;
+            combinedSpeed = 0.65f * pathSpeed + 0.35f * std::min(instSpeed, 4.0f);
+        }
+        normSpeed = std::clamp(combinedSpeed / 2.2f, 0.0f, 1.0f);
+        m_prevSliderNormX = activeNormX;
+        m_prevSliderNormY = activeNormY;
+        m_wasSliderTracking = true;
+    }
+    else
+    {
+        m_wasSliderTracking = false;
+    }
+
+    sakura::audio::AudioManager::GetInstance().UpdateSliderLoop(anyTracking, activeNormX, normSpeed);
+}
+
 // ── OnEvent ───────────────────────────────────────────────────────────────────
 
 void SceneGame::Pause()
 {
+    m_wasSliderTracking = false;
+    sakura::audio::AudioManager::GetInstance().UpdateSliderLoop(false);
     if(m_options.returnToEditor){m_gameState.Pause();m_manager.PopScene();return;}
     if (m_gameState.GetPhase() == sakura::game::GamePhase::Idle) return;
     const int now = m_gameState.GetCurrentTime();
@@ -958,6 +1136,8 @@ void SceneGame::Pause()
 
 void SceneGame::Retry()
 {
+    m_wasSliderTracking = false;
+    sakura::audio::AudioManager::GetInstance().UpdateSliderLoop(false);
     if(m_options.returnToEditor){OnExit();OnEnter();return;}
     if (m_options.isCourseMode)
     {

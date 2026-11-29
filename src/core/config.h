@@ -33,6 +33,8 @@ namespace ConfigKeys
     inline constexpr std::string_view kAudioOutputDevice = "audio.output_device";     // default or device id
     inline constexpr std::string_view kSfxHumanize       = "audio.sfx_humanize";      // bool
     inline constexpr std::string_view kMenuBgmEnabled    = "audio.menu_bgm_enabled";  // bool
+    inline constexpr std::string_view kSpatialHitsounds  = "audio.spatial_hitsounds"; // bool
+    inline constexpr std::string_view kAutoLoudnessNorm  = "audio.auto_loudness_norm";// bool
 
     // ── 游戏玩法 ──────────────────────────────────────────────────────────────
     inline constexpr std::string_view kNoteSpeed      = "gameplay.note_speed";     // float 1.0~10.0

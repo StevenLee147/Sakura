@@ -155,6 +155,10 @@ private:
     float m_stagePetalAccum = 0.0f;               // 舞台花瓣爆发累积器 (Chart v4)
     int   m_lastCheckedCombo = 0;                 // 上帧连击数（用于里程碑检测）
     int   m_lastFeverCount   = 0;
+    bool  m_fcMilestoneTriggered = false;         // 本局 Full Combo 里程碑音是否已触发
+    float m_prevSliderNormX      = 0.5f;          // 上帧滑条追踪归一化 X
+    float m_prevSliderNormY      = 0.5f;          // 上帧滑条追踪归一化 Y
+    bool  m_wasSliderTracking    = false;         // 上帧是否处于滑条追踪状态
 
     // 轨道按键状态（用于轨道按下发光效果）
     std::array<bool, KEY_BIND_COUNT> m_lanePressed = {};
@@ -185,6 +189,9 @@ private:
 
     // 事件阶段直接采样音频播放头，避免使用上一帧的游戏时钟
     int GetInputTimeMs() const;
+
+    // 更新滑条连续跟随循环音
+    void UpdateSliderAudioLoop(float dt, int currentTimeMs);
 
     // 添加判定闪现
     void AddJudgeFlash(sakura::game::JudgeResult r, bool isKb, int lane = 0,

@@ -199,6 +199,7 @@ void SceneResult::OnEnter()
             m_seasonBannerText = "✦ 段位晋升！「" + prevSeasonStanding.tier.tierName + "」→「" +
                 nextStanding.tier.tierName + "」 (" + std::to_string(nextStanding.totalSP) + " SP)";
             sakura::ui::ToastManager::Instance().Show(m_seasonBannerText, sakura::ui::ToastType::Achievement, 4.5f);
+            sakura::audio::AudioManager::GetInstance().PlayUISFX(sakura::audio::UISFXType::RankPromote);
         }
         else
         {

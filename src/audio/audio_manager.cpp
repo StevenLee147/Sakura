@@ -7,6 +7,7 @@
 
 #include "audio_manager.h"
 #include "audio_visualizer.h"
+#include "loudness_analyzer.h"
 #include "sfx_generator.h"
 #include "time_stretcher.h"
 #include "core/config.h"
@@ -58,6 +59,98 @@ void EngineDeviceNotificationProc(const ma_device_notification* pNotification)
         AudioManager::GetInstance().NotifyDeviceReroute();
     }
 }
+
+LoudnessMetrics DecodeAndAnalyzeLoudnessWithMiniaudio(const std::filesystem::path& audioPath)
+{
+    std::error_code ec;
+    if (audioPath.empty() || !std::filesystem::exists(audioPath, ec) || !std::filesystem::is_regular_file(audioPath, ec))
+        return LoudnessMetrics{};
+
+    constexpr int kTargetChannels   = 2;
+    constexpr int kTargetSampleRate = 48000;
+    ma_decoder_config decCfg = ma_decoder_config_init(
+        ma_format_f32, static_cast<ma_uint32>(kTargetChannels), static_cast<ma_uint32>(kTargetSampleRate));
+
+    std::string ext = audioPath.extension().string();
+    std::transform(ext.begin(), ext.end(), ext.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    const bool isOgg = (ext == ".ogg" || ext == ".oga");
+
+    ma_decoder decoder{};
+    ma_result decRes = MA_ERROR;
+    std::vector<unsigned char> fileBytes;
+
+    auto initFromMemory = [&]() -> ma_result
+    {
+        std::error_code sizeEc;
+        const auto fsz = std::filesystem::file_size(audioPath, sizeEc);
+        if (sizeEc || fsz == 0 || fsz > 256ULL * 1024ULL * 1024ULL)
+            return MA_ERROR;
+        fileBytes.resize(static_cast<std::size_t>(fsz));
+        std::ifstream src(audioPath, std::ios::binary);
+        if (!src.read(reinterpret_cast<char*>(fileBytes.data()), static_cast<std::streamsize>(fsz)))
+            return MA_ERROR;
+        return ma_decoder_init_memory(fileBytes.data(), fileBytes.size(), &decCfg, &decoder);
+    };
+
+    if (isOgg)
+    {
+        decRes = initFromMemory();
+    }
+    else
+    {
+#if defined(_WIN32)
+        decRes = ma_decoder_init_file_w(audioPath.wstring().c_str(), &decCfg, &decoder);
+#else
+        decRes = ma_decoder_init_file(audioPath.string().c_str(), &decCfg, &decoder);
+#endif
+        if (decRes != MA_SUCCESS)
+            decRes = initFromMemory();
+    }
+
+    if (decRes != MA_SUCCESS)
+        return LoudnessMetrics{};
+
+    constexpr std::size_t kChunkFrames = 16384;
+    constexpr std::size_t kMaxSamples  = static_cast<std::size_t>(kTargetSampleRate) * kTargetChannels * 900;
+    std::vector<float> pcm;
+    pcm.reserve(static_cast<std::size_t>(kTargetSampleRate) * kTargetChannels * 60);
+    std::vector<float> chunk(kChunkFrames * kTargetChannels);
+
+    while (pcm.size() < kMaxSamples)
+    {
+        ma_uint64 framesRead = 0;
+        const ma_result readRes = ma_decoder_read_pcm_frames(&decoder, chunk.data(), kChunkFrames, &framesRead);
+        if ((readRes != MA_SUCCESS && readRes != MA_AT_END) || framesRead == 0)
+            break;
+        const std::size_t samplesRead = static_cast<std::size_t>(framesRead) * kTargetChannels;
+        pcm.insert(pcm.end(), chunk.begin(), chunk.begin() + static_cast<std::ptrdiff_t>(samplesRead));
+        if (readRes == MA_AT_END)
+            break;
+    }
+    ma_decoder_uninit(&decoder);
+
+    if (pcm.empty())
+        return LoudnessMetrics{};
+
+    return LoudnessAnalyzer::AnalyzePcmFloat(
+        pcm.data(), pcm.size() / static_cast<std::size_t>(kTargetChannels), kTargetChannels, kTargetSampleRate);
+}
+
+float ResolveTrackLoudnessGain(const std::string& path)
+{
+    if (path.empty())
+        return 1.0f;
+    const bool autoNorm = sakura::core::Config::GetInstance().Get<bool>(
+        std::string(sakura::core::ConfigKeys::kAutoLoudnessNorm), true);
+    if (!autoNorm)
+        return 1.0f;
+    const LoudnessMetrics metrics = LoudnessAnalyzer::LoadOrAnalyzeCached(
+        path, sakura::core::Paths::User("cache/loudness_cache.json"));
+    if (metrics.valid && std::isfinite(metrics.recommendedGainLin) && metrics.recommendedGainLin > 0.0f)
+        return metrics.recommendedGainLin;
+    return 1.0f;
+}
 } // namespace
 
 void AudioManager::NotifyDeviceReroute()
@@ -96,6 +189,7 @@ void AudioManager::ClearDeck(MusicDeck& deck)
     std::vector<float>{}.swap(deck.stretchedPcm);
     std::vector<unsigned char>{}.swap(deck.compressedMusic);
     deck.activeStretchRate = 1.0f;
+    deck.loudnessGain      = 1.0f;
     deck.path.clear();
     deck.loopStartSec    = 0.0;
     deck.loopEndSec      = 0.0;
@@ -106,6 +200,8 @@ void AudioManager::ClearDeck(MusicDeck& deck)
 
 bool AudioManager::Initialize()
 {
+    LoudnessAnalyzer::SetExternalFileAnalyzer(DecodeAndAnalyzeLoudnessWithMiniaudio);
+
     if (m_initialized)
         return true;
 
@@ -136,6 +232,7 @@ bool AudioManager::RebuildAudioBackend()
     const std::string savedSet  = m_hitsoundSetName;
 
     g_suppressAudioDeviceNotifs.store(true, std::memory_order_release);
+    CleanupSliderLoopSound();
     ClearDeck(m_decks[0]);
     ClearDeck(m_decks[1]);
     for (auto& [p, voices] : m_sfxCache)
@@ -267,6 +364,7 @@ void AudioManager::Shutdown()
     if (!m_initialized)
         return;
     g_suppressAudioDeviceNotifs.store(true, std::memory_order_release);
+    CleanupSliderLoopSound();
     StopMusic();
     AudioVisualizer::GetInstance().ClearSource();
     for (auto& [p, voices] : m_sfxCache)
@@ -392,9 +490,10 @@ bool AudioManager::InitDeckFromFile(MusicDeck& deck, const std::string& path, bo
         return false;
     }
 
-    deck.path = path;
+    deck.path         = path;
+    deck.loudnessGain = ResolveTrackLoudnessGain(path);
     ma_sound_set_looping(deck.sound, shouldLoop ? MA_TRUE : MA_FALSE);
-    ma_sound_set_volume(deck.sound, m_musicVolume);
+    ma_sound_set_volume(deck.sound, std::max(0.0f, m_musicVolume * deck.loudnessGain));
     ma_sound_set_pitch(deck.sound, m_playbackSpeed / deck.activeStretchRate);
 
     if (startSec > 0.0)
@@ -620,6 +719,21 @@ void AudioManager::Update(float dt)
         }
     }
 
+    if (m_sliderLoopFadingOut)
+    {
+        m_sliderLoopFadeTimer += dt;
+        if (m_sliderLoopFadeTimer >= 0.035f)
+        {
+            if (m_sliderLoopSound && !m_offlineClock)
+            {
+                ma_sound_stop(m_sliderLoopSound);
+                ma_sound_seek_to_pcm_frame(m_sliderLoopSound, 0);
+            }
+            m_sliderLoopFadingOut = false;
+            m_sliderLoopFadeTimer = 0.0f;
+        }
+    }
+
     if (m_fadingOut)
     {
         m_fadeTimer += dt;
@@ -720,7 +834,7 @@ void AudioManager::CacheSFX(const std::string& path, bool isUi)
     m_sfxCache.emplace(path, voices);
 }
 
-void AudioManager::PlaySFXInternal(const std::string& path, bool isUiSfx, bool allowHumanize)
+void AudioManager::PlaySFXInternal(const std::string& path, bool isUiSfx, bool allowHumanize, float pan)
 {
     if (!m_initialized || !m_engine || path.empty())
         return;
@@ -791,10 +905,19 @@ void AudioManager::PlaySFXInternal(const std::string& path, bool isUiSfx, bool a
         }
     }
 
+    float effectivePan = 0.0f;
+    if (!isUiSfx && std::isfinite(pan) &&
+        sakura::core::Config::GetInstance().Get<bool>(
+            std::string(sakura::core::ConfigKeys::kSpatialHitsounds), true))
+    {
+        effectivePan = std::clamp(pan, -1.0f, 1.0f);
+    }
+
     if (!m_offlineClock)
     {
         ma_sound_stop(chosen->sound);
         ma_sound_seek_to_pcm_frame(chosen->sound, 0);
+        ma_sound_set_pan(chosen->sound, effectivePan);
         ma_sound_set_pitch(chosen->sound, pitch);
         ma_sound_set_volume(chosen->sound, std::clamp(gain, 0.0f, 1.0f));
         ma_sound_set_fade_in_milliseconds(chosen->sound, 0.0f, 1.0f, stoleActive ? 3 : 1);
@@ -852,8 +975,28 @@ void AudioManager::ApplyMusicVolume()
     for (auto& deck : m_decks)
     {
         if (deck.sound)
-            ma_sound_set_volume(deck.sound, m_musicVolume);
+            ma_sound_set_volume(deck.sound, std::max(0.0f, m_musicVolume * deck.loudnessGain));
     }
+}
+
+float AudioManager::GetActiveTrackLoudnessGain() const noexcept
+{
+    const auto& active = m_decks[static_cast<std::size_t>(m_activeDeck)];
+    if (!active.sound && active.path.empty())
+        return 1.0f;
+    return active.loudnessGain;
+}
+
+void AudioManager::RefreshLoudnessNormalization()
+{
+    for (auto& deck : m_decks)
+    {
+        if (deck.sound || !deck.path.empty())
+            deck.loudnessGain = ResolveTrackLoudnessGain(deck.path);
+        else
+            deck.loudnessGain = 1.0f;
+    }
+    ApplyMusicVolume();
 }
 
 void AudioManager::ApplySfxVolumes()
@@ -927,10 +1070,54 @@ void AudioManager::SetPlaybackSpeed(float speed)
     }
 }
 
+bool AudioManager::EnsureSliderLoopSound()
+{
+    if (m_sliderLoopSound)
+        return true;
+    if (!m_initialized || !m_engine || !m_sfxGroup || m_sliderLoopPath.empty())
+        return false;
+    std::error_code ec;
+    if (!std::filesystem::exists(m_sliderLoopPath, ec))
+        return false;
+
+    auto* snd = new ma_sound();
+    if (ma_sound_init_from_file(
+            m_engine,
+            m_sliderLoopPath.c_str(),
+            MA_SOUND_FLAG_DECODE | MA_SOUND_FLAG_NO_SPATIALIZATION,
+            m_sfxGroup,
+            nullptr,
+            snd) != MA_SUCCESS)
+    {
+        delete snd;
+        return false;
+    }
+    ma_sound_set_looping(snd, MA_TRUE);
+    m_sliderLoopSound = snd;
+    return true;
+}
+
+void AudioManager::CleanupSliderLoopSound()
+{
+    if (m_sliderLoopSound)
+    {
+        if (!m_offlineClock)
+            ma_sound_stop(m_sliderLoopSound);
+        ma_sound_uninit(m_sliderLoopSound);
+        delete m_sliderLoopSound;
+        m_sliderLoopSound = nullptr;
+    }
+    m_sliderLoopTracking  = false;
+    m_sliderLoopFadingOut = false;
+    m_sliderLoopFadeTimer = 0.0f;
+}
+
 bool AudioManager::LoadHitsoundSet(std::string_view name)
 {
-    const std::string cacheRoot   = sakura::core::Paths::User("cache/sfx-v5");
-    const std::string defaultBase = sakura::core::Paths::User("cache/sfx-v5/default/");
+    CleanupSliderLoopSound();
+
+    const std::string cacheRoot   = sakura::core::Paths::User("cache/sfx-v6");
+    const std::string defaultBase = sakura::core::Paths::User("cache/sfx-v6/default/");
     SfxGenerator::GenerateDefaults(cacheRoot);
 
     const std::string requestedName(name);
@@ -942,7 +1129,7 @@ bool AudioManager::LoadHitsoundSet(std::string_view name)
         if (std::filesystem::is_directory(std::filesystem::path(cacheRoot) / requestedName, ec))
         {
             useRequestedDir = true;
-            requestedBase   = sakura::core::Paths::User("cache/sfx-v5/" + requestedName + "/");
+            requestedBase   = sakura::core::Paths::User("cache/sfx-v6/" + requestedName + "/");
         }
     }
     m_hitsoundSetName = useRequestedDir ? requestedName : "default";
@@ -963,18 +1150,20 @@ bool AudioManager::LoadHitsoundSet(std::string_view name)
         return defaultBase + std::string(fileName);
     };
 
-    m_hitsoundPaths[static_cast<int>(HitsoundType::Tap)]          = resolveWavPath("tap.wav");
-    m_hitsoundPaths[static_cast<int>(HitsoundType::HoldStart)]    = resolveWavPath("hold_start.wav");
-    m_hitsoundPaths[static_cast<int>(HitsoundType::HoldTick)]     = resolveWavPath("hold_tick.wav");
-    m_hitsoundPaths[static_cast<int>(HitsoundType::HoldEnd)]      = resolveWavPath("hold_end.wav");
-    m_hitsoundPaths[static_cast<int>(HitsoundType::ThumbBar)]     = resolveWavPath("thumb_bar.wav");
-    m_hitsoundPaths[static_cast<int>(HitsoundType::Circle)]       = resolveWavPath("circle.wav");
-    m_hitsoundPaths[static_cast<int>(HitsoundType::SliderStart)]  = resolveWavPath("slider_start.wav");
-    m_hitsoundPaths[static_cast<int>(HitsoundType::SliderTick)]   = resolveWavPath("slider_tick.wav");
-    m_hitsoundPaths[static_cast<int>(HitsoundType::LinkChord)]    = resolveWavPath("link_chord.wav");
-    m_hitsoundPaths[static_cast<int>(HitsoundType::SynergyBurst)] = resolveWavPath("synergy_burst.wav");
-    m_hitsoundPaths[static_cast<int>(HitsoundType::FeverTrigger)] = resolveWavPath("fever_trigger.wav");
-    m_hitsoundPaths[static_cast<int>(HitsoundType::ComboBreak)]   = resolveWavPath("combo_break.wav");
+    m_hitsoundPaths[static_cast<std::size_t>(HitsoundType::Tap)]            = resolveWavPath("tap.wav");
+    m_hitsoundPaths[static_cast<std::size_t>(HitsoundType::HoldStart)]      = resolveWavPath("hold_start.wav");
+    m_hitsoundPaths[static_cast<std::size_t>(HitsoundType::HoldTick)]       = resolveWavPath("hold_tick.wav");
+    m_hitsoundPaths[static_cast<std::size_t>(HitsoundType::HoldEnd)]        = resolveWavPath("hold_end.wav");
+    m_hitsoundPaths[static_cast<std::size_t>(HitsoundType::ThumbBar)]       = resolveWavPath("thumb_bar.wav");
+    m_hitsoundPaths[static_cast<std::size_t>(HitsoundType::Circle)]         = resolveWavPath("circle.wav");
+    m_hitsoundPaths[static_cast<std::size_t>(HitsoundType::SliderStart)]    = resolveWavPath("slider_start.wav");
+    m_hitsoundPaths[static_cast<std::size_t>(HitsoundType::SliderTick)]     = resolveWavPath("slider_tick.wav");
+    m_hitsoundPaths[static_cast<std::size_t>(HitsoundType::LinkChord)]      = resolveWavPath("link_chord.wav");
+    m_hitsoundPaths[static_cast<std::size_t>(HitsoundType::SynergyBurst)]   = resolveWavPath("synergy_burst.wav");
+    m_hitsoundPaths[static_cast<std::size_t>(HitsoundType::FeverTrigger)]   = resolveWavPath("fever_trigger.wav");
+    m_hitsoundPaths[static_cast<std::size_t>(HitsoundType::ComboBreak)]     = resolveWavPath("combo_break.wav");
+    m_hitsoundPaths[static_cast<std::size_t>(HitsoundType::ComboMilestone)] = resolveWavPath("combo_milestone.wav");
+    m_sliderLoopPath = resolveWavPath("slider_loop.wav");
 
     m_judgeSFXPaths[0] = resolveWavPath("perfect.wav");
     m_judgeSFXPaths[1] = resolveWavPath("great.wav");
@@ -982,23 +1171,42 @@ bool AudioManager::LoadHitsoundSet(std::string_view name)
     m_judgeSFXPaths[3] = resolveWavPath("bad.wav");
     m_judgeSFXPaths[4] = resolveWavPath("miss.wav");
 
-    const std::string ui = sakura::core::Paths::User("cache/sfx-v5/ui/");
-    m_uiSFXPaths[static_cast<int>(UISFXType::ButtonHover)]     = ui + "button_hover.wav";
-    m_uiSFXPaths[static_cast<int>(UISFXType::ButtonClick)]     = ui + "button_click.wav";
-    m_uiSFXPaths[static_cast<int>(UISFXType::Transition)]      = ui + "transition.wav";
-    m_uiSFXPaths[static_cast<int>(UISFXType::ResultScore)]     = ui + "result_score.wav";
-    m_uiSFXPaths[static_cast<int>(UISFXType::ResultGrade)]     = ui + "result_grade.wav";
-    m_uiSFXPaths[static_cast<int>(UISFXType::Toast)]           = ui + "toast.wav";
-    m_uiSFXPaths[static_cast<int>(UISFXType::CalibrationBeat)] = ui + "calibration_beat.wav";
-    m_uiSFXPaths[static_cast<int>(UISFXType::CalibrationHit)]  = ui + "calibration_hit.wav";
+    const std::string ui = sakura::core::Paths::User("cache/sfx-v6/ui/");
+    m_uiSFXPaths[static_cast<std::size_t>(UISFXType::ButtonHover)]     = ui + "button_hover.wav";
+    m_uiSFXPaths[static_cast<std::size_t>(UISFXType::ButtonClick)]     = ui + "button_click.wav";
+    m_uiSFXPaths[static_cast<std::size_t>(UISFXType::Transition)]      = ui + "transition.wav";
+    m_uiSFXPaths[static_cast<std::size_t>(UISFXType::ResultScore)]     = ui + "result_score.wav";
+    m_uiSFXPaths[static_cast<std::size_t>(UISFXType::ResultGrade)]     = ui + "result_grade.wav";
+    m_uiSFXPaths[static_cast<std::size_t>(UISFXType::Toast)]           = ui + "toast.wav";
+    m_uiSFXPaths[static_cast<std::size_t>(UISFXType::CalibrationBeat)] = ui + "calibration_beat.wav";
+    m_uiSFXPaths[static_cast<std::size_t>(UISFXType::CalibrationHit)]  = ui + "calibration_hit.wav";
+    m_uiSFXPaths[static_cast<std::size_t>(UISFXType::DrawerSlide)]     = ui + "drawer_slide.wav";
+    m_uiSFXPaths[static_cast<std::size_t>(UISFXType::TabSwitch)]       = ui + "tab_switch.wav";
+    m_uiSFXPaths[static_cast<std::size_t>(UISFXType::RouletteTick)]    = ui + "roulette_tick.wav";
+    m_uiSFXPaths[static_cast<std::size_t>(UISFXType::RankPromote)]     = ui + "rank_promote.wav";
 
     for (const auto& p : m_hitsoundPaths) CacheSFX(p, false);
     for (const auto& p : m_judgeSFXPaths) CacheSFX(p, false);
     for (const auto& p : m_uiSFXPaths)    CacheSFX(p, true);
+    EnsureSliderLoopSound();
     return true;
 }
 
-void AudioManager::PlayHitsound(HitsoundType type)
+float AudioManager::ComputeKeyboardLanePan(int lane)
+{
+    const bool spatial = sakura::core::Config::GetInstance().Get<bool>(
+        std::string(sakura::core::ConfigKeys::kSpatialHitsounds), true);
+    return SfxGenerator::ComputeKeyboardLanePan(lane, spatial);
+}
+
+float AudioManager::ComputeMouseHitPan(float normX)
+{
+    const bool spatial = sakura::core::Config::GetInstance().Get<bool>(
+        std::string(sakura::core::ConfigKeys::kSpatialHitsounds), true);
+    return SfxGenerator::ComputeMouseHitPan(normX, spatial);
+}
+
+void AudioManager::PlayHitsoundSpatial(HitsoundType type, float pan)
 {
     if (!sakura::core::Config::GetInstance().Get<bool>("audio.hitsounds_enabled", true) || !m_initialized)
         return;
@@ -1006,9 +1214,98 @@ void AudioManager::PlayHitsound(HitsoundType type)
     if (idx < 0 || idx >= static_cast<int>(HitsoundType::Count))
         return;
     const auto& path = m_hitsoundPaths[static_cast<std::size_t>(idx)];
-    const bool allowHumanize = (type != HitsoundType::FeverTrigger && type != HitsoundType::ComboBreak);
+    const bool allowHumanize = (type != HitsoundType::FeverTrigger &&
+                                type != HitsoundType::ComboBreak &&
+                                type != HitsoundType::ComboMilestone);
     if (!path.empty())
-        PlaySFXInternal(path, false, allowHumanize);
+        PlaySFXInternal(path, false, allowHumanize, pan);
+}
+
+void AudioManager::PlayHitsound(HitsoundType type)
+{
+    PlayHitsoundSpatial(type, 0.0f);
+}
+
+void AudioManager::PlayComboMilestone()
+{
+    PlayHitsoundSpatial(HitsoundType::ComboMilestone, 0.0f);
+}
+
+void AudioManager::UpdateSliderLoop(bool trackingActive, float normX, float normSpeed)
+{
+    if (!m_initialized || !m_engine)
+        return;
+    if (!sakura::core::Config::GetInstance().Get<bool>("audio.hitsounds_enabled", true))
+    {
+        if (m_sliderLoopTracking || m_sliderLoopFadingOut)
+            StopSliderLoopImmediate();
+        return;
+    }
+
+    if (trackingActive)
+    {
+        if (!EnsureSliderLoopSound())
+            return;
+
+        const float clampedX     = std::clamp(std::isfinite(normX) ? normX : 0.5f, 0.0f, 1.0f);
+        const float clampedSpeed = std::clamp(std::isfinite(normSpeed) ? normSpeed : 0.0f, 0.0f, 1.0f);
+        const float pan          = ComputeMouseHitPan(clampedX);
+        const float pitch        = 0.96f + 0.20f * clampedSpeed;
+        const float gain         = 0.52f + 0.36f * clampedSpeed;
+
+        if (!m_offlineClock)
+        {
+            ma_sound_set_pan(m_sliderLoopSound, pan);
+            ma_sound_set_pitch(m_sliderLoopSound, pitch);
+            ma_sound_set_volume(m_sliderLoopSound, gain);
+            if (!m_sliderLoopTracking)
+            {
+                if (m_sliderLoopFadingOut && ma_sound_is_playing(m_sliderLoopSound) == MA_TRUE)
+                {
+                    ma_sound_set_fade_in_milliseconds(m_sliderLoopSound, -1.0f, 1.0f, 15);
+                }
+                else
+                {
+                    ma_sound_seek_to_pcm_frame(m_sliderLoopSound, 0);
+                    ma_sound_set_fade_in_milliseconds(m_sliderLoopSound, 0.0f, 1.0f, 15);
+                    ma_sound_start(m_sliderLoopSound);
+                }
+            }
+        }
+        m_sliderLoopTracking  = true;
+        m_sliderLoopFadingOut = false;
+        m_sliderLoopFadeTimer = 0.0f;
+        return;
+    }
+
+    if (m_sliderLoopTracking)
+    {
+        m_sliderLoopTracking = false;
+        if (m_sliderLoopSound && !m_offlineClock && ma_sound_is_playing(m_sliderLoopSound) == MA_TRUE)
+        {
+            ma_sound_set_fade_in_milliseconds(m_sliderLoopSound, -1.0f, 0.0f, 35);
+            m_sliderLoopFadingOut = true;
+            m_sliderLoopFadeTimer = 0.0f;
+        }
+        else
+        {
+            m_sliderLoopFadingOut = false;
+            m_sliderLoopFadeTimer = 0.0f;
+        }
+    }
+}
+
+void AudioManager::StopSliderLoopImmediate()
+{
+    if (m_sliderLoopSound && !m_offlineClock)
+    {
+        ma_sound_stop(m_sliderLoopSound);
+        ma_sound_seek_to_pcm_frame(m_sliderLoopSound, 0);
+        ma_sound_set_fade_in_milliseconds(m_sliderLoopSound, 1.0f, 1.0f, 0);
+    }
+    m_sliderLoopTracking  = false;
+    m_sliderLoopFadingOut = false;
+    m_sliderLoopFadeTimer = 0.0f;
 }
 
 void AudioManager::PlayHitsoundForNote(sakura::game::NoteType noteType)

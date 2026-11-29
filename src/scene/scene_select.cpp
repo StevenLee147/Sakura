@@ -475,7 +475,11 @@ void SceneSelect::RefreshStartButtonLabel() {
 void SceneSelect::SetRightTab(int tab) {
     const int clamped = std::clamp(tab, 0, 2);
     if (m_rightTab == clamped && !m_rebuild) return;
+    const bool tabChanged = (m_rightTab != clamped);
     m_rightTab = clamped;
+    if (tabChanged && !m_restoringContext) {
+        sakura::audio::AudioManager::GetInstance().PlayUISFX(sakura::audio::UISFXType::TabSwitch);
+    }
     m_showGlobalLeaderboard = (m_rightTab == 1 && m_leaderboardViewMode > 0);
     if (m_rightTab == 1 && m_leaderboardViewMode > 0 && m_selected >= 0) {
         const auto& c = m_charts[m_selected];
@@ -1756,7 +1760,7 @@ void SceneSelect::OnUpdate(float dt) {
                 ? 0
                 : ((static_cast<int>(it - m_visible.begin()) + 1) % static_cast<int>(m_visible.size()));
             Select(m_visible[nextRow]);
-            sakura::audio::AudioManager::GetInstance().PlayUISFX(sakura::audio::UISFXType::ButtonHover);
+            sakura::audio::AudioManager::GetInstance().PlayUISFX(sakura::audio::UISFXType::RouletteTick);
         }
         if (progress >= 1.0f) {
             m_rouletteActive = false;

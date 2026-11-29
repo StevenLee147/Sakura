@@ -455,6 +455,7 @@ void AccountDrawer::UpdateControlLayout()
 
 void AccountDrawer::Open()
 {
+    const bool wasOpen = m_open;
     EnsureControls();
     m_open          = true;
     m_busy          = false;
@@ -474,16 +475,21 @@ void AccountDrawer::Open()
         ? "登录凭据已过期，请重新输入密码验证"
         : "";
     UpdateControlLayout();
+    if (!wasOpen)
+        sakura::audio::AudioManager::GetInstance().PlayUISFX(sakura::audio::UISFXType::DrawerSlide);
 }
 
 void AccountDrawer::Close()
 {
+    const bool wasOpen = m_open;
     m_open          = false;
     m_changePwdMode = false;
     if (m_inputServer)      m_inputServer->SetFocused(false);
     if (m_inputUsername)    m_inputUsername->SetFocused(false);
     if (m_inputPassword)    m_inputPassword->SetFocused(false);
     if (m_inputNewPassword) m_inputNewPassword->SetFocused(false);
+    if (wasOpen && *m_alive)
+        sakura::audio::AudioManager::GetInstance().PlayUISFX(sakura::audio::UISFXType::DrawerSlide);
 }
 
 void AccountDrawer::Toggle()
@@ -688,7 +694,6 @@ bool AccountDrawer::HandleEvent(const SDL_Event& event)
                         m_inputPassword->IsFocused() || (m_inputNewPassword->IsVisible() && m_inputNewPassword->IsFocused());
     if (event.type == SDL_EVENT_KEY_DOWN && event.key.scancode == SDL_SCANCODE_ESCAPE && !typing)
     {
-        sakura::audio::AudioManager::GetInstance().PlayUISFX(sakura::audio::UISFXType::ButtonClick);
         Close();
         return true;
     }

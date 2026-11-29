@@ -37,10 +37,14 @@ enum class UISFXType
     Toast,          // Toast 通知
     CalibrationBeat,// 延迟校准节拍
     CalibrationHit, // 延迟校准按键反馈
+    DrawerSlide,    // 账号抽屉与名片浮层开合
+    TabSwitch,      // 设置页/选歌三标签/竞技场切页
+    RouletteTick,   // 选歌 F2 随机轮盘跳格
+    RankPromote,    // 赛季排位晋升与段位通关
     Count
 };
 
-// ── Hitsound 类型 (v2.4.0: 10 类双区演奏音 + 2 类舞台反馈音) ──────────────────
+// ── Hitsound 类型 (v3.5.0: 双区演奏音 + 舞台反馈音 + 连击里程碑华彩) ───────────
 
 enum class HitsoundType
 {
@@ -56,6 +60,7 @@ enum class HitsoundType
     SynergyBurst,
     FeverTrigger,
     ComboBreak,
+    ComboMilestone,
     Count
 };
 
@@ -177,6 +182,21 @@ public:
 
     // 播放 hitsound（直接指定 HitsoundType）
     void PlayHitsound(HitsoundType type);
+    void PlayHitsoundSpatial(HitsoundType type, float pan);
+
+    static float ComputeKeyboardLanePan(int lane);
+    static float ComputeMouseHitPan(float normX);
+
+    // 连续滑条追踪跟随音效与零爆音释放
+    void UpdateSliderLoop(bool trackingActive, float normX = 0.5f, float normSpeed = 0.0f);
+    void StopSliderLoopImmediate();
+
+    // 连击里程碑风铃华彩
+    void PlayComboMilestone();
+
+    // 全曲库响度自动均衡
+    float GetActiveTrackLoudnessGain() const noexcept;
+    void RefreshLoudnessNormalization();
 
     // 根据 NoteType 自动推断并播放 hitsound
     void PlayHitsoundForNote(sakura::game::NoteType noteType);
@@ -214,6 +234,7 @@ private:
         std::vector<float>         stretchedPcm;
         std::vector<unsigned char> compressedMusic;
         float                      activeStretchRate = 1.0f;
+        float                      loudnessGain      = 1.0f;
         std::string                path;
         double                     loopStartSec      = 0.0;
         double                     loopEndSec        = 0.0;
@@ -222,13 +243,15 @@ private:
         float                      fadeOutDuration   = 0.0f;
     };
 
-    // 更新音乐 ma_sound 的实际音量（master * music）
+    // 更新音乐 ma_sound 的实际音量（master * music * loudnessGain）
     void ApplyMusicVolume();
     void ApplySfxVolumes();
     void ClearDeck(MusicDeck& deck);
     bool InitDeckFromFile(MusicDeck& deck, const std::string& path, bool shouldLoop, double startSec, bool startPaused, int fadeInMs);
     bool RebuildAudioBackend();
-    void PlaySFXInternal(const std::string& path, bool isUiSfx, bool allowHumanize);
+    void PlaySFXInternal(const std::string& path, bool isUiSfx, bool allowHumanize, float pan = 0.0f);
+    bool EnsureSliderLoopSound();
+    void CleanupSliderLoopSound();
 
     ma_context* m_context      = nullptr;
     ma_device*  m_device       = nullptr;
@@ -279,6 +302,11 @@ private:
 
     // Hitsound 文件路径缓存（按类型索引）
     std::string m_hitsoundSetName;
+    std::string m_sliderLoopPath;
+    ma_sound*   m_sliderLoopSound     = nullptr;
+    bool        m_sliderLoopTracking  = false;
+    bool        m_sliderLoopFadingOut = false;
+    float       m_sliderLoopFadeTimer = 0.0f;
     std::array<std::string, static_cast<std::size_t>(HitsoundType::Count)> m_hitsoundPaths;
     std::array<std::string, 5>  m_judgeSFXPaths;   // Perfect/Great/Good/Bad/Miss
     std::array<std::string, static_cast<std::size_t>(UISFXType::Count)> m_uiSFXPaths;

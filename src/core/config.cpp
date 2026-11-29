@@ -73,6 +73,8 @@ void Config::ApplyDefaults()
     setDefault(ConfigKeys::kAudioOutputDevice, std::string("default"));
     setDefault(ConfigKeys::kSfxHumanize, true);
     setDefault(ConfigKeys::kMenuBgmEnabled, true);
+    setDefault(ConfigKeys::kSpatialHitsounds, true);
+    setDefault(ConfigKeys::kAutoLoudnessNorm, true);
     setDefault("graphics.glow", true);
     setDefault("graphics.background_blur", true);
     setDefault("graphics.shake", true);

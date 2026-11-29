@@ -440,9 +440,25 @@ void SceneArena::OnEnter()
         [this]() { CreateRoom(); }, ButtonVariant::Primary, 0.020f);
 
     m_btnTabSeason = MakeBtn({ 0.360f, 0.052f, 0.156f, 0.042f }, "✦ 樱华排位赛", m_font,
-        [this]() { m_arenaTabMode = 0; RefreshSeasonData(); }, ButtonVariant::Primary, 0.0175f);
+        [this]()
+        {
+            if (m_arenaTabMode != 0)
+            {
+                m_arenaTabMode = 0;
+                sakura::audio::AudioManager::GetInstance().PlayUISFX(sakura::audio::UISFXType::TabSwitch);
+            }
+            RefreshSeasonData();
+        }, ButtonVariant::Primary, 0.0175f);
     m_btnTabRooms = MakeBtn({ 0.526f, 0.052f, 0.156f, 0.042f }, "◈ 多人对战房", m_font,
-        [this]() { m_arenaTabMode = 1; RefreshLobby(); }, ButtonVariant::Secondary, 0.0175f);
+        [this]()
+        {
+            if (m_arenaTabMode != 1)
+            {
+                m_arenaTabMode = 1;
+                sakura::audio::AudioManager::GetInstance().PlayUISFX(sakura::audio::UISFXType::TabSwitch);
+            }
+            RefreshLobby();
+        }, ButtonVariant::Secondary, 0.0175f);
     m_btnRefreshSeason = MakeBtn({ 0.790f, 0.798f, 0.150f, 0.048f }, "刷新排位 / F5", m_font,
         [this]() { RefreshSeasonData(); }, ButtonVariant::Secondary, 0.0175f);
     for (int i = 0; i < 3; ++i)
@@ -2582,6 +2598,13 @@ void SceneArena::OnEvent(const SDL_Event& event)
                 return;
             }
             if (event.key.scancode == SDL_SCANCODE_F5) { RefreshSeasonData(); return; }
+            if (event.key.scancode == SDL_SCANCODE_TAB)
+            {
+                m_arenaTabMode = 1;
+                sakura::audio::AudioManager::GetInstance().PlayUISFX(sakura::audio::UISFXType::TabSwitch);
+                RefreshLobby();
+                return;
+            }
         }
         return;
     }
@@ -2667,6 +2690,13 @@ void SceneArena::OnEvent(const SDL_Event& event)
         if (event.key.scancode == SDL_SCANCODE_F5)
         {
             RefreshLobby();
+            return;
+        }
+        if (event.key.scancode == SDL_SCANCODE_TAB)
+        {
+            m_arenaTabMode = 0;
+            sakura::audio::AudioManager::GetInstance().PlayUISFX(sakura::audio::UISFXType::TabSwitch);
+            RefreshSeasonData();
             return;
         }
         if (totalRooms > 0)

@@ -256,6 +256,7 @@ void SceneSettings::OnEnter()
 void SceneSettings::SwitchToTab(int pageIndex)
 {
     const int clampedPage = std::clamp(pageIndex, 0, 5);
+    const bool tabChanged = (clampedPage != m_page) || m_isSearching;
     if (!m_isSearching && m_scrollPanel)
     {
         m_tabScrollOffsets[static_cast<std::size_t>(m_page)] = m_scrollPanel->GetScrollTarget();
@@ -281,6 +282,10 @@ void SceneSettings::SwitchToTab(int pageIndex)
         m_scrollPanel->SetScrollTarget(m_tabScrollOffsets[static_cast<std::size_t>(m_page)], true);
     }
     SyncVisibleLayout();
+    if (tabChanged)
+    {
+        sakura::audio::AudioManager::GetInstance().PlayUISFX(sakura::audio::UISFXType::TabSwitch);
+    }
 }
 
 void SceneSettings::ApplySearchQuery(const std::string& query)
@@ -496,8 +501,17 @@ void SceneSettings::AddToggle(int page, const std::string& title, const std::str
     toggle->SetOnChange([this, key](bool value)
     {
         Config::GetInstance().Set(key, value);
-        if (key == "audio.menu_bgm_enabled")
+        if (key == sakura::core::ConfigKeys::kMenuBgmEnabled)
             sakura::audio::AudioManager::GetInstance().EnsureMenuBgm();
+        if (key == sakura::core::ConfigKeys::kSpatialHitsounds && value)
+        {
+            auto& am = sakura::audio::AudioManager::GetInstance();
+            am.PlayHitsoundSpatial(sakura::audio::HitsoundType::Tap, -0.22f);
+            am.PlayHitsoundSpatial(sakura::audio::HitsoundType::Circle, 0.26f);
+            m_audioPreviewPulse = 1.0f;
+        }
+        if (key == sakura::core::ConfigKeys::kAutoLoudnessNorm)
+            sakura::audio::AudioManager::GetInstance().RefreshLoudnessNormalization();
         if (key == "graphics.reduced_motion" && m_scrollPanel)
             m_scrollPanel->SetReducedMotion(value);
         m_dirty = true;
@@ -676,6 +690,12 @@ void SceneSettings::BuildPages()
         "hitsound pack skin default cyber pure ukiyo soft drum 打击音色 音包 鼓点");
     AddToggle(1, "打击音效与微调", "启用双区打击音及 ±1.5% 防疲劳人性化微变调", "audio.hitsounds_enabled",
         "hitsounds humanize pitch sfx 打击音效 微调 防疲劳");
+    AddToggle(1, "双区立体声像定位", "左手轨道偏左、拇指居中、右手随光标偏右的自然舞台声场",
+        std::string(sakura::core::ConfigKeys::kSpatialHitsounds),
+        "spatial pan stereo 立体声 声像 左右");
+    AddToggle(1, "全曲库响度自动均衡", "按 -14 dBFS 标准自动平衡曲目响度（±6 dB 防削波保护）",
+        std::string(sakura::core::ConfigKeys::kAutoLoudnessNorm),
+        "loudness lufs gain 响度 均衡 音量平衡");
     AddToggle(1, "大厅夜樱环境音", "在主菜单、统计、道场与市场无缝播放夜樱背景乐", "audio.menu_bgm_enabled",
         "menu bgm ambient lobby 大厅 环境音 夜樱 背景乐");
     AddAction(1, "节拍校准", "跟随节拍按空格，测量设备与操作延迟", "开始校准", [this]
@@ -968,6 +988,7 @@ void SceneSettings::OnExit()
         if (savedSkin.empty()) savedSkin = "moonlit_sakura";
         SkinManager::GetInstance().SetActiveSkin(savedSkin);
         SyncAudio();
+        sakura::audio::AudioManager::GetInstance().RefreshLoudnessNormalization();
         sakura::audio::AudioManager::GetInstance().LoadHitsoundSet(Config::GetInstance().Get<std::string>("audio.hitsound", "default"));
     }
 }
@@ -1003,6 +1024,7 @@ void SceneSettings::ShowModal(int kind)
             ResetConfigToDefaultsPreservingAuth(); m_dirty = true; m_modal = 0;
             SkinManager::GetInstance().SetActiveSkin(Config::GetInstance().Get<std::string>("graphics.skin_path", "moonlit_sakura"));
             SyncAudio();
+            sakura::audio::AudioManager::GetInstance().RefreshLoudnessNormalization();
             sakura::audio::AudioManager::GetInstance().LoadHitsoundSet(Config::GetInstance().Get<std::string>("audio.hitsound", "default"));
             BuildPages();
         }
