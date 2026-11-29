@@ -2,7 +2,7 @@
 
 本文档定义了 Copilot 在 **无人值守（Unattended Autopilot）** 模式下连续完成多个版本开发、验证、打包、打标、GitHub Release 发布与线上服同步的标准作业协议。
 
-> **当前战役状态（已发布归档：`v0.8.0-alpha → v3.0.0` 共 19 个版本 ｜ 当前活跃战役：`v3.1.0 → v4.0.0` 共 8 个版本）**：前序规划的 **19 个里程碑版本**（`v0.8.0-alpha`、`v0.8.1-alpha`、`v0.9.0-beta`、`v0.9.1-beta`、`v1.0.0`、`v1.1.0`、`v1.2.0`、`v1.3.0`、`v1.4.0`、`v1.5.0`、`v1.6.0`、`v1.7.0`、`v2.0.0`、`v2.1.0`、`v2.2.0`、`v2.3.0`、`v2.4.0`、`v2.5.0`、`v3.0.0`）已 **100% 完成研发、门禁验证并上线 GitHub Releases 与 `https://steven-lee.tech:233`**；当前活跃战役为 **`v3.1.0 → v4.0.0` 共 8 个里程碑版本**（`v3.1.0`、`v3.2.0`、`v3.3.0`、`v3.4.0`、`v3.5.0`、`v3.6.0`、`v3.7.0`、`v4.0.0`），按本手册协议执行全程零人工介入连续迭代与自动发布。
+> **当前战役状态（全里程碑收官：`v0.8.0-alpha → v4.0.0` 共 27 个版本 ✅ 已完成）**：规划的全部 **27 个里程碑版本**——含前序 `v0.8.0-alpha → v3.0.0` 19 个版本，以及 `v3.1.0 → v4.0.0` 8 个核心升级版本（`v3.1.0` 全域漫游认证保险箱与 60s 宽限窗、`v3.2.0` 原生 WinHTTP WebSocket 实时竞技场与 RTT 徽章、`v3.3.0` 谱面市场封面/试听流媒体与 HTTP Range 断点续传、`v3.4.0` `ScrollPanel` 裁剪滚动 UI 与 Live Hub / 三标签选歌台、`v3.5.0` 48kHz 立体声物理音效 `sfx-v6` 与空间声像/响度归一化、`v3.6.0` 双区玩法模组矩阵与自定义舞台 HUD、`v3.7.0` 关键帧回放剧场与深度结算遥测 v2、`v4.0.0` Atelier 4.0 多级频谱波形工坊 + 可玩性诊断医官 + 4.0 正式版收官）——均已 **✅ 已完成**，按本手册协议实现全程零人工介入连续迭代、门禁验证与双产物自动发布闭环。
 
 ## 一键投喂 Prompt（`v3.1.0 → v4.0.0` 全自动断点续跑）
 
@@ -39,14 +39,14 @@
 | 17 | `v2.4.0` | `stable` (`clear`) | `minor` | `V2_4_LOW_LATENCY_AUDIO_AND_SFX.md` | ✅ 已发布上线（双产物 + SHA256 + `:233`） |
 | 18 | `v2.5.0` | `stable` (`clear`) | `minor` | `V2_5_RIVALS_SOCIAL_AND_POLISH.md` | ✅ 已发布上线（双产物 + SHA256 + `:233`） |
 | 19 | `v3.0.0` | `stable` (`clear`) | `major` | `V3_0_SEASON_RANKED_AND_VOL5.md` | ✅ 已发布上线（双产物 + SHA256 + `:233`） |
-| 20 | `v3.1.0` | `stable` (`clear`) | `minor` | `V3_1_ROAMING_AUTH_AND_SESSION.md` | ⏳ 待发布（双产物 + SHA256 + `:233`） |
-| 21 | `v3.2.0` | `stable` (`clear`) | `minor` | `V3_2_WEBSOCKET_ARENA_AND_PING.md` | ⏳ 待发布（双产物 + SHA256 + `:233`） |
-| 22 | `v3.3.0` | `stable` (`clear`) | `minor` | `V3_3_MARKET_STREAMING_AND_RANGE.md` | ⏳ 待发布（双产物 + SHA256 + `:233`） |
-| 23 | `v3.4.0` | `stable` (`clear`) | `minor` | `V3_4_SCROLL_UI_AND_HUB_POLISH.md` | ⏳ 待发布（双产物 + SHA256 + `:233`） |
-| 24 | `v3.5.0` | `stable` (`clear`) | `minor` | `V3_5_STEREO_MASTER_AUDIO_AND_LOUDNESS.md` | ⏳ 待发布（双产物 + SHA256 + `:233`） |
-| 25 | `v3.6.0` | `stable` (`clear`) | `minor` | `V3_6_GAMEPLAY_MODS_AND_CUSTOM_HUD.md` | ⏳ 待发布（双产物 + SHA256 + `:233`） |
-| 26 | `v3.7.0` | `stable` (`clear`) | `minor` | `V3_7_REPLAY_THEATER_AND_ANALYTICS.md` | ⏳ 待发布（双产物 + SHA256 + `:233`） |
-| 27 | `v4.0.0` | `stable` (`clear`) | `major` | `V4_0_ATELIER_WAVEFORM_AND_RELEASE.md` | ⏳ 待发布（双产物 + SHA256 + `:233`） |
+| 20 | `v3.1.0` | `stable` (`clear`) | `minor` | `V3_1_ROAMING_AUTH_AND_SESSION.md` | ✅ 已完成（双产物 + SHA256 + `:233`） |
+| 21 | `v3.2.0` | `stable` (`clear`) | `minor` | `V3_2_WEBSOCKET_ARENA_AND_PING.md` | ✅ 已完成（双产物 + SHA256 + `:233`） |
+| 22 | `v3.3.0` | `stable` (`clear`) | `minor` | `V3_3_MARKET_STREAMING_AND_RANGE.md` | ✅ 已完成（双产物 + SHA256 + `:233`） |
+| 23 | `v3.4.0` | `stable` (`clear`) | `minor` | `V3_4_SCROLL_UI_AND_HUB_POLISH.md` | ✅ 已完成（双产物 + SHA256 + `:233`） |
+| 24 | `v3.5.0` | `stable` (`clear`) | `minor` | `V3_5_STEREO_MASTER_AUDIO_AND_LOUDNESS.md` | ✅ 已完成（双产物 + SHA256 + `:233`） |
+| 25 | `v3.6.0` | `stable` (`clear`) | `minor` | `V3_6_GAMEPLAY_MODS_AND_CUSTOM_HUD.md` | ✅ 已完成（双产物 + SHA256 + `:233`） |
+| 26 | `v3.7.0` | `stable` (`clear`) | `minor` | `V3_7_REPLAY_THEATER_AND_ANALYTICS.md` | ✅ 已完成（双产物 + SHA256 + `:233`） |
+| 27 | `v4.0.0` | `stable` (`clear`) | `major` | `V4_0_ATELIER_WAVEFORM_AND_RELEASE.md` | ✅ 已完成（双产物 + SHA256 + `:233`） |
 
 ---
 

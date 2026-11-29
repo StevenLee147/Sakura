@@ -11,7 +11,7 @@
 
 #include "core/renderer.h"
 #include "core/resource_manager.h"
-#include "editor_core.h"
+#include "editor/editor_core.h"
 
 #include <SDL3/SDL.h>
 
@@ -26,6 +26,9 @@ public:
 
     void SetFont(sakura::core::FontHandle font) { m_font = font; }
 
+    int  GetApproachMs() const noexcept { return m_approachMs; }
+    void SetApproachMs(int approachMs) noexcept { m_approachMs = (approachMs > 100) ? approachMs : 100; }
+
     void Render     (sakura::core::Renderer& renderer);
     bool HandleEvent(const SDL_Event& event);      // returns true if consumed
 
@@ -39,9 +42,20 @@ private:
     EditorCore& m_core;
     sakura::core::FontHandle m_font = sakura::core::INVALID_HANDLE;
 
+    // 可见接近时间窗半径（毫秒）
+    int m_approachMs = 3000;
+
     // 鼠标悬停位置（放置预览）
     float m_hoverNX = -1.0f;   // 归一化到区域内 [0,1]
     float m_hoverNY = -1.0f;
+
+    // 归一化矩形框选状态 [nx0, nx1] x [ny0, ny1]
+    bool  m_boxSelecting = false;
+    bool  m_boxAdditive  = false;
+    float m_boxStartNX   = 0.0f;
+    float m_boxStartNY   = 0.0f;
+    float m_boxCurrentNX = 0.0f;
+    float m_boxCurrentNY = 0.0f;
 
     // 是否在区域内
     bool IsInArea(float screenX, float screenY) const
@@ -58,6 +72,9 @@ private:
     float ToScreenX(float nx) const { return AREA_X + nx * AREA_W; }
     float ToScreenY(float ny) const { return AREA_Y + ny * AREA_H; }
 
+    int  FindVisibleMouseNote(int curTimeMs, float areaNX, float areaNY) const;
+    void UpdateBoxSelection(bool additive);
+
     // 音符接近圈渲染半径（归一化）
     static constexpr float CIRCLE_R = 0.022f;   // 相对于整个屏幕宽度
 
@@ -65,6 +82,7 @@ private:
     void DrawMouseNotes  (sakura::core::Renderer& renderer);
     void DrawWipSlider   (sakura::core::Renderer& renderer);
     void DrawHoverPreview(sakura::core::Renderer& renderer);
+    void DrawSelectionBox(sakura::core::Renderer& renderer);
 };
 
 } // namespace sakura::editor

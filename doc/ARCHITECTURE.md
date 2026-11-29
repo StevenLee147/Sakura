@@ -1,6 +1,6 @@
-# Sakura-樱 架构设计文档 (v3.0)
+# Sakura-樱 架构设计文档 (v4.0)
 
-> C++20 / SDL3 / miniaudio 低延迟热插拔音频 + WSOLA / DPAPI AuthStore / SQLite3 / WinHTTP 连接池 + TypeScript Hono Online Stack
+> C++20 / SDL3 / 48kHz 立体声物理合成音频 + WSOLA (0.25x~2.0x) + LoudnessAnalyzer / 全域漫游 DPAPI AuthStore / SQLite3 / WinHTTP + 原生 WebSocket + Range 断点续传 + Atelier 4.0 多级频谱波形工坊 + TypeScript Hono Online Stack
 
 ---
 
@@ -9,7 +9,7 @@
 ```
 ┌──────────────────────────────────────────────────────────────┐
 │                          main.cpp                            │
-│         Application Entry / CLI Smoke & Record Runner        │
+│    Application Entry / CLI Smoke, VerifyOnline & Recorder    │
 └──────────────────────────────┬───────────────────────────────┘
                                │
 ┌──────────────────────────────▼───────────────────────────────┐
@@ -18,34 +18,36 @@
 │  │ Window  │ │ Renderer │ │  Input  │ │ Timer / ClockSync │ │
 │  └─────────┘ └──────────┘ └─────────┘ └───────────────────┘ │
 │  ┌─────────────────┐ ┌──────────────┐ ┌───────────────────┐ │
-│  │ ResourceManager │ │ SkinManager  │ │ Updater v2 HotSwap│ │
+│  │ RoamingAuthStore│ │ SkinManager  │ │ Updater v2 + Range│ │
 │  └─────────────────┘ └──────────────┘ └───────────────────┘ │
 └──────────────────────────────┬───────────────────────────────┘
                                │
 ┌──────────────────────────────▼───────────────────────────────┐
 │                    SceneManager (scene/)                     │
-│  Menu / Select / Game / Result / Course / Arena / Market /   │
-│  Stats (B30 Card) / Editor / Tutorial / Calibration / Settings│
+│  Menu(LiveHub) / Select(3-Tab+Mods) / Game(HUD+Theater) /    │
+│  Result(Analytics v2) / Course / Arena(WS) / Market(Range) / │
+│  Stats(B30 Card) / Editor(Atelier 4.0) / Tutorial / Settings │
 └──────────────────────────────┬───────────────────────────────┘
                                │
          ┌─────────────────────┼─────────────────────┐
          ▼                     ▼                     ▼
 ┌────────────────────┐ ┌──────────────┐ ┌────────────────────┐
-│  Game Logic (game/)│ │  UI (ui/)    │ │ Effects (effects/) │
-│ • PlaySession/Judge│ │ • Button/Tab │ │ • Particles/Trails │
-│ • Chart v4 & Lyrics│ │ • ScrollList │ │ • VideoBGA (MP4)   │
-│ • CourseSession    │ │ • TextInput  │ │ • Stage v4 Events  │
-│ • GhostRunner      │ │ • VisualStyle│ │ • Shader / Glow    │
-│ • ChartConverter   │ │ • Toast/Panel│ │ • ScreenShake      │
-│ • PPCalculator B30 │ │              │ │ • Moonlit BG       │
+│ Game & Atelier     │ │  UI (ui/)    │ │ Effects (effects/) │
+│ • PlaySession/Mods │ │ • ScrollPanel│ │ • Particles/Trails │
+│ • ReplayTheater v3 │ │ • TopBar+RTT │ │ • VideoBGA (MP4)   │
+│ • Analytics v2     │ │ • Drawer/Card│ │ • Stage v4 Events  │
+│ • WaveformCache 6M │ │ • Button/Tab │ │ • Shader / Glow    │
+│ • EditorCore+Doctor│ │ • TextInput  │ │ • ScreenShake      │
+│ • Season/Course/PP │ │ • VisualStyle│ │ • Moonlit Parallax │
 └─────────┬──────────┘ └──────────────┘ └────────────────────┘
           │
           ▼
 ┌────────────────────┐ ┌────────────────────┐ ┌──────────────┐
 │   Audio (audio/)   │ │ Data/Zip(data/util)│ │ Net & Server │
-│ • AudioManager     │ │ • SQLite3 Database │ │ • HttpClient │
-│ • WSOLA Stretcher  │ │ • PKZIP + Deflate  │ │ • APIClient  │
-│ • 6x Hitsound SFX  │ │ • FIPS SHA-256/CRC │ │ • Hono Server│
+│ • 48kHz Stereo SFX6│ │ • SQLite3 Database │ │ • Range HTTP │
+│ • Spatial Pan +Loop│ │ • PKZIP + Deflate  │ │ • WinHTTP WS │
+│ • WSOLA 0.25x~2.0x │ │ • FIPS SHA-256/CRC │ │ • APIClient  │
+│ • LoudnessAnalyzer │ │ • AtomicWrite      │ │ • Hono+WSHub │
 └────────────────────┘ └────────────────────┘ └──────────────┘
 ```
 
@@ -423,12 +425,14 @@ CREATE TABLE statistics (
 
 ---
 
-## 6. 在线生态、原子热更新与双模网络架构 (`src/net/` + `src/core/updater.*` + `server/`)
+## 6. 在线生态、实时 WebSocket、断点续传与原子热更新架构 (`src/net/` + `src/core/auth_store.*` + `src/core/updater.*` + `server/`)
 
-- **客户端跨平台传输层 (`src/net/http_client.h/.cpp`)**：抽象纯 C++20 `IHttpTransport` 接口（纳入无 SDL 依赖的 `sakura-game-logic`）。Windows 主程序通过系统原生 `WinHttpTransport` 支持 TLS 1.2/1.3 HTTPS 与流式下载进度回调；Linux CI 与单元测试注入内存 `MockHttpTransport`。
-- **异步 API 客户端 (`src/net/api_client.h/.cpp`)**：后台工作线程执行登录鉴权、防作弊成绩与 `.skr` 回放上报、每日挑战日榜提交、`SceneArena` 多人房间同步、`SceneMarket` `.sakura` 谱面包上传/检索/评分/SHA-256 校验安装及多端幂等云存档同步（`SyncCloudSave`），主线程在 `App::Update` 中通过 `PumpCallbacks()` 安全消费 UI 回调。
-- **Updater v2 原子热替换自更新架构 (`src/core/updater.h/.cpp`)**：解析 GitHub Releases 资产与 `SHA256SUMS.txt`，通过 `DetectInstallMode` 自动识别安装版（存在 `unins000.exe` 时匹配 `-win64-setup.exe`）与免安装便携版（匹配 `-win64.zip`）；后台流式下载至临时暂存目录并校验 FIPS 180-4 SHA-256 摘要，校验通过后由 `BuildHotSwapPowerShellScript` 生成带当前进程 PID 等待锁、核心文件回滚备份及用户存档（`%APPDATA%` / `userdata/`）保护的 PowerShell 原子热替换脚本（或拉起 Inno Setup `/SILENT /CLOSEAPPLICATIONS /RESTARTAPPLICATIONS`）完成无缝自重启。
-- **仓库内建双模服务端 (`server/`)**：基于 Node.js 22 + TypeScript + Hono 构建，内置 `SqliteStorageAdapter`（零外部依赖支持本地与 CI `--verify-online` 实服闭环）与生产持久化接口，提供 PKZIP 内存解包防穿越校验、权威 PP / Sakura Rating 复算、全球排行榜、每日挑战榜、多人对战房间状态机、在线谱面市场与幂等云同步 REST API。
+- **全域漫游认证与启动串行自愈 (`src/core/auth_store.h/.cpp`、`src/net/api_client.h/.cpp`)**：`AuthStore` 支持主存档路径与 `%APPDATA%/Sakura/Sakura/config/auth_session.json` 全域漫游保险箱双路原子写入（单测传入自定义路径时自动物理隔离不触碰宿主机 `%APPDATA%`），使新解压便携版自动无损继承已登录账号与 MRU 槽位；支持 DPAPI/`obf:` 加密记住密码（零明文落盘），配合 `BootstrapSessionAsync` 严格按「单飞 Refresh / 401 静默重登 → 档案刷新 → 离线队列冲刷 → 云存档双向同步」串行自愈，服务端同步提供 `60s` Refresh Token 轮换宽限窗与持久化 `SAKURA_JWT_SECRET`。
+- **流式 HTTP 传输与 `.part + .part.meta` 断点续传器 (`src/net/http_client.h/.cpp`)**：纯 C++20 `IHttpTransport`（编入 `sakura-game-logic`）支持 `onHeaders` / `onChunk` 64 KB 流式分块落盘；`DownloadFileResumable` 维护 `<dest>.part` 与 `<dest>.part.meta` 侧车元数据，断流重连时自动发送 `Range: bytes=N-` 与 `If-Range: <etag>` 拼接 `206 Partial Content`，远端 `ETag` 变更时自动归零防错位重下，并在收尾阶段强制核验 FIPS 180-4 SHA-256 摘要。
+- **原生 WinHTTP WebSocket 全双工实时通道 (`src/net/ws_client.h/.cpp` + `server/src/ws_hub.ts`)**：抽象跨平台 `IWebSocketClient`（Windows 原生 `WinHttpWebSocketClient` 101 升级、UTF-8 分片重组、15s EWMA Ping/Pong `rttMs` 探针与指数退避重连；Linux CI 与单测使用确定性 `MockWebSocketClient`）。服务端在同一 `:233` 端口挂载 `/api/v1/ws` `ArenaWsHub`，实现房间准备/切歌/快捷聊天零延迟广播与赛中 `250ms` 节流实时比分推送，并在 WS 不可用时零中断自动降级回 `sinceRevision` HTTP 轮询；全局 `TopBar` 实时展示 `WS/HTTP · XXms` 网络延迟胶囊。
+- **异步 API 客户端与流媒体谱面市场 (`src/net/api_client.h/.cpp`、`src/scene/scene_market.h/.cpp`)**：支持市场谱面封面磁盘 LRU 缓存（`If-None-Match` -> `304`）、云端 `280ms` 双碟交叉淡入试听流、「一键更新已装谱面」串行续传队列，以及 `SceneEditor` 体检门禁通过后一键打包 `.sakura` 直传或原位覆盖更新工坊谱面。
+- **Updater v2 断点续传与原子热替换自更新 (`src/core/updater.h/.cpp`)**：自动识别安装版（`-win64-setup.exe`）与便携版（`-win64.zip`），复用 `DownloadFileResumable` 断点续传发行包并核验 `SHA256SUMS.txt`，生成带当前进程 PID 等待锁、异常回滚与 `%APPDATA%` / `userdata/` 存档保护的 PowerShell 原子热替换自重启脚本（或拉起 Inno Setup 静默升级）。
+- **仓库内建双模服务端 (`server/`)**：基于 Node.js 22 + TypeScript + Hono 构建，内置 `SqliteStorageAdapter`、PKZIP 安全解包与封面/试听派生提取（含历史包懒加载回填）、HTTP `Range` `206/416` 分片响应、同端口 RFC 6455 WebSocket Hub、60s 令牌轮换宽限期、权威 PP / Sakura Rating 复算、赛季排位、排行榜、每日挑战、多人房间、谱面市场与幂等云同步。
 
 ---
 
@@ -477,18 +481,20 @@ CREATE TABLE statistics (
 
 ---
 
-## 9. 核心扩展与在线生态架构模块表 (v1.1 ~ v2.0)
+## 9. 核心扩展、竞技遥测与制谱工坊架构模块表 (v1.1 ~ v4.0)
 
 | 模块 | 位置 | 职责说明 |
 |------|------|----------|
 | 主题皮肤与打击音管理 (`SkinManager`) | `src/core/skin_manager.h/.cpp` | 纯 C++20 零 SDL 头文件设计；内置 4 套主题色板与 6 套打击音映射，支持扫描用户 `skins/<id>/skin.json` 与 `hitsounds/*.wav` 热切换覆盖 |
 | 樱华道场、日榜与曲单 (`CourseSession` / `SceneCourse`) | `src/game/course.h/.cpp`、`src/scene/scene_course.h/.cpp` | 管理 6 阶段位认定多曲连奏、继承制生命槽（`CourseGauge`）与段位徽章，内置 UTC+8 FNV-1a 确定性每日挑战算法与 `CollectionManager` 命名多曲单并集同步 |
-| 幽灵伴跑与多人竞技 (`GhostRunner` / `SceneArena`) | `src/game/ghost_runner.h/.cpp`、`src/scene/scene_arena.h/.cpp` | `GhostRunner` 基于 `.skr` 回放流提供实时双向分差与幽灵光标伴跑；`SceneArena` 实现在线建房/房间码加入、谱面哈希一致性校验、局内实时名次与赛后多人领奖台 |
+| 幽灵伴跑与实时多人竞技 (`GhostRunner` / `SceneArena` / `IWebSocketClient`) | `src/game/ghost_runner.*`、`src/scene/scene_arena.*`、`src/net/ws_client.*` | `GhostRunner` 基于 `.skr` 回放提供实时分差与幽灵光标伴跑；`SceneArena` 结合 `WinHttpWebSocketClient`（及 `MockWebSocketClient`）与 `/api/v1/ws` 实现全双工房间同步、250ms 比分节流广播、对手分数指数平滑插值与零中断 HTTP 自动回退 |
 | 跨生态谱面转换与原生 Deflate (`ChartConverter` / `InflateRawDeflate`) | `src/game/chart_converter.h/.cpp`、`src/utils/archive.h/.cpp` | 自研零外部依赖 PKZIP Store + RFC 1951 `InflateRawDeflate` 解压与 SHA-256 校验；原生解析 Phira `.pez`（Official / RPE JSON）、osu! `.osz`（Mode 0/3）与 StepMania `.sm`，执行 $\Delta t$ 自适应防重叠布局并转换为双区 Chart v4 |
 | B30/R10 Sakura Rating 与生涯名片 (`PPCalculator` / `SceneStats`) | `src/game/pp_calculator.h/.cpp`、`src/scene/scene_stats.h/.cpp` | 结合小数定数与准度曲线计算 `0.75 * B30 + 0.25 * R10` 综合潜力值（含防退化保护）与五阶星徽；`SceneStats` 提供 5×6 B30 矩阵视图并支持离线渲染导出 `1920×1080` 月夜墨樱生涯名片 PNG |
-| 原子热替换自更新器 (`Updater` v2) | `src/core/updater.h/.cpp` | 自动识别便携版与安装版，后台流式下载 Release 产物并校验 `SHA256SUMS.txt`，生成带 PID 等待锁与回滚保护的 PowerShell 热替换自重启脚本或拉起静默安装升级 |
-| HTTP 传输与在线客户端 (`HttpClient` / `APIClient` / `SceneMarket`) | `src/net/http_client.h/.cpp`、`src/net/api_client.h/.cpp`、`src/scene/scene_market.h/.cpp` | Windows 原生 `WinHttpTransport` + Linux CI `MockHttpTransport`；封装账号通行证、排行榜、在线谱面市场搜索/评分/一键安装、工房直传与幂等云存档同步 |
-| 双模在线服务端 | `server/src/` | Node.js + TypeScript + Hono 后端，支持零配置 SQLite 与生产环境 `https://steven-lee.tech:233` 部署，统一承载双令牌鉴权（`auth_sessions`）、劲敌关系（`user_follows`）、樱华赛季排位（`season_scores`）、排行榜、日榜、多人房间、谱面市场与云同步 |
-| 持久化认证与全局顶栏 (`AuthStore` / `TopBar` / `AccountDrawer`) | `src/core/auth_store.*`、`src/ui/top_bar.*`、`src/ui/account_drawer.*` | DPAPI 加密独立 `auth_session.json`（免疫设置重置）、90 天 Refresh Token 单航班轮换与四态认证机；`SelectContextManager` 确保每次返回选歌页精准恢复末次浏览谱面 |
-| 低延迟双碟音频引擎 (`AudioManager` / `SFXGenerator` v5) | `src/audio/audio_manager.*`、`src/audio/sfx_generator.*` | 支持 128/256/512 帧缓冲档位、播放设备切换与热插拔自动自愈、10 类双区打击音 + 12 路软限幅微淡出混音池、选歌双碟 280ms 交叉淡入与 22s 副歌无缝循环 |
+| 断点续传传输与原子热更新 (`DownloadFileResumable` / `Updater` v2 / `SceneMarket`) | `src/net/http_client.*`、`src/core/updater.*`、`src/scene/scene_market.*` | `.part + .part.meta` HTTP `Range` `206` 断点续传与 ETag 失配重下保护；`SceneMarket` 支持封面/试听磁盘 LRU 缓存、`280ms` 云端交叉淡入预听与已装谱面一键批量更新；`Updater` v2 支持便携版/安装版 SHA-256 校验原子热替换自重启 |
+| 全域漫游认证、串行自愈与全局顶栏 (`AuthStore` / `TopBar` / `AccountDrawer`) | `src/core/auth_store.*`、`src/ui/top_bar.*`、`src/ui/account_drawer.*` | `%APPDATA%` 全域漫游保险箱双路原子写入与便携版自动导入、加密记住登录、`BootstrapSessionAsync` 串行会话自愈与服务端 60s 刷新宽限窗；`TopBar` 常驻渲染 `WS/HTTP · RTT` 网络延迟探针胶囊 |
+| 归一化裁剪栈、平滑滚动与大厅三栏布局 (`ScrollPanel` / `Live Hub` / `SceneSelect`) | `src/core/renderer.*`、`src/ui/scroll_panel.*`、`src/scene/scene_menu.*`、`src/scene/scene_select.*`、`src/scene/scene_settings.*` | `Renderer` 嵌套归一化裁剪栈配合 `ScrollPanel` 弹簧阻尼滚轮、视口裁剪命中与 `RenderOverlays` 下拉浮层无截断通道；驱动设置页跨 6 页实时搜索、主菜单微视差「樱华实时看板」与 `16:9 / 16:10 / 21:9` 零重叠三标签选歌台 |
+| 48kHz 立体声物理音效、空间声像与响度均衡 (`SfxGenerator` v6 / `LoudnessAnalyzer`) | `src/audio/sfx_generator.*`、`src/audio/loudness_analyzer.*`、`src/audio/audio_manager.*` | `48000 Hz` 双声道四级物理/谐波合成（6 套打击音包、连续滤波滑条循环音、连击里程碑华彩与 12 类和风 UI 音效）、双区自然立体声像映射（左手 `[-0.22,+0.08]` / 横梁 `0.0` / 右手 `[+0.02,+0.28]`）及 `-14 dBFS` 防削波响度自动归一化 |
 | 劲敌社交与樱华赛季排位 (`ProfileCardModal` / `SeasonEngine`) | `src/ui/profile_card_modal.*`、`src/game/season.*` | 跨场景玩家 B15 生涯名片弹窗、宿命劲敌互关与 `VS Rival +/-` 分差胶囊；跨平台确定性月度三课题轮换、SP 积分曲线与五阶樱华段位（青铜樱 ～ 极星神乐） |
+| 双区玩法模组与自定义舞台 HUD (`GameplayMods` / `.skr` Replay v3) | `src/game/gameplay_mods.*`、`src/game/play_session.*`、`src/game/replay.*` | 纯 C++20 跨平台模组引擎（`Mirror` 对合镜像、SplitMix32 确定性非恒等 `Random`、`Hidden`/`FadeIn` 遮蔽曲线、`SuddenDeath`/`AllPerfectTrial` 即时熔断）、向下兼容 v1/v2 的 `.skr` Replay v3、四大归一化 HUD 锚点预设与 `S/SS/PB` 实时目标配速条 |
+| 全息回放剧场与深度结算遥测 v2 (`ReplayTheater` / `PerformanceAnalytics`) | `src/game/replay_theater.*`、`src/game/analytics.*`、`src/audio/time_stretcher.*` | `PlaySessionSnapshot` 每 `2000ms` 预索引关键帧实现 $O(1)$ 前后秒跳与 `16ms` 单帧步进，配合 `0.25x～2.0x` WSOLA 锁调变速与 `InputOverlay` 遥测；结算层提供 `±150ms` 散点漂移曲线、五轨准度柱状图、`8×8` 鼠标空间热力图与 `12s` 滑动窗口最弱段落特训定位 |
+| 樱华制谱工坊 Atelier 4.0 波形、批处理与诊断医官 (`WaveformCache` / `EditorCore` / `PlayabilityDoctor`) | `src/editor/waveform_cache.*`、`src/editor/editor_core.*`、`src/editor/editor_command.*`、`src/editor/editor_timeline.*`、`src/editor/editor_mouse_area.*`、`src/scene/scene_editor.*` | 零 SDL 依赖 6 级 MIP（`2ms～64ms`）峰值/RMS 与高低频瞬态分色缓存、首拍 `Offset` 可视化拖拽校准、双区矩形框选与可逆批处理命令链（复制粘贴自动重映射 `linkId`、水平/垂直镜像、时间缩放、同押绑定）、6 规则静态可玩性巡检医官与一键 `.sakura` 工坊发谱/增量覆盖更新 |

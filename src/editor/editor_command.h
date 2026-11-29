@@ -5,11 +5,14 @@
 //
 // 类层级：
 //   EditorCommand (抽象基类)
-//     ├── PlaceNoteCommand    放置键盘音符
-//     ├── DeleteNoteCommand   删除键盘音符
-//     ├── MoveNoteCommand     移动键盘音符（改变 time/lane）
-//     ├── ModifyNoteCommand   修改音符属性（duration/type 等）
-//     └── BatchCommand        批量操作（组合多条命令为一步）
+//     ├── PlaceNoteCommand          放置键盘音符
+//     ├── DeleteNoteCommand         删除键盘音符
+//     ├── MoveNoteCommand           移动键盘音符（改变 time/lane）
+//     ├── ModifyNoteCommand         修改键盘音符属性（支持 time 变更重排）
+//     ├── ModifyMouseNoteCommand    修改鼠标音符属性（支持 time 变更重排）
+//     ├── ReplaceChartNotesCommand  原子替换双区音符集合（批量变换专用）
+//     ├── ModifyOffsetCommand       修改谱面首拍偏移 Offset
+//     └── BatchCommand              批量操作（组合多条命令为一步）
 //
 //   CommandHistory            管理 undo/redo 双端队列，最大保留 200 步
 
@@ -114,6 +117,7 @@ public:
 
 private:
     int                        m_index;
+    int                        m_appliedIndex = -1;
     sakura::game::KeyboardNote m_oldNote;
     sakura::game::KeyboardNote m_newNote;
 };
@@ -170,6 +174,68 @@ public:
 private:
     int                     m_originalIndex;
     sakura::game::MouseNote m_savedNote;
+};
+
+// ─────────────────────────────────────────────────────────────────────────────
+// ModifyMouseNoteCommand — 修改鼠标端音符属性（若 time 改变则保持按时间升序）
+// ─────────────────────────────────────────────────────────────────────────────
+class ModifyMouseNoteCommand final : public EditorCommand
+{
+public:
+    ModifyMouseNoteCommand(int index,
+                           const sakura::game::MouseNote& oldNote,
+                           const sakura::game::MouseNote& newNote);
+
+    void Execute(EditorCore& core) override;
+    void Undo   (EditorCore& core) override;
+    std::string GetDescription() const override;
+
+private:
+    int                     m_index;
+    int                     m_appliedIndex = -1;
+    sakura::game::MouseNote m_oldNote;
+    sakura::game::MouseNote m_newNote;
+};
+
+// ─────────────────────────────────────────────────────────────────────────────
+// ReplaceChartNotesCommand — 双区音符集合原子替换命令（用于批量缩放/镜像/粘贴/连携/删除）
+// ─────────────────────────────────────────────────────────────────────────────
+class ReplaceChartNotesCommand final : public EditorCommand
+{
+public:
+    ReplaceChartNotesCommand(std::vector<sakura::game::KeyboardNote> oldKbNotes,
+                             std::vector<sakura::game::MouseNote>    oldMouseNotes,
+                             std::vector<sakura::game::KeyboardNote> newKbNotes,
+                             std::vector<sakura::game::MouseNote>    newMouseNotes,
+                             std::string description = "批量编辑音符");
+
+    void Execute(EditorCore& core) override;
+    void Undo   (EditorCore& core) override;
+    std::string GetDescription() const override;
+
+private:
+    std::vector<sakura::game::KeyboardNote> m_oldKbNotes;
+    std::vector<sakura::game::MouseNote>    m_oldMouseNotes;
+    std::vector<sakura::game::KeyboardNote> m_newKbNotes;
+    std::vector<sakura::game::MouseNote>    m_newMouseNotes;
+    std::string                             m_description;
+};
+
+// ─────────────────────────────────────────────────────────────────────────────
+// ModifyOffsetCommand — 修改谱面首拍偏移 Offset（毫秒）
+// ─────────────────────────────────────────────────────────────────────────────
+class ModifyOffsetCommand final : public EditorCommand
+{
+public:
+    ModifyOffsetCommand(int oldOffsetMs, int newOffsetMs);
+
+    void Execute(EditorCore& core) override;
+    void Undo   (EditorCore& core) override;
+    std::string GetDescription() const override;
+
+private:
+    int m_oldOffsetMs = 0;
+    int m_newOffsetMs = 0;
 };
 
 // ─────────────────────────────────────────────────────────────────────────────

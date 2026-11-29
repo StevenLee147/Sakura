@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.25)
 
 project(Sakura
-    VERSION 3.7.0
+    VERSION 4.0.0
     DESCRIPTION "Sakura-樱 混合模式音乐节奏游戏"
     LANGUAGES CXX
 )
@@ -199,6 +199,7 @@ if(SAKURA_BUILD_APP)
     )
     target_compile_definitions(${PROJECT_NAME} PRIVATE
         SAKURA_HAS_SPDLOG=$<BOOL:${SAKURA_HAS_SPDLOG}>
+        SAKURA_APP_TARGET=1
     )
 
     # ========================================================================
@@ -290,6 +291,9 @@ if(SAKURA_BUILD_TESTS)
         src/core/skin_manager.cpp
         src/core/updater.cpp
         src/data/database.cpp
+        src/editor/waveform_cache.cpp
+        src/editor/editor_core.cpp
+        src/editor/editor_command.cpp
         src/net/api_client.cpp
         src/net/http_client.cpp
         src/net/offline_queue.cpp

@@ -10,6 +10,7 @@
 #include "loudness_analyzer.h"
 #include "sfx_generator.h"
 #include "time_stretcher.h"
+#include "editor/waveform_cache.h"
 #include "core/config.h"
 #include "core/paths.h"
 #include "core/skin_manager.h"
@@ -137,6 +138,91 @@ LoudnessMetrics DecodeAndAnalyzeLoudnessWithMiniaudio(const std::filesystem::pat
         pcm.data(), pcm.size() / static_cast<std::size_t>(kTargetChannels), kTargetChannels, kTargetSampleRate);
 }
 
+bool DecodePcmFloatWithMiniaudio(const std::filesystem::path& audioPath,
+                                 std::vector<float>& outInterleaved,
+                                 std::size_t& outFrames,
+                                 int& outChannels,
+                                 int& outSampleRate)
+{
+    std::error_code ec;
+    if (audioPath.empty() || !std::filesystem::exists(audioPath, ec) || !std::filesystem::is_regular_file(audioPath, ec))
+        return false;
+
+    constexpr int kTargetChannels   = 2;
+    constexpr int kTargetSampleRate = 48000;
+    ma_decoder_config decCfg = ma_decoder_config_init(
+        ma_format_f32, static_cast<ma_uint32>(kTargetChannels), static_cast<ma_uint32>(kTargetSampleRate));
+
+    std::string ext = audioPath.extension().string();
+    std::transform(ext.begin(), ext.end(), ext.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    const bool isOgg = (ext == ".ogg" || ext == ".oga");
+
+    ma_decoder decoder{};
+    ma_result decRes = MA_ERROR;
+    std::vector<unsigned char> fileBytes;
+
+    auto initFromMemory = [&]() -> ma_result
+    {
+        std::error_code sizeEc;
+        const auto fsz = std::filesystem::file_size(audioPath, sizeEc);
+        if (sizeEc || fsz == 0 || fsz > 256ULL * 1024ULL * 1024ULL)
+            return MA_ERROR;
+        fileBytes.resize(static_cast<std::size_t>(fsz));
+        std::ifstream src(audioPath, std::ios::binary);
+        if (!src.read(reinterpret_cast<char*>(fileBytes.data()), static_cast<std::streamsize>(fsz)))
+            return MA_ERROR;
+        return ma_decoder_init_memory(fileBytes.data(), fileBytes.size(), &decCfg, &decoder);
+    };
+
+    if (isOgg)
+    {
+        decRes = initFromMemory();
+    }
+    else
+    {
+#if defined(_WIN32)
+        decRes = ma_decoder_init_file_w(audioPath.wstring().c_str(), &decCfg, &decoder);
+#else
+        decRes = ma_decoder_init_file(audioPath.string().c_str(), &decCfg, &decoder);
+#endif
+        if (decRes != MA_SUCCESS)
+            decRes = initFromMemory();
+    }
+
+    if (decRes != MA_SUCCESS)
+        return false;
+
+    constexpr std::size_t kChunkFrames = 16384;
+    constexpr std::size_t kMaxSamples  = static_cast<std::size_t>(kTargetSampleRate) * kTargetChannels * 900;
+    std::vector<float> pcm;
+    pcm.reserve(static_cast<std::size_t>(kTargetSampleRate) * kTargetChannels * 60);
+    std::vector<float> chunk(kChunkFrames * kTargetChannels);
+
+    while (pcm.size() < kMaxSamples)
+    {
+        ma_uint64 framesRead = 0;
+        const ma_result readRes = ma_decoder_read_pcm_frames(&decoder, chunk.data(), kChunkFrames, &framesRead);
+        if ((readRes != MA_SUCCESS && readRes != MA_AT_END) || framesRead == 0)
+            break;
+        const std::size_t samplesRead = static_cast<std::size_t>(framesRead) * kTargetChannels;
+        pcm.insert(pcm.end(), chunk.begin(), chunk.begin() + static_cast<std::ptrdiff_t>(samplesRead));
+        if (readRes == MA_AT_END)
+            break;
+    }
+    ma_decoder_uninit(&decoder);
+
+    const std::size_t totalFrames = pcm.size() / static_cast<std::size_t>(kTargetChannels);
+    if (totalFrames == 0)
+        return false;
+
+    outInterleaved = std::move(pcm);
+    outFrames      = totalFrames;
+    outChannels    = kTargetChannels;
+    outSampleRate  = kTargetSampleRate;
+    return true;
+}
+
 float ResolveTrackLoudnessGain(const std::string& path)
 {
     if (path.empty())
@@ -201,6 +287,7 @@ void AudioManager::ClearDeck(MusicDeck& deck)
 bool AudioManager::Initialize()
 {
     LoudnessAnalyzer::SetExternalFileAnalyzer(DecodeAndAnalyzeLoudnessWithMiniaudio);
+    sakura::editor::WaveformCache::SetExternalPcmDecoder(DecodePcmFloatWithMiniaudio);
 
     if (m_initialized)
         return true;

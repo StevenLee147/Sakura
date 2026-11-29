@@ -123,14 +123,14 @@ v4.0.0       (4.0 樱华工房声波精编与正式收官：双声道高精波�
 | v2.4.0 | stable | 低延迟音频管线与打击音效混音 | `miniaudio` 延迟档位控制、输出设备选择与热插拔恢复、10 类 12 路带软限幅打击音效池、选歌双轨交叉淡入淡出与主菜单 BGM | ✅ 已完成 |
 | v2.5.0 | stable | 劲敌社交体系与玩家档案名片 | 服务端 `user_follows` 与个人主页接口、`ProfileCardModal` 档案弹窗、劲敌专属排行榜、选歌劲敌分差徽章、全球 Top 100 Rating 天梯 | ✅ 已完成 |
 | v3.0.0 | stable | 赛季排位天梯与原创曲包 Vol.05 | Season Ranked 赛季排位模式与 SP 段位晋升体系、官方原创曲包 Vol.05（6 首真实 Suno 曲目，最高定数 Lv.15.0）与 3.0 正式版定稿 | ✅ 已完成 |
-| v3.1.0 | stable | 全域漫游认证与会话自愈韧性 | `%APPDATA%` 全域漫游凭据双写与便携版自动导入、`BootstrapSessionAsync` 串行续期/静默重登、服务端 60s 令牌轮换宽限期与持久化 JWT 密钥、清理旧弹窗统一 `AccountDrawer` | ⏳ 待推进 |
-| v3.2.0 | stable | WebSocket 实时竞技场与延迟探针 | `WinHttpWebSocketClient` 与跨平台 `MockWebSocketClient`、服务端同端口 `/api/v1/ws` 实时推送与 250ms 节流比分广播、对手分数平滑插值、HTTP 无感降级与 `TopBar` 实时延迟徽章 | ⏳ 待推进 |
-| v3.3.0 | stable | 谱面市场流式分发与断点续传 | 服务端流式文件读取与 HTTP `Range` / `206 Partial Content` 支持、客户端分片断点续传与 SHA-256 校验、`SceneMarket` 流式下载进度反馈 | ⏳ 待推进 |
-| v3.4.0 | stable | 虚拟化平滑滚动与大厅交互打磨 | 统一惯性滚动与视口裁剪组件、`SceneSelect` / `SceneMarket` / 排行榜列表高帧率滚动优化、在线大厅与导航交互细节精修 | ⏳ 待推进 |
-| v3.5.0 | stable | 立体声母带总线与响度归一化 | 键盘轨道与鼠标空间坐标真立体声声像定位、曲目试听与演奏 LUFS 响度自动归一化、母带动态软限幅与频谱表现升级 | ⏳ 待推进 |
-| v3.6.0 | stable | 玩法模组矩阵与自定义舞台 HUD | Mirror / Random / Hidden / Sudden / Hard 等 Gameplay Mods 体系、模组分数/PP 结算规则与徽章标记、模块化自定义 HUD 布局 | ⏳ 待推进 |
-| v3.7.0 | stable | 回放剧场与高阶判定数据分析 | 时间轴任意拖拽与倍速控制的 Replay Theater、左手轨道偏差直方图与右手点击热力散点、乐段稳定性与失误归因深度报告 | ⏳ 待推进 |
-| v4.0.0 | stable | 工房高阶声波精编与 4.0 正式收官 | `SceneEditor` 高精度音频波形包络渲染与拍点瞬态吸附、多音符批处理工具与谱面质检升级、全量回归压测与 `v4.0.0` 双产物正式发行 | ⏳ 待推进 |
+| v3.1.0 | stable | 全域漫游认证与会话自愈韧性 | `%APPDATA%` 全域漫游凭据双写与便携版自动导入、`BootstrapSessionAsync` 串行续期/静默重登、服务端 60s 令牌轮换宽限期与持久化 JWT 密钥、清理旧弹窗统一 `AccountDrawer` | ✅ 已完成 |
+| v3.2.0 | stable | WebSocket 实时竞技场与延迟探针 | `WinHttpWebSocketClient` 与跨平台 `MockWebSocketClient`、服务端同端口 `/api/v1/ws` 实时推送与 250ms 节流比分广播、对手分数平滑插值、HTTP 无感降级与 `TopBar` 实时延迟徽章 | ✅ 已完成 |
+| v3.3.0 | stable | 谱面市场流式媒体与断点续传 | 服务端封面/试听派生提取与 HTTP `Range` / `206 Partial Content`、客户端 `.part + .part.meta` 断点续传与 SHA-256 校验、`SceneMarket` 磁盘 LRU 缓存/云端预听与已装谱面一键批量更新 | ✅ 已完成 |
+| v3.4.0 | stable | 归一化裁剪滚动与大厅交互精修 | `Renderer` 嵌套裁剪栈与 `ScrollPanel` 弹簧阻尼平滑滚动（含下拉浮层延迟渲染）、`SceneSettings` 跨 6 页实时搜索与视听预览、主菜单「樱华实时看板 (Live Hub)」与三标签零重叠 `SceneSelect` | ✅ 已完成 |
+| v3.5.0 | stable | 48kHz 立体声物理音效与响度均衡 | `48kHz` 双声道四级物理合成 `sfx-v6`（6 套音包 + 滑条循环音 + 12 类和风 UI 音效）、双区空间声像定位、`-14 dBFS` 带峰值防爆顶棚的 `LoudnessAnalyzer` 全曲库响度自动归一化 | ✅ 已完成 |
+| v3.6.0 | stable | 双区玩法模组与自定义舞台 HUD | `Mirror / Random / Hidden / FadeIn / SuddenDeath / AllPerfectTrial` 模组矩阵、`.skr` Replay v3、四大归一化 HUD 锚点预设、实时早晚 `±ms` 色标与 `S/SS/PB` 目标配速条 | ✅ 已完成 |
+| v3.7.0 | stable | 全息回放剧场与深度结算遥测 v2 | 每 `2000ms` 关键帧秒跳与 `0.25x~2.0x` WSOLA 变速的 `ReplayTheater`、`InputOverlay` 遥测、`PerformanceAnalytics` v2（散点漂移曲线、五轨柱状图、`8×8` 热力图与 `12s` 最弱窗口一键特训） | ✅ 已完成 |
+| v4.0.0 | stable | 樱华制谱工坊 Atelier 4.0 与正式收官 | 6 级 MIP 频谱分色波形引擎 `WaveformCache`、首拍 `Offset` 拖拽校准、双区框选可逆批处理、6 规则可玩性诊断医官 `Playability Doctor`、一键发谱工坊与 `v4.0.0` 双产物正式收官 | ✅ 已完成 |
 
 ---
 
@@ -185,6 +185,6 @@ v4.0.0       (4.0 樱华工房声波精编与正式收官：双声道高精波�
 
 ## 当前状态
 
-- **当前版本：** v3.7.0
-- **当前交付：** 游戏内静默流式热更新与原子自重启引擎（`Updater` v2 自动识别安装版/便携版、`SHA256SUMS.txt` 严格摘要校验与 PowerShell / Inno Setup 保档热替换重启）、双区潜力值 **Sakura Rating (B30 + R10)** 星阶体系与 `SceneStats` 5×6 矩阵及 `1920×1080` 月夜墨樱生涯战绩名片 PNG 导出、跨格式双区智能谱面转换引擎（`ChartConverter` 原生支持 Phira `.pez` Official/RPE、osu! `.osz` Mode 0/3、StepMania `.sm` 拖拽与文件选择器一键转双区 Chart v4，内置 RFC 1951 Deflate ZIP 解压）、15 首纯 Suno OGG 官方原创曲库（Vol.02～Vol.04 共 43 张多难度谱面，零合成 WAV 占位曲）、单人 PB/线上回放幽灵对手同屏竞速（`GhostRunner`）、在线多人对战大厅（`SceneArena`）、完整双域协同演奏（Chart v4 舞台演出与双语同步歌词）、`SkinManager` 4 套内置主题皮肤与 6 套打击音包、樱华道场 6 阶段位认定、UTC+8 每日挑战全球日榜、命名多曲单、在线谱面市场（`SceneMarket`）与多端幂等云存档同步。
-- **里程碑状态：** `v0.8.0-alpha` 至 `v3.0.0` 前十九个规划里程碑版本已 100% 完成研发、全链路门禁验证并正式发布上线（GitHub Releases 双产物及官方生产在线服 `https://steven-lee.tech:233` 均已同步运行在 `v3.0.0` 正式版）；下一阶段活跃迭代战役为 `v3.1.0 → v4.0.0` 共八个里程碑版本。
+- **当前版本：** v4.0.0
+- **当前交付：** 樱华制谱工坊 **Atelier 4.0**（6 级 MIP 高低频瞬态分色波形缓存 `WaveformCache`、首拍 `Offset` 可视化拖拽校准、双区矩形框选全可逆批处理、6 规则 `Playability Doctor` 可玩性诊断医官与一键 `.sakura` 打包发布/更新在线工坊）、**全息回放剧场 `ReplayTheater`**（`2000ms` 关键帧瞬时拖拽秒跳、`0.25x～2.0x` WSOLA 锁调变速与 `InputOverlay` 遥测浮层）与**深度结算遥测 `PerformanceAnalytics` v2**（全曲 `±150ms` 散点漂移曲线、五轨准度偏移柱状图、`8×8` 鼠标空间热力图、`12s` 滑动窗口最弱段落一键特训）、**双区玩法模组矩阵**（`Mirror / Random / Hidden / FadeIn / SuddenDeath / AllPerfectTrial` + `.skr` Replay v3）与舞台四锚点自定义 HUD / `S·SS·PB` 实时目标配速条、**48kHz 双声道物理建模音效 `sfx-v6`**（含双区立体声像定位、连续滤波滑条循环音与 `-14 dBFS` `LoudnessAnalyzer` 全曲库响度自动均衡）、`ScrollPanel` 裁剪平滑滚动 UI 与「樱华实时看板 (Live Hub)」/ 三标签零重叠选歌台、**谱面市场封面/试听流媒体与 HTTP `Range` 断点续传**（同步赋能 `Updater` v2 游戏内 SHA-256 原子热更新自重启）、**原生 WinHTTP WebSocket 全双工实时竞技场**（含全局顶栏实时 RTT 延迟徽章与 HTTP 无感降级）、**全域漫游凭据保险箱**（`%APPDATA%` 双写、串行会话自愈与服务端 60s 刷新宽限窗）、**21 首纯 Suno OGG 官方原创曲库（Vol.02～Vol.05 共 61 张多难度谱面，最高定数 Master 15.0）**、樱华赛季排位赛与宿命劲敌社交、樱华道场 6 阶段位认定、UTC+8 每日挑战日榜、Phira `.pez` / osu! `.osz` / StepMania `.sm` 智能双区转换器、B30 + R10 **Sakura Rating** `1920×1080` 生涯名片导出及多端幂等云存档同步。
+- **里程碑状态：** `v0.1` 基线至 `v0.8.0-alpha → v4.0.0` 全部 **27 个规划里程碑版本**（含 `v3.1.0 → v4.0.0` 八大核心升级战役）已 **✅ 已完成**，全面达成双区演奏、视听演出、在线竞技、回放遥测与 Atelier 4.0 专业制谱工坊终态闭环。

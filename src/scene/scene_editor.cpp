@@ -115,15 +115,7 @@ void SceneEditor::OnEnter()
     m_mouseArea.SetFont(m_fontSmall);
     m_preview.SetFont(m_fontSmall);
 
-    // 加载音频波形（若谱面目录中有音乐文件）
-    {
-        const auto& info = m_core.GetChartInfo();
-        if (!info.musicFile.empty() && !info.folderPath.empty())
-        {
-            std::string musicPath = info.folderPath + "/" + info.musicFile;
-            m_timeline.LoadWaveform(musicPath);
-        }
-    }
+    ReloadChartWaveform();
 
     // 初始滚动：让 t=0 在时间轴靠下位置
     m_timeline.CenterOnTime(0);
@@ -188,6 +180,29 @@ void SceneEditor::OnEnter()
             "已添加双语歌词 (" + std::to_string(t) + " ms)",
             sakura::ui::ToastType::Success);
     });
+
+    m_btnDoctor = std::make_unique<sakura::ui::Button>(
+        sakura::core::NormRect{ 0.430f, 0.908f, 0.310f, 0.028f },
+        "体检：检测中...", m_fontSmall, 0.0150f);
+    m_btnDoctor->SetTextAlign(sakura::core::TextAlign::Center);
+    m_btnDoctor->SetTextPadding(0.0f);
+    sakura::ui::VisualStyle::ApplyButton(m_btnDoctor.get(), sakura::ui::ButtonVariant::Secondary);
+    m_btnDoctor->SetOnClick([this]()
+    {
+        RefreshPlayabilityDoctor(true);
+        m_doctorScrollOffset = 0;
+        m_showDoctorOverlay  = !m_showDoctorOverlay;
+    });
+
+    m_btnDoctorClose = std::make_unique<sakura::ui::Button>(
+        sakura::core::NormRect{ 0.42f, 0.752f, 0.16f, 0.046f },
+        "关闭诊断面板", m_fontUI, 0.020f);
+    m_btnDoctorClose->SetTextAlign(sakura::core::TextAlign::Center);
+    sakura::ui::VisualStyle::ApplyButton(m_btnDoctorClose.get(), sakura::ui::ButtonVariant::Secondary);
+    m_btnDoctorClose->SetOnClick([this]() { m_showDoctorOverlay = false; });
+
+    m_showDoctorOverlay = false;
+    RefreshPlayabilityDoctor(true);
     UpdateToolButtons();
 }
 
@@ -458,23 +473,111 @@ void SceneEditor::DoSave()
     }
 }
 
+void SceneEditor::ReloadChartWaveform()
+{
+    m_waveformCache.Clear();
+    const auto& info = m_core.GetChartInfo();
+    if (!info.musicFile.empty() && !info.folderPath.empty())
+    {
+        const std::string musicPath = info.folderPath + "/" + info.musicFile;
+        (void)m_waveformCache.LoadFromAudioFile(musicPath);
+        m_timeline.LoadWaveform(musicPath);
+    }
+    m_timeline.SetWaveformCache(&m_waveformCache);
+}
+
+void SceneEditor::RefreshPlayabilityDoctor(bool force)
+{
+    const int undoCnt = m_core.GetUndoCount();
+    const int redoCnt = m_core.GetRedoCount();
+    const std::size_t noteSum = m_core.GetChartData().keyboardNotes.size()
+                              + m_core.GetChartData().mouseNotes.size();
+    if (!force && undoCnt == m_lastDoctorUndoCount &&
+        redoCnt == m_lastDoctorRedoCount && noteSum == m_lastDoctorNoteSum)
+    {
+        return;
+    }
+    m_lastDoctorUndoCount = undoCnt;
+    m_lastDoctorRedoCount = redoCnt;
+    m_lastDoctorNoteSum   = noteSum;
+    m_doctorIssues        = m_core.DiagnosePlayability();
+
+    if (m_btnDoctor)
+    {
+        int errCount  = 0;
+        int warnCount = 0;
+        for (const auto& iss : m_doctorIssues)
+        {
+            if (iss.severity == sakura::editor::IssueSeverity::Error) ++errCount;
+            else if (iss.severity == sakura::editor::IssueSeverity::Warning) ++warnCount;
+        }
+        m_btnDoctor->SetText("体检：" + std::to_string(errCount) + " 错误 · " + std::to_string(warnCount) + " 警告");
+        sakura::ui::VisualStyle::ApplyButton(
+            m_btnDoctor.get(),
+            errCount > 0 ? sakura::ui::ButtonVariant::Danger
+                         : (warnCount > 0 ? sakura::ui::ButtonVariant::Accent
+                                          : sakura::ui::ButtonVariant::Secondary));
+    }
+}
+
+bool SceneEditor::SyncDifficultyMetadataAndValidate(bool openDoctorOnError)
+{
+    auto& info = m_core.GetChartInfo();
+    const auto& activeData = m_core.GetChartData();
+    if (m_currentDiffIndex >= 0 && m_currentDiffIndex < static_cast<int>(info.difficulties.size()))
+    {
+        auto& d = info.difficulties[m_currentDiffIndex];
+        d.noteCount      = static_cast<int>(activeData.keyboardNotes.size());
+        d.mouseNoteCount = static_cast<int>(activeData.mouseNotes.size());
+        int holds = 0, thumbs = 0, syn = 0;
+        for (const auto& kn : activeData.keyboardNotes)
+        {
+            if (kn.type == sakura::game::NoteType::Hold) ++holds;
+            if (kn.lane == 4) ++thumbs;
+            if (kn.linkId > 0) ++syn;
+        }
+        for (const auto& mn : activeData.mouseNotes)
+        {
+            if (mn.linkId > 0 || mn.requireLane >= 0) ++syn;
+        }
+        d.holdCount    = holds;
+        d.thumbCount   = thumbs;
+        d.synergyCount = syn;
+    }
+    if (!m_core.SaveChart())
+    {
+        sakura::ui::ToastManager::Instance().Show("保存谱面文件失败", sakura::ui::ToastType::Error);
+        return false;
+    }
+    RefreshPlayabilityDoctor(true);
+    const bool hasDoctorErr = std::any_of(m_doctorIssues.begin(), m_doctorIssues.end(),
+        [](const sakura::editor::PlayabilityIssue& i) { return i.severity == sakura::editor::IssueSeverity::Error; });
+    if (hasDoctorErr)
+    {
+        if (openDoctorOnError)
+        {
+            m_doctorScrollOffset = 0;
+            m_showDoctorOverlay  = true;
+        }
+        sakura::ui::ToastManager::Instance().Show(
+            "体检发现结构性错误，请在诊断面板点击定位并修复后再打包发布",
+            sakura::ui::ToastType::Warning, 4.2f);
+        return false;
+    }
+    return true;
+}
+
 void SceneEditor::DoExportSakura()
 {
-    if (m_core.IsDirty())
-    {
-        if (!m_core.SaveChart())
-        {
-            sakura::ui::ToastManager::Instance().Show("导出前保存失败", sakura::ui::ToastType::Error);
-            return;
-        }
-    }
+    if (!SyncDifficultyMetadataAndValidate(true))
+        return;
     const auto& info = m_core.GetChartInfo();
     std::string safeId = info.id.empty() ? "chart" : info.id;
     for (char& c : safeId)
         if (!(std::isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '_')) c = '_';
     const auto outPath = std::filesystem::path(sakura::core::Paths::User("exports")) / (safeId + ".sakura");
     if (sakura::utils::CreateZipArchive(m_core.GetFolderPath(), outPath))
-        sakura::ui::ToastManager::Instance().Show("已导出谱面包：" + outPath.filename().string(), sakura::ui::ToastType::Success, 4.5f);
+        sakura::ui::ToastManager::Instance().Show("已通过体检并导出：" + outPath.filename().string(), sakura::ui::ToastType::Success, 4.5f);
     else
         sakura::ui::ToastManager::Instance().Show(".sakura 谱面包导出失败", sakura::ui::ToastType::Error);
 }
@@ -488,11 +591,8 @@ void SceneEditor::DoPublishMarket()
         sakura::ui::ToastManager::Instance().Show("请先在主菜单右上角登录在线账号后再发布至市场", sakura::ui::ToastType::Info, 3.8f);
         return;
     }
-    if (m_core.IsDirty() && !m_core.SaveChart())
-    {
-        sakura::ui::ToastManager::Instance().Show("发布前保存谱面失败", sakura::ui::ToastType::Error);
+    if (!SyncDifficultyMetadataAndValidate(true))
         return;
-    }
 
     sakura::game::ChartLoader loader;
     const auto& info = m_core.GetChartInfo();
@@ -503,6 +603,13 @@ void SceneEditor::DoPublishMarket()
         if (!data || !loader.ValidateChartData(*data))
         {
             sakura::ui::ToastManager::Instance().Show("谱面数据未通过合法性校验：" + diff.name, sakura::ui::ToastType::Warning, 4.0f);
+            return;
+        }
+        const auto diffIssues = sakura::editor::DiagnoseChartPlayability(*data, info);
+        if (std::any_of(diffIssues.begin(), diffIssues.end(),
+                [](const sakura::editor::PlayabilityIssue& i) { return i.severity == sakura::editor::IssueSeverity::Error; }))
+        {
+            sakura::ui::ToastManager::Instance().Show("难度「" + diff.name + "」存在可玩性体检错误，请先修复", sakura::ui::ToastType::Warning, 4.2f);
             return;
         }
         totalNotes += data->keyboardNotes.size() + data->mouseNotes.size();
@@ -535,7 +642,9 @@ void SceneEditor::DoPublishMarket()
         if (m_btnPublish) m_btnPublish->SetEnabled(true);
         if (res.ok)
         {
-            sakura::ui::ToastManager::Instance().Show("已成功发布至在线谱面市场：" + res.chart.title, sakura::ui::ToastType::Success, 4.2f);
+            sakura::ui::ToastManager::Instance().Show(
+                "已发布至在线工坊：" + res.chart.title + " [#" + res.chart.id + "]",
+                sakura::ui::ToastType::Success, 4.5f);
         }
         else
         {
@@ -566,11 +675,8 @@ void SceneEditor::SwitchDifficulty(int index)
         return;
     }
 
-    // 重新加载波形
-    const auto& info = m_core.GetChartInfo();
-    if (!info.musicFile.empty() && !info.folderPath.empty())
-        m_timeline.LoadWaveform(info.folderPath + "/" + info.musicFile);
-
+    ReloadChartWaveform();
+    RefreshPlayabilityDoctor(true);
     m_timeline.CenterOnTime(0);
     sakura::ui::ToastManager::Instance().Show(
         "已切换到难度: " + diffs[index].name, sakura::ui::ToastType::Info);
@@ -733,11 +839,14 @@ void SceneEditor::OnUpdate(float dt)
 {
     if(m_exitDialog){for(auto& button:m_exitButtons)button->Update(dt);return;}
     if(m_propertyEditing){for(auto& i:m_propertyInputs)i->Update(dt);m_propertyApply->Update(dt);m_propertyCancel->Update(dt);return;}
+    if(m_showDoctorOverlay){if(m_btnDoctorClose)m_btnDoctorClose->Update(dt);return;}
     if(m_btnProperties)m_btnProperties->Update(dt);
     if(m_btnExport)m_btnExport->Update(dt);
     if(m_btnPublish)m_btnPublish->Update(dt);
     if(m_btnAddStageEvent)m_btnAddStageEvent->Update(dt);
     if(m_btnAddLyric)m_btnAddLyric->Update(dt);
+    if(m_btnDoctor)m_btnDoctor->Update(dt);
+    RefreshPlayabilityDoctor(false);
     m_recoveryTimer+=dt;
     if(m_recoveryTimer>=45){
         m_recoveryTimer=0;
@@ -790,6 +899,7 @@ void SceneEditor::OnRender(sakura::core::Renderer& renderer)
     // 5. 底部全曲缩略轴
     RenderOverviewAxis(renderer);
 
+    if (m_showDoctorOverlay) RenderDoctorOverlay(renderer);
     if (m_propertyEditing) RenderProperties(renderer);
     if (m_exitDialog)
     {
@@ -990,16 +1100,111 @@ void SceneEditor::RenderPropertyPanel(sakura::core::Renderer& renderer)
     if (m_btnPublish)       m_btnPublish->Render(renderer);
     if (m_btnAddStageEvent) m_btnAddStageEvent->Render(renderer);
     if (m_btnAddLyric)      m_btnAddLyric->Render(renderer);
+    if (m_btnDoctor)        m_btnDoctor->Render(renderer);
 
-    sakura::ui::VisualStyle::DrawGildedDivider(renderer, 0.435f, 0.735f, 0.910f, 0.45f);
-    renderer.DrawText(m_fontSmall, "1-4 工具  ·  第5轨 SP=拇指轨  ·  Space 播放",
-        px, 0.916f, 0.0135f, palette.textMuted, sakura::core::TextAlign::Center);
-    renderer.DrawText(m_fontSmall, "L 联动  ·  G 协同  ·  B/V 节点  ·  Ctrl+M 镜像",
-        px, 0.934f, 0.0135f, palette.textMuted, sakura::core::TextAlign::Center);
+    sakura::ui::VisualStyle::DrawGildedDivider(renderer, 0.435f, 0.735f, 0.941f, 0.45f);
+    renderer.DrawText(m_fontSmall, "Shift+拖拽 框选  ·  Ctrl+C/V 粘贴  ·  Ctrl+M 镜像",
+        px, 0.946f, 0.0128f, palette.textMuted, sakura::core::TextAlign::Center);
+    renderer.DrawText(m_fontSmall, "Ctrl+[/] 0.5x/2x 缩放  ·  L 双区同押  ·  Alt+拖拽 校准Offset",
+        px, 0.962f, 0.0128f, palette.textMuted, sakura::core::TextAlign::Center);
     renderer.DrawText(m_fontSmall, "Ctrl+Z/Y 撤销重做  ·  Ctrl+S 保存  ·  F5/F8 试玩",
-        px, 0.952f, 0.0135f, palette.textMuted, sakura::core::TextAlign::Center);
-    renderer.DrawText(m_fontSmall, "点击左侧时间尺或右侧全曲轴可快速跳转",
-        px, 0.970f, 0.0135f, palette.textMuted, sakura::core::TextAlign::Center);
+        px, 0.977f, 0.0128f, palette.textMuted, sakura::core::TextAlign::Center);
+}
+
+void SceneEditor::RenderDoctorOverlay(sakura::core::Renderer& renderer)
+{
+    const auto& palette = sakura::core::Theme::GetInstance().Colors();
+    sakura::ui::VisualStyle::DrawScrim(renderer, 0.68f);
+    sakura::ui::VisualStyle::DrawPanel(renderer, { 0.20f, 0.16f, 0.60f, 0.66f }, true, true);
+    renderer.DrawText(m_fontUI, "可玩性诊断医官 · PLAYABILITY DOCTOR",
+        0.50f, 0.188f, 0.028f, palette.text, sakura::core::TextAlign::Center);
+    sakura::ui::VisualStyle::DrawGildedDivider(renderer, 0.24f, 0.76f, 0.232f, 0.75f);
+
+    if (m_doctorIssues.empty())
+    {
+        renderer.DrawText(m_fontUI, "✦ 当前谱面零错误、零警告，完全符合双区人体工学标准！",
+            0.50f, 0.44f, 0.022f, sakura::core::Color{ 142, 238, 192, 255 },
+            sakura::core::TextAlign::Center);
+    }
+    else
+    {
+        constexpr int kVisibleRows = 7;
+        const int total = static_cast<int>(m_doctorIssues.size());
+        const int start = std::clamp(m_doctorScrollOffset, 0, std::max(0, total - kVisibleRows));
+        for (int s = 0; s < kVisibleRows && (start + s) < total; ++s)
+        {
+            const auto& iss = m_doctorIssues[static_cast<std::size_t>(start + s)];
+            const float ry = 0.252f + static_cast<float>(s) * 0.066f;
+            const bool isErr = (iss.severity == sakura::editor::IssueSeverity::Error);
+            const sakura::core::Color tagCol = isErr
+                ? sakura::core::Color{ 255, 118, 138, 255 }
+                : sakura::core::Color{ 250, 212, 138, 255 };
+            sakura::ui::VisualStyle::DrawGlassCard(renderer,
+                { 0.23f, ry, 0.54f, 0.056f },
+                isErr ? sakura::core::Color{ 58, 24, 38, 224 } : sakura::core::Color{ 44, 38, 28, 216 },
+                { 18, 20, 36, 232 }, tagCol, { 120, 130, 175, 60 }, 0.008f, 0.32f);
+            sakura::ui::VisualStyle::DrawBadgePill(renderer,
+                { 0.242f, ry + 0.013f, 0.088f, 0.030f },
+                (isErr ? "ERROR · " : "WARN · ") + std::to_string(iss.timeMs) + "ms",
+                m_fontSmall, 0.0135f, { 22, 24, 42, 220 }, tagCol, tagCol);
+            sakura::ui::VisualStyle::DrawTextFit(renderer, m_fontSmall, iss.message,
+                0.340f, ry + 0.017f, 0.0165f, 0.415f, palette.text);
+        }
+        renderer.DrawText(m_fontSmall,
+            "点击任意诊断条目立即跳转定位播放头   ·   滚轮翻页 (" + std::to_string(total) + " 项)",
+            0.50f, 0.718f, 0.0155f, palette.textDim, sakura::core::TextAlign::Center);
+    }
+    if (m_btnDoctorClose) m_btnDoctorClose->Render(renderer);
+}
+
+bool SceneEditor::HandleDoctorOverlayEvent(const SDL_Event& event)
+{
+    if (!m_showDoctorOverlay) return false;
+    if (event.type == SDL_EVENT_KEY_DOWN && event.key.scancode == SDL_SCANCODE_ESCAPE)
+    {
+        m_showDoctorOverlay = false;
+        return true;
+    }
+    if (event.type == SDL_EVENT_MOUSE_WHEEL && !m_doctorIssues.empty())
+    {
+        const int maxOff = std::max(0, static_cast<int>(m_doctorIssues.size()) - 7);
+        m_doctorScrollOffset = std::clamp(m_doctorScrollOffset - (event.wheel.y > 0 ? 1 : -1), 0, maxOff);
+        return true;
+    }
+    if (m_btnDoctorClose && m_btnDoctorClose->HandleEvent(event))
+        return true;
+    if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN && event.button.button == SDL_BUTTON_LEFT)
+    {
+        SDL_Window* win = SDL_GetWindowFromID(event.button.windowID);
+        int ww = 0, wh = 0;
+        if (win) SDL_GetWindowSize(win, &ww, &wh);
+        if (ww > 0 && wh > 0)
+        {
+            const float nx = event.button.x / static_cast<float>(ww);
+            const float ny = event.button.y / static_cast<float>(wh);
+            if (nx < 0.20f || nx > 0.80f || ny < 0.16f || ny > 0.82f)
+            {
+                m_showDoctorOverlay = false;
+                return true;
+            }
+            const int total = static_cast<int>(m_doctorIssues.size());
+            const int start = std::clamp(m_doctorScrollOffset, 0, std::max(0, total - 7));
+            for (int s = 0; s < 7 && (start + s) < total; ++s)
+            {
+                const float ry = 0.252f + static_cast<float>(s) * 0.066f;
+                if (nx >= 0.23f && nx <= 0.77f && ny >= ry && ny <= ry + 0.056f)
+                {
+                    const int jumpMs = m_doctorIssues[static_cast<std::size_t>(start + s)].timeMs;
+                    m_core.SetCurrentTimeMs(jumpMs);
+                    m_timeline.CenterOnTime(jumpMs);
+                    m_showDoctorOverlay = false;
+                    return true;
+                }
+            }
+        }
+        return true;
+    }
+    return true;
 }
 
 // ── HandleOverviewAxisEvent ─────────────────────────────────────────────────
@@ -1182,6 +1387,9 @@ void SceneEditor::RenderOverviewAxis(sakura::core::Renderer& renderer)
 
 void SceneEditor::OnEvent(const SDL_Event& event)
 {
+    if (HandleDoctorOverlayEvent(event))
+        return;
+
     if(m_propertyEditing){
         if(event.type==SDL_EVENT_KEY_DOWN && event.key.scancode==SDL_SCANCODE_ESCAPE){CloseProperties();return;}
         if(event.type==SDL_EVENT_KEY_DOWN && event.key.scancode==SDL_SCANCODE_TAB){
@@ -1308,40 +1516,77 @@ void SceneEditor::OnEvent(const SDL_Event& event)
             return;
         }
 
-        // Ctrl+A → 全选键盘音符（显示数量）
+        // Ctrl+A → 全选双区音符
         if (m_ctrlHeld && sc == SDL_SCANCODE_A)
         {
-            int cnt = static_cast<int>(m_core.GetChartData().keyboardNotes.size());
+            m_core.SelectAllNotes();
+            const std::size_t totalSel = m_core.GetSelectedKbNotes().size() + m_core.GetSelectedMouseNotes().size();
             sakura::ui::ToastManager::Instance().Show(
-                "已选中 " + std::to_string(cnt) + " 个键盘音符",
+                "已全选 " + std::to_string(totalSel) + " 枚双区音符",
                 sakura::ui::ToastType::Info);
             return;
         }
 
-        // Ctrl+M → 水平镜像所有键盘音符（道 0↔3，1↔2，第5拇指轨保持居中）
-        if (m_ctrlHeld && sc == SDL_SCANCODE_M)
+        // Ctrl+C → 复制选中双区音符
+        if (m_ctrlHeld && !m_shiftHeld && sc == SDL_SCANCODE_C)
         {
-            const auto& notes = m_core.GetChartData().keyboardNotes;
-            if (!notes.empty())
-            {
-                auto batch = std::make_unique<sakura::editor::BatchCommand>("镜像音符");
-                for (int i = 0; i < static_cast<int>(notes.size()); ++i)
-                {
-                    auto newNote = notes[i];
-                    if (newNote.lane >= 0 && newNote.lane <= 3) newNote.lane = 3 - newNote.lane;
-                    batch->Add(std::make_unique<sakura::editor::ModifyNoteCommand>(
-                        i, notes[i], newNote));
-                }
-                m_core.ExecuteCommand(std::move(batch));
-                sakura::ui::ToastManager::Instance().Show(
-                    "所有键盘音符已镜像", sakura::ui::ToastType::Info);
-            }
+            if (m_core.CopySelection())
+                sakura::ui::ToastManager::Instance().Show("已复制选区至工坊剪贴板", sakura::ui::ToastType::Success);
+            else
+                sakura::ui::ToastManager::Instance().Show("请先框选或点选音符后再复制", sakura::ui::ToastType::Info);
             return;
         }
 
-        // L → 将当前游标 (±40ms) 处的键盘音符与鼠标音符绑定/解绑双区联动
+        // Ctrl+V / Ctrl+Shift+V → 节拍/小节吸附粘贴（自动重映射 linkId）
+        if (m_ctrlHeld && sc == SDL_SCANCODE_V)
+        {
+            const int pasted = m_core.PasteSelection(m_shiftHeld);
+            if (pasted > 0)
+                sakura::ui::ToastManager::Instance().Show(
+                    "已粘贴 " + std::to_string(pasted) + " 枚音符" + (m_shiftHeld ? "（小节首拍对齐）" : ""),
+                    sakura::ui::ToastType::Success);
+            else
+                sakura::ui::ToastManager::Instance().Show("剪贴板为空或目标位置存在重叠冲突", sakura::ui::ToastType::Info);
+            return;
+        }
+
+        // Ctrl+M / Ctrl+Shift+M → 选区（或全谱）水平 / 垂直镜像
+        if (m_ctrlHeld && sc == SDL_SCANCODE_M)
+        {
+            if (!m_core.HasAnySelection())
+                m_core.SelectAllNotes();
+            const bool ok = m_shiftHeld ? m_core.MirrorSelectionVertical() : m_core.MirrorSelectionHorizontal();
+            if (ok)
+                sakura::ui::ToastManager::Instance().Show(
+                    m_shiftHeld ? "已完成选区鼠标垂直镜像" : "已完成选区双区水平镜像",
+                    sakura::ui::ToastType::Success);
+            return;
+        }
+
+        // Ctrl+[ / Ctrl+] → 选区时间缩放 0.5x / 2.0x
+        if (m_ctrlHeld && (sc == SDL_SCANCODE_LEFTBRACKET || sc == SDL_SCANCODE_RIGHTBRACKET))
+        {
+            const float factor = (sc == SDL_SCANCODE_LEFTBRACKET) ? 0.5f : 2.0f;
+            if (m_core.ScaleSelectionTime(factor))
+                sakura::ui::ToastManager::Instance().Show(
+                    factor < 1.0f ? "已将选区时间加密缩放 0.5x" : "已将选区时间舒展缩放 2.0x",
+                    sakura::ui::ToastType::Success);
+            else
+                sakura::ui::ToastManager::Instance().Show("请先框选多个音符后再执行时间缩放", sakura::ui::ToastType::Info);
+            return;
+        }
+
+        // L → 优先绑定/解绑当前多选双区同押，无多选时回退游标 ±40ms 绑定
         if (!m_ctrlHeld && sc == SDL_SCANCODE_L)
         {
+            if (!m_core.GetSelectedKbNotes().empty() && !m_core.GetSelectedMouseNotes().empty())
+            {
+                if (m_core.BindSelectionLinkChord())
+                    sakura::ui::ToastManager::Instance().Show("已更新所选双区音符同押联动", sakura::ui::ToastType::Success);
+                else
+                    sakura::ui::ToastManager::Instance().Show("所选键盘与鼠标音符时间差过大，无法绑定同押", sakura::ui::ToastType::Warning);
+                return;
+            }
             auto data = m_core.GetChartData();
             const int t = m_core.GetCurrentTimeMs();
             std::vector<int> kbHits, msHits;
@@ -1355,7 +1600,7 @@ void SceneEditor::OnEvent(const SDL_Event& event)
                 if (std::abs(data.mouseNotes[i].time - t) <= 40) msHits.push_back(i);
             }
             if (kbHits.empty() || msHits.empty()) {
-                sakura::ui::ToastManager::Instance().Show("游标 ±40ms 处需同时存在键盘与鼠标音符才可绑定联动", sakura::ui::ToastType::Info);
+                sakura::ui::ToastManager::Instance().Show("请同时选中键鼠音符或在游标 ±40ms 放置双区音符后按 L", sakura::ui::ToastType::Info);
                 return;
             }
             const bool unlink = data.keyboardNotes[kbHits.front()].linkId > 0;
@@ -1456,25 +1701,15 @@ void SceneEditor::OnEvent(const SDL_Event& event)
             return;
         }
 
-        // Delete → 删除选中音符
-        if (sc == SDL_SCANCODE_DELETE)
+        // Delete / Backspace → 批量删除当前选中的全部双区音符
+        if (sc == SDL_SCANCODE_DELETE || sc == SDL_SCANCODE_BACKSPACE)
         {
-            int sel = m_core.GetSelectedKbNote();
-            if (sel >= 0)
+            if (m_core.HasAnySelection())
             {
-                m_core.DeleteKeyboardNote(sel);
-                m_core.ClearSelection();
+                const int deleted = m_core.DeleteSelection();
                 sakura::ui::ToastManager::Instance().Show(
-                    "已删除选中音符", sakura::ui::ToastType::Info);
-                return;
-            }
-            int msel = m_core.GetSelectedMouseNote();
-            if (msel >= 0)
-            {
-                m_core.DeleteMouseNote(msel);
-                m_core.ClearSelection();
-                sakura::ui::ToastManager::Instance().Show(
-                    "已删除鼠标音符", sakura::ui::ToastType::Info);
+                    "已删除 " + std::to_string(deleted) + " 枚选中音符",
+                    sakura::ui::ToastType::Info);
             }
             return;
         }
@@ -1487,6 +1722,7 @@ void SceneEditor::OnEvent(const SDL_Event& event)
     if(m_btnPublish && m_btnPublish->HandleEvent(event))return;
     if(m_btnAddStageEvent && m_btnAddStageEvent->HandleEvent(event))return;
     if(m_btnAddLyric && m_btnAddLyric->HandleEvent(event))return;
+    if(m_btnDoctor && m_btnDoctor->HandleEvent(event))return;
     if (HandleOverviewAxisEvent(event))
         return;
 

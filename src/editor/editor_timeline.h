@@ -5,7 +5,8 @@
 
 #include "core/renderer.h"
 #include "core/resource_manager.h"
-#include "editor_core.h"
+#include "editor/editor_core.h"
+#include "editor/waveform_cache.h"
 
 #include <SDL3/SDL.h>
 #include <vector>
@@ -32,9 +33,12 @@ public:
     // 返回 true = 事件已被消费，不需要继续传递
     bool HandleEvent(const SDL_Event& event);
 
-    // ── 视图控制 ──────────────────────────────────────────────────────────────
+    // ── 视图与波形控制 ────────────────────────────────────────────────────────
 
-    // 将时间轴滚动到 timeMs 附近（底部显示该时间）
+    void SetWaveformCache(const WaveformCache* cache) noexcept { m_waveformCache = cache; }
+    const WaveformCache* GetWaveformCache() const noexcept { return m_waveformCache; }
+
+    // 将时间轴滚动到 timeMs 居中偏下（靠近播放头黄金视野区）
     void CenterOnTime(int timeMs);
 
     // 缩放时间轴（改变可见时间范围）
@@ -42,8 +46,9 @@ public:
     void ZoomOut();
 
     int GetScrollTimeMs() const { return m_scrollTimeMs; }
+    int GetViewDurationMs() const noexcept { return m_viewDurationMs; }
 
-    // 加载并解析音频波形数据（用于时间轴左侧波形可视化）
+    // 加载并解析音频波形数据（回退兼容接口）
     void LoadWaveform(const std::string& audioPath);
 
     // ── 坐标转换 ──────────────────────────────────────────────────────────────
@@ -110,22 +115,46 @@ private:
     int   m_holdDragLane      = -1;   // 按下的轨道
     float m_holdDragCurrentY  = 0.0f; // 当前鼠标 Y（归一化）
 
+    // ── 首拍 OFFSET 拖拽校准状态 ──────────────────────────────────────────────
+    bool  m_offsetDragging    = false;
+    int   m_dragOrigOffset    = 0;
+    int   m_dragPreviewOffset = 0;
+    float m_offsetDragStartY  = 0.0f;
+    bool  m_offsetHover       = false;
+
+    // ── 键盘矩形框选状态 ──────────────────────────────────────────────────────
+    bool  m_boxSelecting = false;
+    bool  m_boxAdditive  = false;
+    float m_boxStartX    = 0.0f;
+    float m_boxStartY    = 0.0f;
+    float m_boxCurrentX  = 0.0f;
+    float m_boxCurrentY  = 0.0f;
+
     // ── 波形数据 ──────────────────────────────────────────────────────────────
-    // m_waveform[i] = 第 i 个窗口的峰值幅度（归一化到 0~1）
+    const WaveformCache*             m_waveformCache = nullptr;
+    WaveformCache                    m_ownedWaveformCache;
+    mutable std::vector<WaveformBin> m_sampledBins;
+    // m_waveform[i] = 第 i 个窗口的峰值幅度（回退兼容，归一化到 0~1）
     std::vector<float> m_waveform;
     int m_waveformWindowMs = 20;  // 每个窗口覆盖 20ms 音频
 
     sakura::core::FontHandle m_font = sakura::core::INVALID_HANDLE;
 
-    // ── 内部渲染 ──────────────────────────────────────────────────────────────
-    void DrawBackground   (sakura::core::Renderer& renderer);
-    void DrawWaveform     (sakura::core::Renderer& renderer);
-    void DrawGrid         (sakura::core::Renderer& renderer);
-    void DrawLaneDividers (sakura::core::Renderer& renderer);
-    void DrawRuler        (sakura::core::Renderer& renderer);
-    void DrawNotes        (sakura::core::Renderer& renderer);
-    void DrawPlayhead     (sakura::core::Renderer& renderer);
-    void DrawHoverPreview (sakura::core::Renderer& renderer);
+    // ── 内部辅助与渲染 ────────────────────────────────────────────────────────
+    bool IsOnOffsetHandle   (float x, float y) const;
+    void UpdateBoxSelection (bool additive);
+
+    void DrawBackground     (sakura::core::Renderer& renderer);
+    void RenderWaveform     (sakura::core::Renderer& renderer);
+    void DrawWaveform       (sakura::core::Renderer& renderer);
+    void DrawGrid           (sakura::core::Renderer& renderer);
+    void DrawLaneDividers   (sakura::core::Renderer& renderer);
+    void DrawRuler          (sakura::core::Renderer& renderer);
+    void DrawNotes          (sakura::core::Renderer& renderer);
+    void DrawSelectionBox   (sakura::core::Renderer& renderer);
+    void DrawPlayhead       (sakura::core::Renderer& renderer);
+    void DrawOffsetHandle   (sakura::core::Renderer& renderer);
+    void DrawHoverPreview   (sakura::core::Renderer& renderer);
     void DrawHoldDragPreview(sakura::core::Renderer& renderer);
 };
 

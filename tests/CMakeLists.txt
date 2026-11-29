@@ -41,6 +41,7 @@ add_executable(SakuraTests
     test_v350_stereo_sfx_and_loudness.cpp
     test_v360_mods_and_hud.cpp
     test_v370_replay_scrub_and_analytics.cpp
+    test_v400_atelier_waveform_and_batch.cpp
 )
 
 target_compile_definitions(SakuraTests PRIVATE

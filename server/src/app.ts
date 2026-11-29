@@ -312,7 +312,7 @@ function parseScoreSubmission(body: Record<string, unknown>): ScoreSubmission {
 export function createApp(opts: AppOptions): Hono {
   const app = new Hono();
   const { storage, jwtSecret } = opts;
-  const serverVersion = opts.serverVersion || process.env.SAKURA_LATEST_VERSION || "v3.7.0";
+  const serverVersion = opts.serverVersion || process.env.SAKURA_LATEST_VERSION || "v4.0.0";
 
   app.use("*", cors());
 

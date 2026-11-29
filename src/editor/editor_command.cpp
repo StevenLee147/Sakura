@@ -140,13 +140,35 @@ ModifyNoteCommand::ModifyNoteCommand(int index,
 
 void ModifyNoteCommand::Execute(EditorCore& core)
 {
-    core.RawModifyNote(m_index, m_newNote);
-    LOG_TRACE("[Cmd] ModifyNote Execute: idx={}", m_index);
+    if (m_oldNote.time == m_newNote.time)
+    {
+        core.RawModifyNote(m_index, m_newNote);
+        m_appliedIndex = m_index;
+    }
+    else
+    {
+        core.RawRemoveNote(m_index);
+        m_appliedIndex = core.RawAddNote(m_newNote);
+    }
+    LOG_TRACE("[Cmd] ModifyNote Execute: idx={} appliedIdx={}", m_index, m_appliedIndex);
 }
 
 void ModifyNoteCommand::Undo(EditorCore& core)
 {
-    core.RawModifyNote(m_index, m_oldNote);
+    if (m_oldNote.time == m_newNote.time)
+    {
+        core.RawModifyNote(m_index, m_oldNote);
+        m_appliedIndex = -1;
+    }
+    else
+    {
+        if (m_appliedIndex >= 0)
+        {
+            core.RawRemoveNote(m_appliedIndex);
+            m_appliedIndex = -1;
+        }
+        core.RawInsertNoteAt(m_index, m_oldNote);
+    }
     LOG_TRACE("[Cmd] ModifyNote Undo: idx={}", m_index);
 }
 
@@ -247,6 +269,123 @@ std::string DeleteMouseNoteCommand::GetDescription() const
     const char* typeName = (m_savedNote.type == sakura::game::NoteType::Slider) ? "Slider" : "Circle";
     return std::string("删除鼠标音符 ") + typeName
          + " (time=" + std::to_string(m_savedNote.time) + "ms)";
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
+// ModifyMouseNoteCommand
+// ═════════════════════════════════════════════════════════════════════════════
+
+ModifyMouseNoteCommand::ModifyMouseNoteCommand(int index,
+                                               const sakura::game::MouseNote& oldNote,
+                                               const sakura::game::MouseNote& newNote)
+    : m_index(index)
+    , m_oldNote(oldNote)
+    , m_newNote(newNote)
+{
+}
+
+void ModifyMouseNoteCommand::Execute(EditorCore& core)
+{
+    if (m_oldNote.time == m_newNote.time)
+    {
+        core.RawModifyMouseNote(m_index, m_newNote);
+        m_appliedIndex = m_index;
+    }
+    else
+    {
+        core.RawRemoveMouseNote(m_index);
+        m_appliedIndex = core.RawAddMouseNote(m_newNote);
+    }
+    LOG_TRACE("[Cmd] ModifyMouseNote Execute: idx={} appliedIdx={}", m_index, m_appliedIndex);
+}
+
+void ModifyMouseNoteCommand::Undo(EditorCore& core)
+{
+    if (m_oldNote.time == m_newNote.time)
+    {
+        core.RawModifyMouseNote(m_index, m_oldNote);
+        m_appliedIndex = -1;
+    }
+    else
+    {
+        if (m_appliedIndex >= 0)
+        {
+            core.RawRemoveMouseNote(m_appliedIndex);
+            m_appliedIndex = -1;
+        }
+        core.RawInsertMouseNoteAt(m_index, m_oldNote);
+    }
+    LOG_TRACE("[Cmd] ModifyMouseNote Undo: idx={}", m_index);
+}
+
+std::string ModifyMouseNoteCommand::GetDescription() const
+{
+    return "修改鼠标音符 #" + std::to_string(m_index);
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
+// ReplaceChartNotesCommand
+// ═════════════════════════════════════════════════════════════════════════════
+
+ReplaceChartNotesCommand::ReplaceChartNotesCommand(
+    std::vector<sakura::game::KeyboardNote> oldKbNotes,
+    std::vector<sakura::game::MouseNote>    oldMouseNotes,
+    std::vector<sakura::game::KeyboardNote> newKbNotes,
+    std::vector<sakura::game::MouseNote>    newMouseNotes,
+    std::string description)
+    : m_oldKbNotes(std::move(oldKbNotes))
+    , m_oldMouseNotes(std::move(oldMouseNotes))
+    , m_newKbNotes(std::move(newKbNotes))
+    , m_newMouseNotes(std::move(newMouseNotes))
+    , m_description(std::move(description))
+{
+}
+
+void ReplaceChartNotesCommand::Execute(EditorCore& core)
+{
+    core.RawReplaceNotes(m_newKbNotes, m_newMouseNotes);
+    LOG_TRACE("[Cmd] ReplaceChartNotes Execute: {} (kb={}, ms={})",
+              m_description, m_newKbNotes.size(), m_newMouseNotes.size());
+}
+
+void ReplaceChartNotesCommand::Undo(EditorCore& core)
+{
+    core.RawReplaceNotes(m_oldKbNotes, m_oldMouseNotes);
+    LOG_TRACE("[Cmd] ReplaceChartNotes Undo: {} (kb={}, ms={})",
+              m_description, m_oldKbNotes.size(), m_oldMouseNotes.size());
+}
+
+std::string ReplaceChartNotesCommand::GetDescription() const
+{
+    return m_description;
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
+// ModifyOffsetCommand
+// ═════════════════════════════════════════════════════════════════════════════
+
+ModifyOffsetCommand::ModifyOffsetCommand(int oldOffsetMs, int newOffsetMs)
+    : m_oldOffsetMs(oldOffsetMs)
+    , m_newOffsetMs(newOffsetMs)
+{
+}
+
+void ModifyOffsetCommand::Execute(EditorCore& core)
+{
+    core.RawSetOffsetMs(m_newOffsetMs);
+    LOG_TRACE("[Cmd] ModifyOffset Execute: {}ms -> {}ms", m_oldOffsetMs, m_newOffsetMs);
+}
+
+void ModifyOffsetCommand::Undo(EditorCore& core)
+{
+    core.RawSetOffsetMs(m_oldOffsetMs);
+    LOG_TRACE("[Cmd] ModifyOffset Undo: {}ms -> {}ms", m_newOffsetMs, m_oldOffsetMs);
+}
+
+std::string ModifyOffsetCommand::GetDescription() const
+{
+    return "调整首拍偏移 (" + std::to_string(m_oldOffsetMs)
+         + "ms -> " + std::to_string(m_newOffsetMs) + "ms)";
 }
 
 // ═════════════════════════════════════════════════════════════════════════════

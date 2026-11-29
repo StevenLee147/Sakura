@@ -8,8 +8,9 @@
 #include "game/note.h"
 #include "editor/editor_command.h"
 
-#include <string>
 #include <optional>
+#include <string>
+#include <vector>
 
 namespace sakura::editor
 {
@@ -22,6 +23,37 @@ enum class NoteToolType
     Circle = 2,   // 鼠标端圆圈（快捷键 3）
     Slider = 3    // 鼠标端滑条（快捷键 4）
 };
+
+// ── 可玩性诊断医官 (Playability Doctor) ────────────────────────────────────────
+enum class IssueSeverity
+{
+    Info    = 0,
+    Warning = 1,
+    Error   = 2
+};
+
+enum class PlayabilityIssueKind
+{
+    DuplicateNoteOverlap    = 0,
+    ExtremeJackStrain       = 1,
+    MouseOverlapCollision   = 2,
+    ExcessiveCursorVelocity = 3,
+    OutOfSafeBounds         = 4,
+    OrphanLinkId            = 5
+};
+
+struct PlayabilityIssue
+{
+    IssueSeverity        severity   = IssueSeverity::Warning;
+    PlayabilityIssueKind kind       = PlayabilityIssueKind::DuplicateNoteOverlap;
+    int                  timeMs     = 0;
+    bool                 isKeyboard = true;
+    std::string          message;
+};
+
+std::vector<PlayabilityIssue> DiagnoseChartPlayability(
+    const sakura::game::ChartData& chart,
+    const sakura::game::ChartInfo& info = {});
 
 // ── EditorCore ────────────────────────────────────────────────────────────────
 // 单一谱面的编辑状态，不涉及渲染。
@@ -103,9 +135,9 @@ public:
     int FindKeyboardNote(int timeMs, int lane, int toleranceMs = 80) const;
 
     // 选中/取消选中键盘音符
-    void SelectKeyboardNote(int index) { m_selectedKbNote = index; if(index>=0)m_selectedMouseNote=-1; }
-    void ClearSelection()              { m_selectedKbNote = -1; m_selectedMouseNote = -1; }
-    int  GetSelectedKbNote()    const  { return m_selectedKbNote; }
+    void SelectKeyboardNote(int index);
+    void ClearSelection();
+    int  GetSelectedKbNote() const { return m_selectedKbNotes.empty() ? -1 : m_selectedKbNotes.front(); }
 
     // ── 鼠标音符工具 ─────────────────────────────────────────────────────────
 
@@ -121,8 +153,39 @@ public:
     int FindMouseNote(int timeMs, float nx, float ny,
                       int toleranceMs = 80, float toleranceXY = 0.05f) const;
 
-    void SelectMouseNote(int index) { m_selectedMouseNote = index; if(index>=0)m_selectedKbNote=-1; }
-    int  GetSelectedMouseNote() const { return m_selectedMouseNote; }
+    void SelectMouseNote(int index);
+    int  GetSelectedMouseNote() const { return m_selectedMouseNotes.empty() ? -1 : m_selectedMouseNotes.front(); }
+
+    // ── 双区多选与矩形框选 API ───────────────────────────────────────────────
+
+    const std::vector<int>& GetSelectedKbNotes() const noexcept { return m_selectedKbNotes; }
+    const std::vector<int>& GetSelectedMouseNotes() const noexcept { return m_selectedMouseNotes; }
+    bool IsKbNoteSelected(int index) const noexcept;
+    bool IsMouseNoteSelected(int index) const noexcept;
+    void ToggleKeyboardNoteSelection(int index);
+    void ToggleMouseNoteSelection(int index);
+    void SelectKeyboardNotesInBox(int minTimeMs, int maxTimeMs, int minLane, int maxLane, bool additive = false);
+    void SelectMouseNotesInBox(int minTimeMs, int maxTimeMs, float minNX, float maxNX, float minNY, float maxNY, bool additive = false);
+    void SelectAllNotes();
+    bool HasAnySelection() const noexcept { return !m_selectedKbNotes.empty() || !m_selectedMouseNotes.empty(); }
+    int  DeleteSelection();
+
+    // ── 可撤销批处理操作与剪贴板 ─────────────────────────────────────────────
+
+    bool CopySelection();
+    bool HasClipboard() const noexcept;
+    int  PasteSelection(bool snapToMeasure = false);
+    bool MirrorSelectionHorizontal();
+    bool MirrorSelectionVertical();
+    bool ScaleSelectionTime(float factor);
+    bool BindSelectionLinkChord();
+    void SetChartOffsetWithUndo(int newOffsetMs);
+    void RawSetOffsetMs(int offsetMs);
+    void RawReplaceNotes(std::vector<sakura::game::KeyboardNote> kb,
+                         std::vector<sakura::game::MouseNote> ms);
+
+    // ── 可玩性体检便捷入口 ───────────────────────────────────────────────────
+    std::vector<PlayabilityIssue> DiagnosePlayability() const;
 
     // ── Slider 构建 ───────────────────────────────────────────────────────────
 
@@ -201,8 +264,19 @@ private:
 
     int          m_beatSnap         = 4;
     NoteToolType m_noteTool         = NoteToolType::Tap;
-    int          m_selectedKbNote   = -1;
-    int          m_selectedMouseNote = -1;
+    std::vector<int> m_selectedKbNotes;
+    std::vector<int> m_selectedMouseNotes;
+
+    struct EditorClipboard
+    {
+        bool hasData  = false;
+        int  anchorMs = 0;
+        std::vector<sakura::game::KeyboardNote> kbNotes;
+        std::vector<sakura::game::MouseNote>    mouseNotes;
+    };
+    EditorClipboard m_clipboard;
+
+    int QuantizeToMeasure(int timeMs) const;
 
     // Slider 构建状态
     bool m_wipSliderActive = false;

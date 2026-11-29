@@ -3,7 +3,9 @@
 #include "editor_core.h"
 #include "utils/file_io.h"
 #include "game/chart_loader.h"
+#if defined(SAKURA_APP_TARGET)
 #include "audio/audio_manager.h"
+#endif
 #include "utils/logger.h"
 
 #include <nlohmann/json.hpp>
@@ -12,7 +14,10 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <limits>
+#include <map>
 #include <sstream>
+#include <utility>
 
 namespace fs   = std::filesystem;
 using     json = nlohmann::json;
@@ -72,12 +77,16 @@ void EditorCore::NewChart(const std::string& chartId,
     tp.timeSigDenominator = 4;
     m_chartData.timingPoints.push_back(tp);
 
-    m_folderPath      = folderPath;
-    m_diffFile        = diffFile;
-    m_dirty           = false;
-    m_selectedKbNote  = -1;
-    m_currentTimeMs   = 0;
-    m_playing         = false;
+    m_folderPath        = folderPath;
+    m_diffFile          = diffFile;
+    m_dirty             = false;
+    ClearSelection();
+    m_wipSliderActive   = false;
+    m_wipSliderIndex    = -1;
+    m_wipSlider         = {};
+    m_currentTimeMs     = 0;
+    m_playing           = false;
+    m_history.Clear();
 
     LOG_INFO("[EditorCore] 新建谱面: id={} bpm={}", chartId, bpm);
 }
@@ -113,10 +122,10 @@ bool EditorCore::LoadChart(const std::string& folderPath,
     m_folderPath          = folderPath;
     m_diffFile            = difficultyFile;
     m_dirty               = false;
-    m_selectedKbNote      = -1;
-    m_selectedMouseNote   = -1;
+    ClearSelection();
     m_wipSliderActive     = false;
     m_wipSliderIndex      = -1;
+    m_wipSlider           = {};
     m_currentTimeMs       = 0;
     m_playing             = false;
     m_history.Clear();
@@ -442,10 +451,11 @@ bool EditorCore::DeleteKeyboardNote(int index)
     m_history.Execute(std::make_unique<DeleteNoteCommand>(index, savedNote), *this);
     m_dirty = true;
 
-    if (m_selectedKbNote == index)
-        m_selectedKbNote = -1;
-    else if (m_selectedKbNote > index)
-        --m_selectedKbNote;
+    auto it = std::lower_bound(m_selectedKbNotes.begin(), m_selectedKbNotes.end(), index);
+    if (it != m_selectedKbNotes.end() && *it == index)
+        it = m_selectedKbNotes.erase(it);
+    for (; it != m_selectedKbNotes.end(); ++it)
+        --(*it);
 
     return true;
 }
@@ -532,6 +542,7 @@ void EditorCore::SetCurrentTimeMs(int ms)
 {
     m_currentTimeMs = std::max(0, ms);
 
+#if defined(SAKURA_APP_TARGET)
     auto& audio = sakura::audio::AudioManager::GetInstance();
     if (audio.IsPlaying() || audio.IsPaused())
     {
@@ -540,6 +551,7 @@ void EditorCore::SetCurrentTimeMs(int ms)
             static_cast<double>(m_currentTimeMs - m_chartInfo.offset) / 1000.0);
         audio.SetMusicPosition(musicSeconds);
     }
+#endif
 }
 
 void EditorCore::TogglePlayback()
@@ -547,12 +559,15 @@ void EditorCore::TogglePlayback()
     if (m_playing)
     {
         m_playing = false;
+#if defined(SAKURA_APP_TARGET)
         sakura::audio::AudioManager::GetInstance().PauseMusic();
+#endif
         LOG_DEBUG("[EditorCore] 暂停播放 @ {}ms", m_currentTimeMs);
     }
     else
     {
         m_playing = true;
+#if defined(SAKURA_APP_TARGET)
         // 尝试跳转并播放
         auto& audio = sakura::audio::AudioManager::GetInstance();
         double musicSeconds = std::max(
@@ -560,6 +575,7 @@ void EditorCore::TogglePlayback()
             static_cast<double>(m_currentTimeMs - m_chartInfo.offset) / 1000.0);
         audio.SetMusicPosition(musicSeconds);
         audio.ResumeMusic();
+#endif
         LOG_DEBUG("[EditorCore] 开始播放 @ {}ms", m_currentTimeMs);
     }
 }
@@ -569,7 +585,9 @@ void EditorCore::StopPlayback()
     if (m_playing)
     {
         m_playing = false;
+#if defined(SAKURA_APP_TARGET)
         sakura::audio::AudioManager::GetInstance().StopMusic();
+#endif
     }
 }
 
@@ -577,6 +595,7 @@ void EditorCore::Update(float dt)
 {
     if (!m_playing) return;
 
+#if defined(SAKURA_APP_TARGET)
     // 从音频管理器同步当前播放时间
     double posSec = sakura::audio::AudioManager::GetInstance().GetMusicPosition();
     if (posSec >= 0.0)
@@ -589,6 +608,9 @@ void EditorCore::Update(float dt)
         // 音频管理器不可用，手动推进
         m_currentTimeMs += static_cast<int>(dt * 1000.0f);
     }
+#else
+    m_currentTimeMs += static_cast<int>(dt * 1000.0f);
+#endif
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -601,7 +623,7 @@ void EditorCore::Undo()
     std::string desc = m_history.GetUndoDescription();
     m_history.Undo(*this);
     m_dirty = true;
-    m_selectedKbNote = -1;
+    ClearSelection();
     LOG_DEBUG("[EditorCore] Undo: {}", desc);
 }
 
@@ -611,7 +633,7 @@ void EditorCore::Redo()
     std::string desc = m_history.GetRedoDescription();
     m_history.Redo(*this);
     m_dirty = true;
-    m_selectedKbNote = -1;
+    ClearSelection();
     LOG_DEBUG("[EditorCore] Redo: {}", desc);
 }
 
@@ -651,10 +673,11 @@ bool EditorCore::DeleteMouseNote(int index)
     m_history.Execute(std::make_unique<DeleteMouseNoteCommand>(index, savedNote), *this);
     m_dirty = true;
 
-    if (m_selectedMouseNote == index)
-        m_selectedMouseNote = -1;
-    else if (m_selectedMouseNote > index)
-        --m_selectedMouseNote;
+    auto it = std::lower_bound(m_selectedMouseNotes.begin(), m_selectedMouseNotes.end(), index);
+    if (it != m_selectedMouseNotes.end() && *it == index)
+        it = m_selectedMouseNotes.erase(it);
+    for (; it != m_selectedMouseNotes.end(); ++it)
+        --(*it);
 
     return true;
 }
@@ -809,4 +832,943 @@ void EditorCore::AddLyricLine(const sakura::game::LyricLine& line)
     m_dirty = true;
     LOG_DEBUG("[EditorCore] 添加双语歌词: time={} endTime={}", line.time, line.endTime);
 }
+
+// ═════════════════════════════════════════════════════════════════════════════
+// 双区多选与矩形框选
+// ═════════════════════════════════════════════════════════════════════════════
+
+void EditorCore::SelectKeyboardNote(int index)
+{
+    if (index >= 0 && index < static_cast<int>(m_chartData.keyboardNotes.size()))
+    {
+        m_selectedKbNotes = { index };
+        m_selectedMouseNotes.clear();
+    }
+    else
+    {
+        m_selectedKbNotes.clear();
+    }
+}
+
+void EditorCore::SelectMouseNote(int index)
+{
+    if (index >= 0 && index < static_cast<int>(m_chartData.mouseNotes.size()))
+    {
+        m_selectedMouseNotes = { index };
+        m_selectedKbNotes.clear();
+    }
+    else
+    {
+        m_selectedMouseNotes.clear();
+    }
+}
+
+void EditorCore::ClearSelection()
+{
+    m_selectedKbNotes.clear();
+    m_selectedMouseNotes.clear();
+}
+
+bool EditorCore::IsKbNoteSelected(int index) const noexcept
+{
+    return index >= 0 && std::binary_search(m_selectedKbNotes.begin(), m_selectedKbNotes.end(), index);
+}
+
+bool EditorCore::IsMouseNoteSelected(int index) const noexcept
+{
+    return index >= 0 && std::binary_search(m_selectedMouseNotes.begin(), m_selectedMouseNotes.end(), index);
+}
+
+void EditorCore::ToggleKeyboardNoteSelection(int index)
+{
+    if (index < 0 || index >= static_cast<int>(m_chartData.keyboardNotes.size()))
+        return;
+
+    auto it = std::lower_bound(m_selectedKbNotes.begin(), m_selectedKbNotes.end(), index);
+    if (it != m_selectedKbNotes.end() && *it == index)
+        m_selectedKbNotes.erase(it);
+    else
+        m_selectedKbNotes.insert(it, index);
+}
+
+void EditorCore::ToggleMouseNoteSelection(int index)
+{
+    if (index < 0 || index >= static_cast<int>(m_chartData.mouseNotes.size()))
+        return;
+
+    auto it = std::lower_bound(m_selectedMouseNotes.begin(), m_selectedMouseNotes.end(), index);
+    if (it != m_selectedMouseNotes.end() && *it == index)
+        m_selectedMouseNotes.erase(it);
+    else
+        m_selectedMouseNotes.insert(it, index);
+}
+
+void EditorCore::SelectKeyboardNotesInBox(int minTimeMs, int maxTimeMs,
+                                          int minLane, int maxLane,
+                                          bool additive)
+{
+    if (minTimeMs > maxTimeMs) std::swap(minTimeMs, maxTimeMs);
+    if (minLane > maxLane)     std::swap(minLane, maxLane);
+
+    if (!additive)
+        m_selectedKbNotes.clear();
+
+    const auto& notes = m_chartData.keyboardNotes;
+    for (int i = 0; i < static_cast<int>(notes.size()); ++i)
+    {
+        const auto& n = notes[static_cast<size_t>(i)];
+        if (n.lane < minLane || n.lane > maxLane) continue;
+        if (n.time < minTimeMs || n.time > maxTimeMs) continue;
+
+        auto it = std::lower_bound(m_selectedKbNotes.begin(), m_selectedKbNotes.end(), i);
+        if (it == m_selectedKbNotes.end() || *it != i)
+            m_selectedKbNotes.insert(it, i);
+    }
+}
+
+void EditorCore::SelectMouseNotesInBox(int minTimeMs, int maxTimeMs,
+                                       float minNX, float maxNX,
+                                       float minNY, float maxNY,
+                                       bool additive)
+{
+    if (minTimeMs > maxTimeMs) std::swap(minTimeMs, maxTimeMs);
+    if (minNX > maxNX)         std::swap(minNX, maxNX);
+    if (minNY > maxNY)         std::swap(minNY, maxNY);
+
+    if (!additive)
+        m_selectedMouseNotes.clear();
+
+    const auto& notes = m_chartData.mouseNotes;
+    for (int i = 0; i < static_cast<int>(notes.size()); ++i)
+    {
+        const auto& n = notes[static_cast<size_t>(i)];
+        if (n.time < minTimeMs || n.time > maxTimeMs) continue;
+        if (n.x < minNX || n.x > maxNX) continue;
+        if (n.y < minNY || n.y > maxNY) continue;
+
+        auto it = std::lower_bound(m_selectedMouseNotes.begin(), m_selectedMouseNotes.end(), i);
+        if (it == m_selectedMouseNotes.end() || *it != i)
+            m_selectedMouseNotes.insert(it, i);
+    }
+}
+
+void EditorCore::SelectAllNotes()
+{
+    m_selectedKbNotes.resize(m_chartData.keyboardNotes.size());
+    for (int i = 0; i < static_cast<int>(m_chartData.keyboardNotes.size()); ++i)
+        m_selectedKbNotes[static_cast<size_t>(i)] = i;
+
+    m_selectedMouseNotes.resize(m_chartData.mouseNotes.size());
+    for (int i = 0; i < static_cast<int>(m_chartData.mouseNotes.size()); ++i)
+        m_selectedMouseNotes[static_cast<size_t>(i)] = i;
+}
+
+int EditorCore::DeleteSelection()
+{
+    if (!HasAnySelection()) return 0;
+
+    std::vector<sakura::game::KeyboardNote> newKbNotes;
+    newKbNotes.reserve(m_chartData.keyboardNotes.size());
+    int deletedCount = 0;
+
+    for (int i = 0; i < static_cast<int>(m_chartData.keyboardNotes.size()); ++i)
+    {
+        if (IsKbNoteSelected(i))
+            ++deletedCount;
+        else
+            newKbNotes.push_back(m_chartData.keyboardNotes[static_cast<size_t>(i)]);
+    }
+
+    std::vector<sakura::game::MouseNote> newMouseNotes;
+    newMouseNotes.reserve(m_chartData.mouseNotes.size());
+    for (int i = 0; i < static_cast<int>(m_chartData.mouseNotes.size()); ++i)
+    {
+        if (IsMouseNoteSelected(i))
+            ++deletedCount;
+        else
+            newMouseNotes.push_back(m_chartData.mouseNotes[static_cast<size_t>(i)]);
+    }
+
+    if (deletedCount <= 0)
+    {
+        ClearSelection();
+        return 0;
+    }
+
+    m_history.Execute(std::make_unique<ReplaceChartNotesCommand>(
+        m_chartData.keyboardNotes, m_chartData.mouseNotes,
+        std::move(newKbNotes), std::move(newMouseNotes),
+        "批量删除选中音符"), *this);
+    ClearSelection();
+    m_dirty = true;
+    return deletedCount;
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
+// 可撤销批处理操作与剪贴板
+// ═════════════════════════════════════════════════════════════════════════════
+
+int EditorCore::QuantizeToMeasure(int timeMs) const
+{
+    int   sectionStart = 0;
+    float sectionBpm   = GetBpmAt(0);
+    int   sigNum       = 4;
+    int   sigDen       = 4;
+
+    for (const auto& tp : m_chartData.timingPoints)
+    {
+        if (tp.time <= timeMs)
+        {
+            sectionStart = tp.time;
+            sectionBpm   = tp.bpm > 0.0f ? tp.bpm : 120.0f;
+            sigNum       = tp.timeSigNumerator > 0 ? tp.timeSigNumerator : 4;
+            sigDen       = tp.timeSigDenominator > 0 ? tp.timeSigDenominator : 4;
+        }
+        else
+        {
+            break;
+        }
+    }
+
+    const float beatMs    = 60000.0f / sectionBpm;
+    const float measureMs = std::max(1.0f, beatMs * static_cast<float>(sigNum) * (4.0f / static_cast<float>(sigDen)));
+    const float offsetFromSection = static_cast<float>(timeMs - sectionStart);
+    const float snapped = std::round(offsetFromSection / measureMs) * measureMs;
+    return std::max(0, sectionStart + static_cast<int>(std::lround(snapped)));
+}
+
+bool EditorCore::CopySelection()
+{
+    if (!HasAnySelection()) return false;
+
+    std::vector<sakura::game::KeyboardNote> copiedKb;
+    std::vector<sakura::game::MouseNote>    copiedMs;
+    int anchorMs = std::numeric_limits<int>::max();
+
+    for (int idx : m_selectedKbNotes)
+    {
+        if (idx >= 0 && idx < static_cast<int>(m_chartData.keyboardNotes.size()))
+        {
+            const auto& n = m_chartData.keyboardNotes[static_cast<size_t>(idx)];
+            anchorMs = std::min(anchorMs, n.time);
+            copiedKb.push_back(n);
+        }
+    }
+
+    for (int idx : m_selectedMouseNotes)
+    {
+        if (idx >= 0 && idx < static_cast<int>(m_chartData.mouseNotes.size()))
+        {
+            const auto& n = m_chartData.mouseNotes[static_cast<size_t>(idx)];
+            anchorMs = std::min(anchorMs, n.time);
+            copiedMs.push_back(n);
+        }
+    }
+
+    if (copiedKb.empty() && copiedMs.empty())
+        return false;
+
+    m_clipboard.hasData    = true;
+    m_clipboard.anchorMs   = anchorMs;
+    m_clipboard.kbNotes    = std::move(copiedKb);
+    m_clipboard.mouseNotes = std::move(copiedMs);
+    return true;
+}
+
+bool EditorCore::HasClipboard() const noexcept
+{
+    return m_clipboard.hasData && (!m_clipboard.kbNotes.empty() || !m_clipboard.mouseNotes.empty());
+}
+
+int EditorCore::PasteSelection(bool snapToMeasure)
+{
+    if (!HasClipboard()) return 0;
+
+    constexpr int kMaxChartTimeMs = 3600000;
+    const int baseMs = snapToMeasure
+        ? QuantizeToMeasure(m_currentTimeMs)
+        : std::max(0, QuantizeTime(m_currentTimeMs));
+
+    int maxLinkId = 0;
+    for (const auto& n : m_chartData.keyboardNotes)
+        maxLinkId = std::max(maxLinkId, n.linkId);
+    for (const auto& n : m_chartData.mouseNotes)
+        maxLinkId = std::max(maxLinkId, n.linkId);
+
+    std::map<int, int> linkRemap;
+    auto remapLinkId = [&](int oldId) -> int {
+        if (oldId <= 0) return 0;
+        auto it = linkRemap.find(oldId);
+        if (it != linkRemap.end()) return it->second;
+        const int freshId = ++maxLinkId;
+        linkRemap.emplace(oldId, freshId);
+        return freshId;
+    };
+
+    struct TaggedKb { sakura::game::KeyboardNote note; bool selected = false; };
+    struct TaggedMs { sakura::game::MouseNote    note; bool selected = false; };
+
+    std::vector<TaggedKb> taggedKb;
+    taggedKb.reserve(m_chartData.keyboardNotes.size() + m_clipboard.kbNotes.size());
+    for (const auto& n : m_chartData.keyboardNotes)
+        taggedKb.push_back({ n, false });
+
+    std::vector<TaggedMs> taggedMs;
+    taggedMs.reserve(m_chartData.mouseNotes.size() + m_clipboard.mouseNotes.size());
+    for (const auto& n : m_chartData.mouseNotes)
+        taggedMs.push_back({ n, false });
+
+    int pastedCount = 0;
+    for (const auto& src : m_clipboard.kbNotes)
+    {
+        auto cand = src;
+        const long long shifted = static_cast<long long>(baseMs)
+                                + static_cast<long long>(src.time - m_clipboard.anchorMs);
+        cand.time = static_cast<int>(std::clamp<long long>(shifted, 0, kMaxChartTimeMs));
+        if (cand.duration > kMaxChartTimeMs - cand.time)
+            cand.duration = std::max(0, kMaxChartTimeMs - cand.time);
+
+        const bool duplicate = std::any_of(taggedKb.begin(), taggedKb.end(),
+            [&](const TaggedKb& item) {
+                return item.note.lane == cand.lane && item.note.time == cand.time;
+            });
+        if (duplicate) continue;
+
+        cand.linkId = remapLinkId(src.linkId);
+        taggedKb.push_back({ cand, true });
+        ++pastedCount;
+    }
+
+    for (const auto& src : m_clipboard.mouseNotes)
+    {
+        auto cand = src;
+        const long long shifted = static_cast<long long>(baseMs)
+                                + static_cast<long long>(src.time - m_clipboard.anchorMs);
+        cand.time = static_cast<int>(std::clamp<long long>(shifted, 0, kMaxChartTimeMs));
+        if (cand.sliderDuration > kMaxChartTimeMs - cand.time)
+            cand.sliderDuration = std::max(0, kMaxChartTimeMs - cand.time);
+
+        const bool duplicate = std::any_of(taggedMs.begin(), taggedMs.end(),
+            [&](const TaggedMs& item) {
+                return item.note.time == cand.time
+                    && std::abs(item.note.x - cand.x) < 1e-4f
+                    && std::abs(item.note.y - cand.y) < 1e-4f;
+            });
+        if (duplicate) continue;
+
+        cand.linkId = remapLinkId(src.linkId);
+        taggedMs.push_back({ std::move(cand), true });
+        ++pastedCount;
+    }
+
+    if (pastedCount <= 0)
+        return 0;
+
+    std::stable_sort(taggedKb.begin(), taggedKb.end(),
+        [](const TaggedKb& a, const TaggedKb& b) {
+            return a.note.time < b.note.time
+                || (a.note.time == b.note.time && a.note.lane < b.note.lane);
+        });
+    std::stable_sort(taggedMs.begin(), taggedMs.end(),
+        [](const TaggedMs& a, const TaggedMs& b) {
+            return a.note.time < b.note.time;
+        });
+
+    std::vector<sakura::game::KeyboardNote> newKbNotes;
+    newKbNotes.reserve(taggedKb.size());
+    std::vector<int> nextSelKb;
+    for (int i = 0; i < static_cast<int>(taggedKb.size()); ++i)
+    {
+        if (taggedKb[static_cast<size_t>(i)].selected)
+            nextSelKb.push_back(i);
+        newKbNotes.push_back(std::move(taggedKb[static_cast<size_t>(i)].note));
+    }
+
+    std::vector<sakura::game::MouseNote> newMouseNotes;
+    newMouseNotes.reserve(taggedMs.size());
+    std::vector<int> nextSelMs;
+    for (int i = 0; i < static_cast<int>(taggedMs.size()); ++i)
+    {
+        if (taggedMs[static_cast<size_t>(i)].selected)
+            nextSelMs.push_back(i);
+        newMouseNotes.push_back(std::move(taggedMs[static_cast<size_t>(i)].note));
+    }
+
+    m_history.Execute(std::make_unique<ReplaceChartNotesCommand>(
+        m_chartData.keyboardNotes, m_chartData.mouseNotes,
+        std::move(newKbNotes), std::move(newMouseNotes),
+        "粘贴选中音符"), *this);
+    m_selectedKbNotes    = std::move(nextSelKb);
+    m_selectedMouseNotes = std::move(nextSelMs);
+    m_dirty              = true;
+    return pastedCount;
+}
+
+bool EditorCore::MirrorSelectionHorizontal()
+{
+    if (!HasAnySelection()) return false;
+
+    struct TaggedKb { sakura::game::KeyboardNote note; bool selected = false; };
+    std::vector<TaggedKb> taggedKb;
+    taggedKb.reserve(m_chartData.keyboardNotes.size());
+    bool anyValid = false;
+
+    for (int i = 0; i < static_cast<int>(m_chartData.keyboardNotes.size()); ++i)
+    {
+        auto n = m_chartData.keyboardNotes[static_cast<size_t>(i)];
+        const bool sel = IsKbNoteSelected(i);
+        if (sel)
+        {
+            anyValid = true;
+            if (n.lane >= 0 && n.lane <= 3)
+                n.lane = 3 - n.lane;
+        }
+        taggedKb.push_back({ n, sel });
+    }
+
+    auto newMouseNotes = m_chartData.mouseNotes;
+    for (int idx : m_selectedMouseNotes)
+    {
+        if (idx >= 0 && idx < static_cast<int>(newMouseNotes.size()))
+        {
+            anyValid = true;
+            auto& mn = newMouseNotes[static_cast<size_t>(idx)];
+            mn.x = std::clamp(1.0f - mn.x, 0.0f, 1.0f);
+            for (auto& pt : mn.sliderPath)
+                pt.first = std::clamp(1.0f - pt.first, 0.0f, 1.0f);
+            if (mn.requireLane >= 0 && mn.requireLane <= 3)
+                mn.requireLane = 3 - mn.requireLane;
+        }
+    }
+
+    if (!anyValid) return false;
+
+    std::stable_sort(taggedKb.begin(), taggedKb.end(),
+        [](const TaggedKb& a, const TaggedKb& b) {
+            return a.note.time < b.note.time
+                || (a.note.time == b.note.time && a.note.lane < b.note.lane);
+        });
+
+    std::vector<sakura::game::KeyboardNote> newKbNotes;
+    newKbNotes.reserve(taggedKb.size());
+    std::vector<int> nextSelKb;
+    for (int i = 0; i < static_cast<int>(taggedKb.size()); ++i)
+    {
+        if (taggedKb[static_cast<size_t>(i)].selected)
+            nextSelKb.push_back(i);
+        newKbNotes.push_back(std::move(taggedKb[static_cast<size_t>(i)].note));
+    }
+
+    m_history.Execute(std::make_unique<ReplaceChartNotesCommand>(
+        m_chartData.keyboardNotes, m_chartData.mouseNotes,
+        std::move(newKbNotes), std::move(newMouseNotes),
+        "水平镜像选中音符"), *this);
+    m_selectedKbNotes = std::move(nextSelKb);
+    m_dirty           = true;
+    return true;
+}
+
+bool EditorCore::MirrorSelectionVertical()
+{
+    if (m_selectedMouseNotes.empty()) return false;
+
+    auto newMouseNotes = m_chartData.mouseNotes;
+    bool anyValid = false;
+    for (int idx : m_selectedMouseNotes)
+    {
+        if (idx >= 0 && idx < static_cast<int>(newMouseNotes.size()))
+        {
+            anyValid = true;
+            auto& mn = newMouseNotes[static_cast<size_t>(idx)];
+            mn.y = std::clamp(1.0f - mn.y, 0.0f, 1.0f);
+            for (auto& pt : mn.sliderPath)
+                pt.second = std::clamp(1.0f - pt.second, 0.0f, 1.0f);
+        }
+    }
+
+    if (!anyValid) return false;
+
+    m_history.Execute(std::make_unique<ReplaceChartNotesCommand>(
+        m_chartData.keyboardNotes, m_chartData.mouseNotes,
+        m_chartData.keyboardNotes, std::move(newMouseNotes),
+        "垂直镜像选中鼠标音符"), *this);
+    m_dirty = true;
+    return true;
+}
+
+bool EditorCore::ScaleSelectionTime(float factor)
+{
+    if (!std::isfinite(factor) || factor <= 0.0f || !HasAnySelection())
+        return false;
+
+    constexpr int kMaxChartTimeMs = 3600000;
+    int t0 = std::numeric_limits<int>::max();
+    for (int idx : m_selectedKbNotes)
+    {
+        if (idx >= 0 && idx < static_cast<int>(m_chartData.keyboardNotes.size()))
+            t0 = std::min(t0, m_chartData.keyboardNotes[static_cast<size_t>(idx)].time);
+    }
+    for (int idx : m_selectedMouseNotes)
+    {
+        if (idx >= 0 && idx < static_cast<int>(m_chartData.mouseNotes.size()))
+            t0 = std::min(t0, m_chartData.mouseNotes[static_cast<size_t>(idx)].time);
+    }
+    if (t0 == std::numeric_limits<int>::max())
+        return false;
+
+    struct TaggedKb { sakura::game::KeyboardNote note; bool selected = false; };
+    struct TaggedMs { sakura::game::MouseNote    note; bool selected = false; };
+
+    std::vector<TaggedKb> taggedKb;
+    taggedKb.reserve(m_chartData.keyboardNotes.size());
+    for (int i = 0; i < static_cast<int>(m_chartData.keyboardNotes.size()); ++i)
+    {
+        auto n = m_chartData.keyboardNotes[static_cast<size_t>(i)];
+        const bool sel = IsKbNoteSelected(i);
+        if (sel)
+        {
+            const long scaledOffset = std::lround(static_cast<float>(n.time - t0) * factor);
+            const long long scaledTime = static_cast<long long>(t0) + static_cast<long long>(scaledOffset);
+            n.time = static_cast<int>(std::clamp<long long>(scaledTime, 0, kMaxChartTimeMs));
+            if (n.type == sakura::game::NoteType::Hold || n.duration > 0)
+            {
+                const long scaledDur = std::lround(static_cast<float>(n.duration) * factor);
+                const long long maxAllowed = std::max<long long>(30, kMaxChartTimeMs - n.time);
+                n.duration = static_cast<int>(std::clamp<long long>(
+                    std::max<long long>(30, static_cast<long long>(scaledDur)), 30, maxAllowed));
+            }
+        }
+        taggedKb.push_back({ n, sel });
+    }
+
+    std::vector<TaggedMs> taggedMs;
+    taggedMs.reserve(m_chartData.mouseNotes.size());
+    for (int i = 0; i < static_cast<int>(m_chartData.mouseNotes.size()); ++i)
+    {
+        auto mn = m_chartData.mouseNotes[static_cast<size_t>(i)];
+        const bool sel = IsMouseNoteSelected(i);
+        if (sel)
+        {
+            const long scaledOffset = std::lround(static_cast<float>(mn.time - t0) * factor);
+            const long long scaledTime = static_cast<long long>(t0) + static_cast<long long>(scaledOffset);
+            mn.time = static_cast<int>(std::clamp<long long>(scaledTime, 0, kMaxChartTimeMs));
+            if (mn.type == sakura::game::NoteType::Slider || mn.sliderDuration > 0)
+            {
+                const long scaledDur = std::lround(static_cast<float>(mn.sliderDuration) * factor);
+                const long long maxAllowed = std::max<long long>(30, kMaxChartTimeMs - mn.time);
+                mn.sliderDuration = static_cast<int>(std::clamp<long long>(
+                    std::max<long long>(30, static_cast<long long>(scaledDur)), 30, maxAllowed));
+            }
+        }
+        taggedMs.push_back({ std::move(mn), sel });
+    }
+
+    std::stable_sort(taggedKb.begin(), taggedKb.end(),
+        [](const TaggedKb& a, const TaggedKb& b) {
+            return a.note.time < b.note.time
+                || (a.note.time == b.note.time && a.note.lane < b.note.lane);
+        });
+    std::stable_sort(taggedMs.begin(), taggedMs.end(),
+        [](const TaggedMs& a, const TaggedMs& b) {
+            return a.note.time < b.note.time;
+        });
+
+    std::vector<sakura::game::KeyboardNote> newKbNotes;
+    newKbNotes.reserve(taggedKb.size());
+    std::vector<int> nextSelKb;
+    for (int i = 0; i < static_cast<int>(taggedKb.size()); ++i)
+    {
+        if (taggedKb[static_cast<size_t>(i)].selected)
+            nextSelKb.push_back(i);
+        newKbNotes.push_back(std::move(taggedKb[static_cast<size_t>(i)].note));
+    }
+
+    std::vector<sakura::game::MouseNote> newMouseNotes;
+    newMouseNotes.reserve(taggedMs.size());
+    std::vector<int> nextSelMs;
+    for (int i = 0; i < static_cast<int>(taggedMs.size()); ++i)
+    {
+        if (taggedMs[static_cast<size_t>(i)].selected)
+            nextSelMs.push_back(i);
+        newMouseNotes.push_back(std::move(taggedMs[static_cast<size_t>(i)].note));
+    }
+
+    m_history.Execute(std::make_unique<ReplaceChartNotesCommand>(
+        m_chartData.keyboardNotes, m_chartData.mouseNotes,
+        std::move(newKbNotes), std::move(newMouseNotes),
+        "缩放选区时间"), *this);
+    m_selectedKbNotes    = std::move(nextSelKb);
+    m_selectedMouseNotes = std::move(nextSelMs);
+    m_dirty              = true;
+    return true;
+}
+
+bool EditorCore::BindSelectionLinkChord()
+{
+    std::vector<int> validKb;
+    for (int idx : m_selectedKbNotes)
+    {
+        if (idx >= 0 && idx < static_cast<int>(m_chartData.keyboardNotes.size()))
+            validKb.push_back(idx);
+    }
+
+    std::vector<int> validMs;
+    for (int idx : m_selectedMouseNotes)
+    {
+        if (idx >= 0 && idx < static_cast<int>(m_chartData.mouseNotes.size()))
+            validMs.push_back(idx);
+    }
+
+    if (validKb.empty() || validMs.empty())
+        return false;
+
+    const int firstId = m_chartData.keyboardNotes[static_cast<size_t>(validKb.front())].linkId;
+    bool allSameNonZero = (firstId > 0);
+    if (allSameNonZero)
+    {
+        for (int idx : validKb)
+        {
+            if (m_chartData.keyboardNotes[static_cast<size_t>(idx)].linkId != firstId)
+            {
+                allSameNonZero = false;
+                break;
+            }
+        }
+    }
+    if (allSameNonZero)
+    {
+        for (int idx : validMs)
+        {
+            if (m_chartData.mouseNotes[static_cast<size_t>(idx)].linkId != firstId)
+            {
+                allSameNonZero = false;
+                break;
+            }
+        }
+    }
+
+    int targetLinkId = 0;
+    if (!allSameNonZero)
+    {
+        int maxLinkId = 0;
+        for (const auto& n : m_chartData.keyboardNotes)
+            maxLinkId = std::max(maxLinkId, n.linkId);
+        for (const auto& n : m_chartData.mouseNotes)
+            maxLinkId = std::max(maxLinkId, n.linkId);
+        targetLinkId = maxLinkId + 1;
+    }
+
+    auto newKbNotes    = m_chartData.keyboardNotes;
+    auto newMouseNotes = m_chartData.mouseNotes;
+    for (int idx : validKb)
+        newKbNotes[static_cast<size_t>(idx)].linkId = targetLinkId;
+    for (int idx : validMs)
+        newMouseNotes[static_cast<size_t>(idx)].linkId = targetLinkId;
+
+    m_history.Execute(std::make_unique<ReplaceChartNotesCommand>(
+        m_chartData.keyboardNotes, m_chartData.mouseNotes,
+        std::move(newKbNotes), std::move(newMouseNotes),
+        targetLinkId > 0 ? "绑定跨区连携同押" : "解绑跨区连携同押"), *this);
+    m_dirty = true;
+    return true;
+}
+
+void EditorCore::SetChartOffsetWithUndo(int newOffsetMs)
+{
+    const int clamped = std::clamp(newOffsetMs, -60000, 60000);
+    if (clamped == m_chartInfo.offset) return;
+    m_history.Execute(std::make_unique<ModifyOffsetCommand>(m_chartInfo.offset, clamped), *this);
+    m_dirty = true;
+}
+
+void EditorCore::RawSetOffsetMs(int offsetMs)
+{
+    m_chartInfo.offset = std::clamp(offsetMs, -60000, 60000);
+    m_dirty            = true;
+}
+
+void EditorCore::RawReplaceNotes(std::vector<sakura::game::KeyboardNote> kb,
+                                 std::vector<sakura::game::MouseNote> ms)
+{
+    if (!std::is_sorted(kb.begin(), kb.end(),
+                        [](const auto& a, const auto& b) { return a.time < b.time; }))
+    {
+        std::stable_sort(kb.begin(), kb.end(),
+                         [](const auto& a, const auto& b) { return a.time < b.time; });
+    }
+    if (!std::is_sorted(ms.begin(), ms.end(),
+                        [](const auto& a, const auto& b) { return a.time < b.time; }))
+    {
+        std::stable_sort(ms.begin(), ms.end(),
+                         [](const auto& a, const auto& b) { return a.time < b.time; });
+    }
+    m_chartData.keyboardNotes = std::move(kb);
+    m_chartData.mouseNotes    = std::move(ms);
+    m_dirty                   = true;
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
+// 可玩性诊断医官 (Playability Doctor)
+// ═════════════════════════════════════════════════════════════════════════════
+
+std::vector<PlayabilityIssue> EditorCore::DiagnosePlayability() const
+{
+    return DiagnoseChartPlayability(m_chartData, m_chartInfo);
+}
+
+std::vector<PlayabilityIssue> DiagnoseChartPlayability(
+    const sakura::game::ChartData& chart,
+    const sakura::game::ChartInfo& info)
+{
+    (void)info;
+    std::vector<PlayabilityIssue> issues;
+
+    auto sortedKb = chart.keyboardNotes;
+    std::stable_sort(sortedKb.begin(), sortedKb.end(),
+        [](const sakura::game::KeyboardNote& a, const sakura::game::KeyboardNote& b) {
+            return a.time < b.time;
+        });
+
+    auto sortedMs = chart.mouseNotes;
+    std::stable_sort(sortedMs.begin(), sortedMs.end(),
+        [](const sakura::game::MouseNote& a, const sakura::game::MouseNote& b) {
+            return a.time < b.time;
+        });
+
+    // 1 & 2. 键盘分轨叠音冲突与极限纵连过载检查
+    std::map<int, std::vector<const sakura::game::KeyboardNote*>> laneMap;
+    for (const auto& n : sortedKb)
+        laneMap[n.lane].push_back(&n);
+
+    for (const auto& [lane, laneNotes] : laneMap)
+    {
+        std::vector<bool> flaggedDuplicate(laneNotes.size(), false);
+        for (size_t i = 0; i + 1 < laneNotes.size(); ++i)
+        {
+            const auto* a = laneNotes[i];
+            const auto* b = laneNotes[i + 1];
+            const int dt  = std::abs(b->time - a->time);
+
+            if (dt < 5)
+            {
+                flaggedDuplicate[i + 1] = true;
+                issues.push_back({
+                    IssueSeverity::Error,
+                    PlayabilityIssueKind::DuplicateNoteOverlap,
+                    b->time,
+                    true,
+                    "轨道 " + std::to_string(lane + 1) + " 在 " + std::to_string(b->time)
+                        + "ms 存在重复叠音 (Δt=" + std::to_string(dt) + "ms)"
+                });
+            }
+            else if (dt < 45)
+            {
+                issues.push_back({
+                    IssueSeverity::Warning,
+                    PlayabilityIssueKind::ExtremeJackStrain,
+                    b->time,
+                    true,
+                    "轨道 " + std::to_string(lane + 1) + " 在 " + std::to_string(b->time)
+                        + "ms 单指纵连过密 (Δt=" + std::to_string(dt) + "ms)"
+                });
+            }
+        }
+
+        // Hold 持续区间内部穿插检查: (hold.time + 2, hold.time + hold.duration - 2)
+        for (size_t i = 0; i < laneNotes.size(); ++i)
+        {
+            const auto* h = laneNotes[i];
+            if (h->type != sakura::game::NoteType::Hold || h->duration <= 4)
+                continue;
+
+            const int innerStart = h->time + 2;
+            const int innerEnd   = h->time + h->duration - 2;
+            for (size_t j = 0; j < laneNotes.size(); ++j)
+            {
+                if (j == i) continue;
+                const auto* other = laneNotes[j];
+                if (other->time >= innerEnd) break;
+                if (other->time > innerStart && !flaggedDuplicate[j])
+                {
+                    flaggedDuplicate[j] = true;
+                    issues.push_back({
+                        IssueSeverity::Error,
+                        PlayabilityIssueKind::DuplicateNoteOverlap,
+                        other->time,
+                        true,
+                        "轨道 " + std::to_string(lane + 1) + " 在 " + std::to_string(other->time)
+                            + "ms 落入同轨 Hold 持续区间内部"
+                    });
+                }
+            }
+        }
+    }
+
+    // 3, 4, 5. 鼠标圆重叠、跨屏光标速度过载与安全舞台边界检查
+    constexpr float kSafeMin        = 0.06f;
+    constexpr float kSafeMax        = 0.94f;
+    constexpr float kOverlapDist    = 0.044f;
+    constexpr float kVelWarnPerSec  = 4.5f;
+    constexpr float kVelErrorPerSec = 6.8f;
+
+    auto isCoordUnsafe = [](float v) -> bool {
+        return !std::isfinite(v) || v < kSafeMin || v > kSafeMax;
+    };
+
+    for (size_t i = 0; i < sortedMs.size(); ++i)
+    {
+        const auto& mn = sortedMs[i];
+
+        // 5) OutOfSafeBounds
+        bool badBounds = isCoordUnsafe(mn.x) || isCoordUnsafe(mn.y);
+        if (!badBounds)
+        {
+            for (const auto& pt : mn.sliderPath)
+            {
+                if (isCoordUnsafe(pt.first) || isCoordUnsafe(pt.second))
+                {
+                    badBounds = true;
+                    break;
+                }
+            }
+        }
+        if (badBounds)
+        {
+            issues.push_back({
+                IssueSeverity::Error,
+                PlayabilityIssueKind::OutOfSafeBounds,
+                mn.time,
+                false,
+                "鼠标音符在 " + std::to_string(mn.time)
+                    + "ms 超出安全舞台区 [0.06, 0.94]"
+            });
+        }
+
+        // 3) MouseOverlapCollision (dt < 120ms & center dist < 0.044f)
+        for (size_t j = i + 1; j < sortedMs.size(); ++j)
+        {
+            const int dt = sortedMs[j].time - mn.time;
+            if (dt >= 120) break;
+            const float dx   = sortedMs[j].x - mn.x;
+            const float dy   = sortedMs[j].y - mn.y;
+            const float dist = std::sqrt(dx * dx + dy * dy);
+            if (dist < kOverlapDist)
+            {
+                issues.push_back({
+                    IssueSeverity::Warning,
+                    PlayabilityIssueKind::MouseOverlapCollision,
+                    sortedMs[j].time,
+                    false,
+                    "鼠标音符在 " + std::to_string(sortedMs[j].time)
+                        + "ms 与前序音符位置重叠 (Δt=" + std::to_string(dt) + "ms)"
+                });
+            }
+        }
+
+        // 4) ExcessiveCursorVelocity (previous end -> next start)
+        if (i + 1 < sortedMs.size())
+        {
+            const auto& next = sortedMs[i + 1];
+            float endX    = mn.x;
+            float endY    = mn.y;
+            int   endTime = mn.time;
+            if (mn.type == sakura::game::NoteType::Slider)
+            {
+                if (!mn.sliderPath.empty())
+                {
+                    endX = mn.sliderPath.back().first;
+                    endY = mn.sliderPath.back().second;
+                }
+                endTime = mn.time + std::max(0, mn.sliderDuration);
+            }
+
+            const int   dt      = next.time - endTime;
+            const float dx      = next.x - endX;
+            const float dy      = next.y - endY;
+            const float dist    = std::sqrt(dx * dx + dy * dy);
+            const float vel     = dist / (static_cast<float>(std::max(dt, 1)) / 1000.0f);
+            const int   velTenths = static_cast<int>(std::lround(vel * 10.0f));
+
+            if (vel > kVelErrorPerSec)
+            {
+                issues.push_back({
+                    IssueSeverity::Error,
+                    PlayabilityIssueKind::ExcessiveCursorVelocity,
+                    next.time,
+                    false,
+                    "鼠标音符在 " + std::to_string(next.time)
+                        + "ms 跨屏跳点速度超限 (v=" + std::to_string(velTenths / 10)
+                        + "." + std::to_string(velTenths % 10) + " 屏宽/s)"
+                });
+            }
+            else if (vel > kVelWarnPerSec)
+            {
+                issues.push_back({
+                    IssueSeverity::Warning,
+                    PlayabilityIssueKind::ExcessiveCursorVelocity,
+                    next.time,
+                    false,
+                    "鼠标音符在 " + std::to_string(next.time)
+                        + "ms 光标移动速度偏高 (v=" + std::to_string(velTenths / 10)
+                        + "." + std::to_string(velTenths % 10) + " 屏宽/s)"
+                });
+            }
+        }
+    }
+
+    // 6. OrphanLinkId (linkId > 0 在另一操作区 150ms 内无同组伙伴)
+    constexpr int kLinkPartnerToleranceMs = 150;
+    for (const auto& kb : sortedKb)
+    {
+        if (kb.linkId <= 0) continue;
+        const bool hasPartner = std::any_of(sortedMs.begin(), sortedMs.end(),
+            [&](const sakura::game::MouseNote& mn) {
+                return mn.linkId == kb.linkId
+                    && std::abs(mn.time - kb.time) <= kLinkPartnerToleranceMs;
+            });
+        if (!hasPartner)
+        {
+            issues.push_back({
+                IssueSeverity::Warning,
+                PlayabilityIssueKind::OrphanLinkId,
+                kb.time,
+                true,
+                "键盘音符连携组 #" + std::to_string(kb.linkId) + " 在 "
+                    + std::to_string(kb.time) + "ms 缺少 150ms 内的鼠标端伙伴"
+            });
+        }
+    }
+
+    for (const auto& mn : sortedMs)
+    {
+        if (mn.linkId <= 0) continue;
+        const bool hasPartner = std::any_of(sortedKb.begin(), sortedKb.end(),
+            [&](const sakura::game::KeyboardNote& kb) {
+                return kb.linkId == mn.linkId
+                    && std::abs(kb.time - mn.time) <= kLinkPartnerToleranceMs;
+            });
+        if (!hasPartner)
+        {
+            issues.push_back({
+                IssueSeverity::Warning,
+                PlayabilityIssueKind::OrphanLinkId,
+                mn.time,
+                false,
+                "鼠标音符连携组 #" + std::to_string(mn.linkId) + " 在 "
+                    + std::to_string(mn.time) + "ms 缺少 150ms 内的键盘端伙伴"
+            });
+        }
+    }
+
+    std::stable_sort(issues.begin(), issues.end(),
+        [](const PlayabilityIssue& a, const PlayabilityIssue& b) {
+            if (a.timeMs != b.timeMs) return a.timeMs < b.timeMs;
+            if (a.severity != b.severity)
+                return static_cast<int>(a.severity) > static_cast<int>(b.severity);
+            return static_cast<int>(a.kind) < static_cast<int>(b.kind);
+        });
+
+    return issues;
+}
+
 } // namespace sakura::editor

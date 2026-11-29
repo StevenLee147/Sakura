@@ -13,6 +13,7 @@
 #include "editor/editor_timeline.h"
 #include "editor/editor_mouse_area.h"
 #include "editor/editor_preview.h"
+#include "editor/waveform_cache.h"
 
 #include <memory>
 #include <array>
@@ -46,6 +47,7 @@ private:
 
     // ── 核心状态 ──────────────────────────────────────────────────────────────
     sakura::editor::EditorCore      m_core;
+    sakura::editor::WaveformCache   m_waveformCache;
     sakura::editor::EditorTimeline  m_timeline;
     sakura::editor::EditorMouseArea m_mouseArea;
     sakura::editor::EditorPreview   m_preview;
@@ -103,7 +105,20 @@ private:
     std::unique_ptr<sakura::ui::Button> m_btnProperties,m_btnExport,m_btnPublish,m_propertyApply,m_propertyCancel;
     std::unique_ptr<sakura::ui::Button> m_btnAddStageEvent;
     std::unique_ptr<sakura::ui::Button> m_btnAddLyric;
+    std::unique_ptr<sakura::ui::Button> m_btnDoctor;
+    std::unique_ptr<sakura::ui::Button> m_btnDoctorClose;
+    bool m_showDoctorOverlay = false;
+    int  m_doctorScrollOffset = 0;
+    int  m_lastDoctorUndoCount = -1;
+    int  m_lastDoctorRedoCount = -1;
+    std::size_t m_lastDoctorNoteSum = static_cast<std::size_t>(-1);
+    std::vector<sakura::editor::PlayabilityIssue> m_doctorIssues;
     int m_nextStageEventType = 0;
+    void ReloadChartWaveform();
+    void RefreshPlayabilityDoctor(bool force = false);
+    bool SyncDifficultyMetadataAndValidate(bool openDoctorOnError);
+    void RenderDoctorOverlay(sakura::core::Renderer& renderer);
+    bool HandleDoctorOverlayEvent(const SDL_Event& event);
     void DoExportSakura();
     void DoPublishMarket();
     void OpenProperties();

@@ -2,11 +2,11 @@
 
 左手节奏，右手旋律。Sakura 是 Windows 上的双操作区音游：左侧 A / S / D / F 四轨下落，右侧鼠标点击与滑动，以夜樱、月光和花瓣为视觉主题。
 
-当前版本：**v3.7.0** · Official 3.0 Release · Windows x64 · C++20 / SDL3 + TypeScript Hono Online Stack
+当前版本：**v4.0.0** · Official 4.0 Release · Windows x64 · C++20 / SDL3 + TypeScript Hono Online Stack
 
 [下载发行版](https://github.com/StevenLee147/Sakura/releases) · [玩家指南](doc/PLAYER_GUIDE.md) · [谱面规范](doc/CHART_FORMAT_SPEC.md) · [反馈问题](https://github.com/StevenLee147/Sakura/issues)
 
-**Sakura-樱 v3.0.0 正式版**完整提供双域协同演奏与舞台演出（Chart Format v4）、六课交互教程、**21 首纯原声 Suno OGG 精选曲库（Vol.02～Vol.05 共 61 张多难度谱面，最高定数 Master 15.0）**、**樱华赛季排位赛（Sakura Season Ranked，五阶 SP 段位晋升与全球赛季天梯）**、宿命劲敌社交与 `ProfileCardModal` 在线玩家生涯名片、`miniaudio` 128/256/512 帧低延迟热插拔音频管线与 10 类 12 路防削波打击音效池、DPAPI 加密持久化登录与游客无损转正、选歌末次谱面精准记忆与双碟 280ms 交叉淡入试听、樱华道场 6 阶段位认定、UTC+8 每日挑战全球日榜、幽灵对手伴跑与 `SceneArena` 8 人多人对战、Phira / osu! / StepMania 双区谱面转换器、B30 + R10 **Sakura Rating** 与 1080p 生涯名片导出、游戏内 SHA-256 原子热更新自重启，以及在线谱面市场（`SceneMarket`）与多端幂等云存档同步（默认接入官方在线服 `https://steven-lee.tech:233`）。详见 [路线图](doc/ROADMAP.md)。
+**Sakura-樱 v4.0.0 正式版**完整提供双域协同演奏与舞台演出（Chart Format v4）、**樱华制谱工坊 Atelier 4.0**（6 级 MIP 高低频分色波形引擎 `WaveformCache`、首拍 `Offset` 可视化拖拽、双区框选全可逆批处理、6 规则实时可玩性诊断医官 `Playability Doctor` 与一键发谱工坊）、**全息回放剧场 `ReplayTheater`**（`2000ms` 关键帧秒跳、`0.25x～2.0x` WSOLA 锁调变速、`InputOverlay` 输入遥测）与**深度结算遥测 v2**（全曲散点漂移曲线、五轨准度柱状图、`8×8` 鼠标空间热力图、`12s` 滑动窗口最弱段落一键特训）、**双区模组变奏系统**（`Mirror / Random / Hidden / FadeIn / SuddenDeath / AllPerfectTrial`）与自定义舞台 HUD / 目标配速条、**48kHz 双声道物理建模音效 `sfx-v6`**（含双区立体声像定位与 `-14 dBFS` 全曲库响度自动均衡）、`ScrollPanel` 裁剪平滑滚动 UI 与「樱华实时看板 (Live Hub)」/ 三标签选歌台、**21 首纯原声 Suno OGG 精选曲库（Vol.02～Vol.05 共 61 张多难度谱面，最高定数 Master 15.0）**、樱华赛季排位赛与宿命劲敌社交、**原生 WinHTTP WebSocket 全双工竞技场**（含顶栏实时 RTT 延迟徽章与 HTTP 无感降级）、**全域漫游凭据保险箱**（`%APPDATA%` 双写与 60s 令牌轮换宽限期）、**谱面市场封面/试听流媒体与 HTTP `Range` 断点续传**、樱华道场 6 阶段位认定、每日挑战日榜、Phira / osu! / StepMania 双区谱面转换器、B30 + R10 **Sakura Rating** 与 1080p 生涯名片导出、游戏内 SHA-256 断点续传热更新自重启，以及多端幂等云存档同步（默认接入官方在线服 `https://steven-lee.tech:233`）。详见 [路线图](doc/ROADMAP.md)。
 
 ![Sakura 的主菜单、曲库、视觉设置与双区舞台](doc/images/sakura-0.6-overview.jpg)
 
@@ -27,18 +27,14 @@
 
 五键轨道、暂停与重试均可在设置中修改。正式演奏记录成绩、Sakura Rating 与 Sakura Bloom 满开统计；练习、自动演示和回放均明确标记为辅助模式。
 
-## 3.0 核心特性
+## 4.0 核心特性
 
-- **21 首纯 Suno OGG 原创曲目、61 张多难度谱面（Vol.02～Vol.05「镜花里章」）**：100% 采用真实创作 Suno OGG 音源（全面零合成占位曲），包含 Vol.05 全新收录的 6 首第二版 VIP / Ω 编曲《Petal Storm: Overdrive [VIP]》《一瞬花绽 · 里绽》《遥远的星 · 回响》《樱花落下的呼吸 · 终章》《樱语疾行 · 极速》及封顶魔王曲《破碎阈值 · Ω》（**Master 15.0**），完整覆盖 Lv.2.5～Lv.15.0 小数定数梯度与双语同步歌词。
-- **樱华赛季排位赛（Sakura Season Ranked）与宿命劲敌社交**：按 UTC+8 自然月确定性轮换先锋/中坚/大将三阶排位课题，完赛累积 Season Points (SP) 冲击**青铜樱 → 白银月 → 黄金华 → 绯红霞 → 极星神乐**五阶段位与全球赛季天梯；内置 `ProfileCardModal` B15 生涯名片弹窗、宿命劲敌关注、劲敌圈专属排行榜（`scope=rivals`）、选歌实时 `VS Rival +/-` 分差胶囊与全球 Sakura Rating Top 100 天梯。
-- **低延迟热插拔音频引擎与 12 路防爆打击音池**：支持 128 / 256 / 512 帧三级音频缓冲延迟调节、输出设备枚举切换与蓝牙/USB 耳机断连自动重建（零崩溃热恢复），配备 10 类双区立体声打击音效、12 路微淡出防削波混音池（±1.5% 拟真音高微扰）及选歌双碟 280ms 无缝交叉淡入高潮循环预听。
-- **核心手感打磨与双区同押提示**：支持局内 **3xR 防误触快速重开**（1.5 秒内三连 `R` 键确认重开）、**左手同押鎏金连接横梁**（±6 ms）与**跨区同步流光连线提示**（±8 ms），锁线消除下落残影并强化命中反馈。
-- **樱华道场 6 阶段位认定、每日挑战日榜与命名多曲单**：内置 `SceneCourse` 6 阶段位考核（初段至皆传，配备继承制生命槽与专属段位称号徽章）、UTC+8 确定性轮换**每日挑战全球排行榜**（断网离线同算法可用）及支持云端并集同步的**命名多曲单收藏夹**。
-- **4 套自定义主题皮肤、6 套打击音包与 Chart Format v4 舞台演出**：内置墨樱流光、霓虹赛博、竞技极简、浮世金翠 4 套视觉皮肤与 6 套打击音色（支持 `skins/<id>/skin.json` 与自定义 WAV 覆盖），配合 **Chart v4** 舞台脉冲/暗角/色调事件与中英日**双语同步歌词**。
-- **幽灵伴跑竞速与 `SceneArena` 在线多人对战**：`GhostRunner` 支持个人最佳 (PB) 或全球榜 `.skr` 回放同屏伴跑，实时呈现双向动态分差条与柔和拖尾幽灵光标；`SceneArena` 支持公开大厅与 6 位房间码建房、谱面哈希同步开局、实时名次面板与赛后多人领奖台。
-- **跨格式智能双区转换器与原生 Deflate ZIP**：`ChartConverter` 配合自研 RFC 1951 原生 `InflateRawDeflate` 解压引擎，支持将 **Phira `.pez`（Official / RPE JSON）**、**osu! `.osz`（mania / standard）** 与 **StepMania `.sm`** 一键智能转换为双区 Chart v4 谱面（含 $\Delta t$ 自适应防重叠优化），并与谱面工房及 `.sakura` 包无缝互通。
-- **B30 + R10 Sakura Rating 与 1920×1080 生涯名片导出**：基于小数定数与准度曲线计算双区潜力值（75% Best 30 + 25% Recent 10，内置防退化保护）与五阶星徽，支持在 `SceneStats` 查看 5×6 B30 矩阵并一键导出 **1920×1080 高清 PNG 生涯战绩名片**。
-- **游戏内 SHA-256 流式热更新自重启与专业工具**：`Updater` 支持自动识别便携版与安装版、后台流式下载、`SHA256SUMS.txt` 严格校验及 PowerShell / Inno Setup 原子热替换自重启（无损保留个人存档）；同时提供自研 WSOLA 变速不变调（0.5x ~ 2.0x）、全屏四象限深度结算报告（UR、偏差散点、薄弱段一键循环练习）、在线谱面市场（`SceneMarket`）与多端幂等云存档同步。
+- **樱华制谱工坊 Atelier 4.0 与实时可玩性诊断医官（Playability Doctor）**：内置跨平台 6 级 MIP 金字塔（`2ms～64ms`）高低频瞬态分色波形缓存引擎 `WaveformCache`（低频底鼓绯樱琥珀色、高频踩镲霜月青紫色，显微/宏观缩放恒定 $O(\text{pixelRows})$ 查询）与首拍 `Offset` 旗标可视化拖拽校准；支持键盘时间轴与鼠标画布双区 `Shift + 左键` 矩形框选、小节/节拍吸附复制粘贴（跨区 `linkId` 自动无冲突重映射）、水平/垂直镜像、`0.5x / 2.0x` 选区时间缩放与 `L` 键一键跨区同押绑定（全批处理经 `CommandHistory` 支持 `Ctrl+Z / Ctrl+Y` 逐字段无损可逆）；常驻 6 规则 `Playability Doctor` 健康巡检面板（叠音、极限纵连、鼠标圆重叠、超速跳点、越界坐标、孤立连携），通过体检门禁后一键打包 `.sakura` 并直传或覆盖更新在线工坊。
+- **全息回放剧场（Replay Theater）与深度结算遥测 v2（Performance Analytics）**：`ReplayTheater` 每 `2000ms` 预构建确定性关键帧快照索引，支持时间轴任意前后拖拽秒跳、`Shift + 方向键` `16ms` 单帧微步进、`0.25x～2.00x` 7 档自研 WSOLA 锁调变速回放及实时 `InputOverlay` 遥测浮层（左手五轨按键瀑布灯条、瞬时 KPS 与右手最近 8 次点击误差有向微矢）；深度结算看板提供全曲 `±150ms` 散点与早晚漂移曲线、五轨准确率与均值偏移柱状图、`8×8` 鼠标空间准确率热力矩阵，以及连续 `12s` 滑动窗口最弱段落定位与一键循环特训直通车。
+- **双区模组变奏矩阵（Gameplay Mods）与舞台自定义 HUD**：提供 `Mirror`（4K 轨道 + 鼠标横坐标 + `requireLane` 对合镜像）、`Random`（SplitMix32 确定性非恒等 4K 置换，严格保护 `Space` 横梁并支持 `.skr` Replay v3 无损重现）、`Hidden`（下隐）、`FadeIn`（上隐及 `HD+FI` 中段窄窗读谱）、`SuddenDeath`（暴死熔断）与 `AllPerfectTrial`（全完美试炼，支持失误无感秒重开）；配备舞台中轴、键盘上方、鼠标中心、极简顶栏四大归一化 HUD 锚点预设、早晚色标 `±ms` 偏差数字与 `S / SS / PB` 实时双向目标配速条。
+- **48kHz 双声道物理建模音效（sfx-v6）、双区空间声像与全曲库响度均衡**：升级 `48000 Hz` 双声道 16-bit PCM 四级物理/谐波母带合成链（瞬态激励器 + 模态共鸣振子组 + 哈斯立体声早期反射 + 软磁带防削波饱和），重构 6 套主题打击音包、连续动态滤波滑条跟随循环音（`35ms` 零爆音淡出）、`100/250/500/FC` 连击里程碑风铃华彩与 12 类和风琉璃界面音（校准音严格保持 `L == R` 零相位差）；内置左手轨道 `[-0.22, +0.08]`、拇指居中 `0.0`、右手光标 `[+0.02, +0.28]` 空间声像定位，以及基于 `-14.0 dBFS` 参考响度与 `-0.5 dBFS` 峰值防爆顶棚的 `LoudnessAnalyzer` 全曲库自动增益归一化。
+- **原生 WinHTTP WebSocket 实时竞技场、全域漫游保险箱与流媒体断点续传市场**：基于原生 `WinHttpWebSocketClient` 与同端口 `/api/v1/ws` 实现全双工房间状态秒级同步、`250ms` 节流实时比分广播、对手分数指数平滑插值、零中断 HTTP 自动降级及全局 `TopBar` 实时 `WS/HTTP · RTT` 延迟探针胶囊；`AuthStore` 支持 `%APPDATA%` 全域漫游凭据双路原子落盘、便携版新目录自动继承登录态、DPAPI 加密记住登录静默自愈与服务端 `60s` Refresh Token 轮换宽限窗；`SceneMarket` 支持封面磁盘 LRU 缓存、云端 `280ms` 双碟交叉淡入试听、「一键更新已装谱面」队列及 `.part + .part.meta` HTTP `Range` `206` 断点续传引擎（与 `Updater` v2 游戏内 SHA-256 原子热更新自重启共享同一断点续传内核）。
+- **`ScrollPanel` 裁剪滚动 UI、樱华实时看板与 21 首纯 Suno OGG 精选曲库**：自研全归一化弹簧阻尼裁剪滚动容器 `ScrollPanel`（含展开态下拉框延迟浮层无截断渲染）、6 页跨标签实时检索设置面板（`搜索设置项...` + 视听微缩预览舱）、主菜单微视差「樱华实时看板 (Live Hub)」与 `16:9 / 16:10 / 21:9` 零重叠三标签选歌台；完整收录 Vol.02～Vol.05「镜花里章」**21 首纯 Suno OGG 原创曲目、61 张多难度谱面（Lv.2.5～Master 15.0）**、樱华赛季排位赛（五阶 SP 段位与全球赛季天梯）、宿命劲敌社交与 `ProfileCardModal`、樱华道场 6 阶段位认定、UTC+8 每日挑战日榜、Phira `.pez` / osu! `.osz` / StepMania `.sm` 智能双区转换器及 B30 + R10 **Sakura Rating** `1920×1080` 生涯名片导出。
 
 完整操作见 [中文玩家指南](doc/PLAYER_GUIDE.md)，正式版质量验收见 [v1.0.0 交付验收报告](doc/RELEASE_REVIEW_1.0.0.md)（历史检查记录见 [0.6.0 记录](doc/RELEASE_REVIEW_0.6.0.md)）。全版本演进记录见 [路线图](doc/ROADMAP.md)。
 
@@ -74,7 +70,7 @@ ctest --test-dir build/release -C Release --output-on-failure --no-tests=error
 .\build\release\Release\Sakura.exe
 ```
 
-以上命令构建默认分支；要构建本次标签版本，在配置前执行 `git checkout v3.7.0`。
+以上命令构建默认分支；要构建本次标签版本，在配置前执行 `git checkout v4.0.0`。
 
 也可使用 `debug` 或 `relwithdebinfo` preset；测试时分别指定 `-C Debug` 或 `-C RelWithDebInfo`。Windows 使用 Visual Studio 多配置目录，例如 `cmake --build build/debug --config Release` 同样可生成 Release。
 
