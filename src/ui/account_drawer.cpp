@@ -69,7 +69,7 @@ sakura::core::NormRect AccountDrawer::DrawerRect() const
 sakura::core::NormRect AccountDrawer::SavedSlotRect(int slot) const
 {
     const auto dr = DrawerRect();
-    return { dr.x + 0.018f, 0.718f + static_cast<float>(slot) * 0.044f, dr.width - 0.036f, 0.038f };
+    return { dr.x + 0.018f, 0.730f + static_cast<float>(slot) * 0.044f, dr.width - 0.036f, 0.038f };
 }
 
 sakura::core::NormRect AccountDrawer::SavedRemoveRect(int slot) const
@@ -85,6 +85,39 @@ void AccountDrawer::RefreshSavedSlots()
         m_savedAccounts.resize(5);
 }
 
+void AccountDrawer::SyncRememberToggleFromSession()
+{
+    if (!m_toggleRememberLogin)
+        return;
+    const auto& api = sakura::net::APIClient::GetInstance();
+    const auto st   = api.GetAuthState();
+    const auto user = api.GetCurrentUser();
+    const bool activeRegistered =
+        (st == sakura::net::AuthState::AuthenticatedOnline ||
+         st == sakura::net::AuthState::AuthenticatedOffline) &&
+        !user.isGuest;
+    m_toggleRememberLogin->SetOn(activeRegistered ? api.GetRememberPassword() : true, false);
+}
+
+void AccountDrawer::OnRememberToggleChanged(bool on)
+{
+    auto& api = sakura::net::APIClient::GetInstance();
+    const auto st   = api.GetAuthState();
+    const auto user = api.GetCurrentUser();
+    const bool activeRegistered =
+        (st == sakura::net::AuthState::AuthenticatedOnline ||
+         st == sakura::net::AuthState::AuthenticatedOffline) &&
+        !user.isGuest;
+
+    api.SetRememberPassword(on, m_inputPassword ? m_inputPassword->GetText() : "");
+    if (activeRegistered)
+    {
+        if (!on)
+            m_statusMessage = "已关闭自动重登并擦除保存的加密密码（当前在线令牌仍有效）";
+        RefreshSavedSlots();
+    }
+}
+
 void AccountDrawer::EnsureControls()
 {
     if (m_inputUsername)
@@ -93,10 +126,10 @@ void AccountDrawer::EnsureControls()
         m_font = sakura::core::ResourceManager::GetInstance().GetDefaultFontHandle();
 
     auto& api = sakura::net::APIClient::GetInstance();
-    m_inputServer      = std::make_unique<TextInput>(sakura::core::NormRect{ 0.673f, 0.228f, 0.309f, 0.038f }, m_font, 0.0165f, 128);
-    m_inputUsername    = std::make_unique<TextInput>(sakura::core::NormRect{ 0.673f, 0.288f, 0.309f, 0.038f }, m_font, 0.0170f, 32);
-    m_inputPassword    = std::make_unique<TextInput>(sakura::core::NormRect{ 0.673f, 0.348f, 0.309f, 0.038f }, m_font, 0.0170f, 64);
-    m_inputNewPassword = std::make_unique<TextInput>(sakura::core::NormRect{ 0.673f, 0.408f, 0.309f, 0.038f }, m_font, 0.0170f, 64);
+    m_inputServer      = std::make_unique<TextInput>(sakura::core::NormRect{ 0.673f, 0.215f, 0.309f, 0.036f }, m_font, 0.0165f, 128);
+    m_inputUsername    = std::make_unique<TextInput>(sakura::core::NormRect{ 0.673f, 0.273f, 0.309f, 0.036f }, m_font, 0.0170f, 32);
+    m_inputPassword    = std::make_unique<TextInput>(sakura::core::NormRect{ 0.673f, 0.331f, 0.309f, 0.036f }, m_font, 0.0170f, 64);
+    m_inputNewPassword = std::make_unique<TextInput>(sakura::core::NormRect{ 0.673f, 0.389f, 0.309f, 0.036f }, m_font, 0.0170f, 64);
 
     m_inputServer->SetText(api.GetServerUrl());
     m_inputServer->SetPlaceholder("在线服地址 (默认 https://steven-lee.tech:233)");
@@ -106,6 +139,13 @@ void AccountDrawer::EnsureControls()
     m_inputNewPassword->SetPlaceholder("新密码 (至少 6 位)");
     m_inputNewPassword->SetPasswordMode(true);
     m_inputNewPassword->SetVisible(false);
+
+    m_toggleRememberLogin = std::make_unique<sakura::ui::Toggle>(
+        sakura::core::NormRect{ 0.938f, 0.375f, 0.044f, 0.032f }, true, m_font, 0.0136f);
+    m_toggleRememberLogin->SetOnChange([this](bool on)
+    {
+        OnRememberToggleChanged(on);
+    });
 
     auto onAuthDone = [this](const sakura::net::AuthResult& r)
     {
@@ -117,6 +157,7 @@ void AccountDrawer::EnsureControls()
             if (m_inputUsername)    m_inputUsername->SetText(r.user.username);
             if (m_inputPassword)    m_inputPassword->SetText("");
             if (m_inputNewPassword) m_inputNewPassword->SetText("");
+            SyncRememberToggleFromSession();
             m_statusMessage = "已在线连接：" + r.user.username;
             ToastManager::Instance().Show("欢迎回来，" + r.user.username, ToastType::Success, 2.8f);
         }
@@ -127,7 +168,7 @@ void AccountDrawer::EnsureControls()
         UpdateControlLayout();
     };
 
-    m_btnGuest = MakeDrawerBtn({ 0.673f, 0.410f, 0.309f, 0.040f }, "一键创建访客通行证", m_font, ButtonVariant::Accent,
+    m_btnGuest = MakeDrawerBtn({ 0.673f, 0.415f, 0.309f, 0.038f }, "一键创建访客通行证", m_font, ButtonVariant::Accent,
         [this, onAuthDone]()
         {
             if (m_busy) return;
@@ -141,7 +182,7 @@ void AccountDrawer::EnsureControls()
             { if (*alive) onAuthDone(r); });
         });
 
-    m_btnUpgradeGuest = MakeDrawerBtn({ 0.673f, 0.410f, 0.309f, 0.040f }, "✦ 升级为正式账号（无损保留战绩）", m_font, ButtonVariant::Primary,
+    m_btnUpgradeGuest = MakeDrawerBtn({ 0.673f, 0.415f, 0.309f, 0.038f }, "✦ 升级为正式账号（无损保留战绩）", m_font, ButtonVariant::Primary,
         [this]()
         {
             if (m_busy) return;
@@ -149,8 +190,10 @@ void AccountDrawer::EnsureControls()
             const std::string pwd   = m_inputPassword ? m_inputPassword->GetText() : "";
             if (uname.size() < 2) { m_statusMessage = "请输入 2~24 字符的期望用户名"; return; }
             if (pwd.size() < 6)   { m_statusMessage = "请设置至少 6 位登录密码"; return; }
+            const bool rememberOn = m_toggleRememberLogin ? m_toggleRememberLogin->IsOn() : true;
             auto& client = sakura::net::APIClient::GetInstance();
             client.SetServerUrl(m_inputServer->GetText());
+            client.SetRememberPassword(rememberOn, pwd);
             m_busy = true;
             m_statusMessage = "正在原地转正并绑定全部成绩...";
             UpdateControlLayout();
@@ -164,6 +207,7 @@ void AccountDrawer::EnsureControls()
                 {
                     if (m_inputUsername) m_inputUsername->SetText(r.user.username);
                     if (m_inputPassword) m_inputPassword->SetText("");
+                    SyncRememberToggleFromSession();
                     m_statusMessage = "已转正为正式账号：" + r.user.username;
                     ToastManager::Instance().Show("访客转正成功！战绩与 Rating 已完整保留", ToastType::Success, 3.4f);
                 }
@@ -175,7 +219,7 @@ void AccountDrawer::EnsureControls()
             });
         });
 
-    m_btnToggleChangePwd = MakeDrawerBtn({ 0.673f, 0.410f, 0.309f, 0.040f }, "✦ 修改登录密码", m_font, ButtonVariant::Accent,
+    m_btnToggleChangePwd = MakeDrawerBtn({ 0.673f, 0.415f, 0.309f, 0.038f }, "✦ 修改登录密码", m_font, ButtonVariant::Accent,
         [this]()
         {
             if (m_busy) return;
@@ -186,7 +230,7 @@ void AccountDrawer::EnsureControls()
             UpdateControlLayout();
         });
 
-    m_btnSubmitNewPwd = MakeDrawerBtn({ 0.673f, 0.458f, 0.309f, 0.040f }, "确认修改密码", m_font, ButtonVariant::Primary,
+    m_btnSubmitNewPwd = MakeDrawerBtn({ 0.673f, 0.436f, 0.309f, 0.038f }, "确认修改密码", m_font, ButtonVariant::Primary,
         [this]()
         {
             if (m_busy) return;
@@ -201,11 +245,13 @@ void AccountDrawer::EnsureControls()
             {
                 if (!*alive) return;
                 m_busy = false;
+                RefreshSavedSlots();
                 if (r.ok)
                 {
                     m_changePwdMode = false;
                     if (m_inputPassword)    m_inputPassword->SetText("");
                     if (m_inputNewPassword) m_inputNewPassword->SetText("");
+                    SyncRememberToggleFromSession();
                     m_statusMessage = "密码已更新，双令牌已轮换";
                     ToastManager::Instance().Show("密码修改成功", ToastType::Success, 3.0f);
                 }
@@ -217,35 +263,43 @@ void AccountDrawer::EnsureControls()
             });
         });
 
-    m_btnLogin = MakeDrawerBtn({ 0.673f, 0.458f, 0.150f, 0.040f }, "登录账号", m_font, ButtonVariant::Primary,
+    m_btnLogin = MakeDrawerBtn({ 0.673f, 0.460f, 0.150f, 0.037f }, "登录账号", m_font, ButtonVariant::Primary,
         [this, onAuthDone]()
         {
             if (m_busy) return;
+            const std::string uname = m_inputUsername ? m_inputUsername->GetText() : "";
+            const std::string pwd   = m_inputPassword ? m_inputPassword->GetText() : "";
+            const bool rememberOn   = m_toggleRememberLogin ? m_toggleRememberLogin->IsOn() : true;
             auto& client = sakura::net::APIClient::GetInstance();
             client.SetServerUrl(m_inputServer->GetText());
+            client.SetRememberPassword(rememberOn, pwd);
             m_busy = true;
             m_statusMessage = "正在登录验证...";
             UpdateControlLayout();
             auto alive = m_alive;
-            client.LoginAsync(m_inputUsername->GetText(), m_inputPassword->GetText(),
+            client.LoginWithRememberAsync(uname, pwd, rememberOn,
                 [alive, onAuthDone](sakura::net::AuthResult r) { if (*alive) onAuthDone(r); });
         });
 
-    m_btnRegister = MakeDrawerBtn({ 0.832f, 0.458f, 0.150f, 0.040f }, "注册账号", m_font, ButtonVariant::Secondary,
+    m_btnRegister = MakeDrawerBtn({ 0.832f, 0.460f, 0.150f, 0.037f }, "注册账号", m_font, ButtonVariant::Secondary,
         [this, onAuthDone]()
         {
             if (m_busy) return;
+            const std::string uname = m_inputUsername ? m_inputUsername->GetText() : "";
+            const std::string pwd   = m_inputPassword ? m_inputPassword->GetText() : "";
+            const bool rememberOn   = m_toggleRememberLogin ? m_toggleRememberLogin->IsOn() : true;
             auto& client = sakura::net::APIClient::GetInstance();
             client.SetServerUrl(m_inputServer->GetText());
+            client.SetRememberPassword(rememberOn, pwd);
             m_busy = true;
             m_statusMessage = "正在创建新账号...";
             UpdateControlLayout();
             auto alive = m_alive;
-            client.RegisterAsync(m_inputUsername->GetText(), m_inputPassword->GetText(),
+            client.RegisterAsync(uname, pwd,
                 [alive, onAuthDone](sakura::net::AuthResult r) { if (*alive) onAuthDone(r); });
         });
 
-    m_btnCloudSync = MakeDrawerBtn({ 0.673f, 0.506f, 0.309f, 0.038f }, "↻ 立即同步云端存档", m_font, ButtonVariant::Secondary,
+    m_btnCloudSync = MakeDrawerBtn({ 0.673f, 0.505f, 0.309f, 0.037f }, "↻ 立即同步云端存档", m_font, ButtonVariant::Secondary,
         [this]()
         {
             auto& client = sakura::net::APIClient::GetInstance();
@@ -271,7 +325,7 @@ void AccountDrawer::EnsureControls()
             });
         });
 
-    m_btnLogout = MakeDrawerBtn({ 0.673f, 0.552f, 0.150f, 0.038f }, "退出登录", m_font, ButtonVariant::Danger,
+    m_btnLogout = MakeDrawerBtn({ 0.673f, 0.549f, 0.150f, 0.037f }, "退出登录", m_font, ButtonVariant::Danger,
         [this]()
         {
             if (m_busy) return;
@@ -287,12 +341,13 @@ void AccountDrawer::EnsureControls()
                 if (m_inputPassword)    m_inputPassword->SetText("");
                 if (m_inputNewPassword) m_inputNewPassword->SetText("");
                 RefreshSavedSlots();
+                SyncRememberToggleFromSession();
                 m_statusMessage = "已退出当前在线账号";
                 UpdateControlLayout();
             });
         });
 
-    m_btnClose = MakeDrawerBtn({ 0.832f, 0.552f, 0.150f, 0.038f }, "收起面板", m_font, ButtonVariant::Secondary,
+    m_btnClose = MakeDrawerBtn({ 0.832f, 0.549f, 0.150f, 0.037f }, "收起面板", m_font, ButtonVariant::Secondary,
         [this]() { Close(); });
 }
 
@@ -306,25 +361,33 @@ void AccountDrawer::UpdateControlLayout()
     const auto& api = sakura::net::APIClient::GetInstance();
     const auto st   = api.GetAuthState();
     const auto user = api.GetCurrentUser();
-    const bool authed = (st == sakura::net::AuthState::AuthenticatedOnline || st == sakura::net::AuthState::AuthenticatedOffline);
+    const bool authed     = (st == sakura::net::AuthState::AuthenticatedOnline || st == sakura::net::AuthState::AuthenticatedOffline);
+    const bool showNewPwd = (m_changePwdMode && authed && !user.isGuest);
 
-    m_inputServer->SetBounds({ x0, 0.228f, w, 0.038f });
-    m_inputUsername->SetBounds({ x0, 0.286f, w, 0.038f });
-    m_inputPassword->SetBounds({ x0, 0.344f, w, 0.038f });
-    m_inputNewPassword->SetBounds({ x0, 0.402f, w, 0.038f });
-    m_inputNewPassword->SetVisible(m_changePwdMode && authed && !user.isGuest);
+    m_inputServer->SetBounds({ x0, 0.215f, w, 0.036f });
+    m_inputUsername->SetBounds({ x0, 0.273f, w, 0.036f });
+    m_inputPassword->SetBounds({ x0, 0.331f, w, 0.036f });
+    m_inputNewPassword->SetBounds({ x0, 0.389f, w, 0.036f });
+    m_inputNewPassword->SetVisible(showNewPwd);
 
-    const float btnBaseY = m_inputNewPassword->IsVisible() ? 0.452f : 0.398f;
-    if (m_changePwdMode && authed && !user.isGuest)
+    if (m_toggleRememberLogin)
+    {
+        m_toggleRememberLogin->SetBounds({ x0 + w - 0.044f, 0.375f, 0.044f, 0.032f });
+        m_toggleRememberLogin->SetVisible(!showNewPwd);
+        m_toggleRememberLogin->SetEnabled(!m_busy);
+    }
+
+    const float btnBaseY = showNewPwd ? 0.436f : 0.415f;
+    if (showNewPwd)
     {
         m_btnGuest->SetVisible(false);
         m_btnUpgradeGuest->SetVisible(false);
         m_btnLogin->SetVisible(false);
         m_btnRegister->SetVisible(false);
-        m_btnSubmitNewPwd->SetBounds({ x0, btnBaseY, hw, 0.040f });
+        m_btnSubmitNewPwd->SetBounds({ x0, btnBaseY, hw, 0.038f });
         m_btnSubmitNewPwd->SetVisible(true);
         m_btnSubmitNewPwd->SetEnabled(!m_busy);
-        m_btnToggleChangePwd->SetBounds({ x0 + hw + 0.009f, btnBaseY, hw, 0.040f });
+        m_btnToggleChangePwd->SetBounds({ x0 + hw + 0.009f, btnBaseY, hw, 0.038f });
         m_btnToggleChangePwd->SetText("取消改密");
         m_btnToggleChangePwd->SetVisible(true);
         m_btnToggleChangePwd->SetEnabled(!m_busy);
@@ -334,14 +397,14 @@ void AccountDrawer::UpdateControlLayout()
         m_btnGuest->SetVisible(false);
         m_btnToggleChangePwd->SetVisible(false);
         m_btnSubmitNewPwd->SetVisible(false);
-        m_btnUpgradeGuest->SetBounds({ x0, btnBaseY, w, 0.040f });
+        m_btnUpgradeGuest->SetBounds({ x0, btnBaseY, w, 0.038f });
         m_btnUpgradeGuest->SetVisible(true);
         m_btnUpgradeGuest->SetEnabled(!m_busy);
-        m_btnLogin->SetBounds({ x0, btnBaseY + 0.048f, hw, 0.038f });
+        m_btnLogin->SetBounds({ x0, btnBaseY + 0.045f, hw, 0.037f });
         m_btnLogin->SetText("切换登录");
         m_btnLogin->SetVisible(true);
         m_btnLogin->SetEnabled(!m_busy);
-        m_btnRegister->SetBounds({ x0 + hw + 0.009f, btnBaseY + 0.048f, hw, 0.038f });
+        m_btnRegister->SetBounds({ x0 + hw + 0.009f, btnBaseY + 0.045f, hw, 0.037f });
         m_btnRegister->SetText("注册新号");
         m_btnRegister->SetVisible(true);
         m_btnRegister->SetEnabled(!m_busy);
@@ -351,15 +414,15 @@ void AccountDrawer::UpdateControlLayout()
         m_btnGuest->SetVisible(false);
         m_btnUpgradeGuest->SetVisible(false);
         m_btnSubmitNewPwd->SetVisible(false);
-        m_btnToggleChangePwd->SetBounds({ x0, btnBaseY, w, 0.040f });
+        m_btnToggleChangePwd->SetBounds({ x0, btnBaseY, w, 0.038f });
         m_btnToggleChangePwd->SetText("✦ 修改登录密码");
         m_btnToggleChangePwd->SetVisible(true);
         m_btnToggleChangePwd->SetEnabled(!m_busy);
-        m_btnLogin->SetBounds({ x0, btnBaseY + 0.048f, hw, 0.038f });
+        m_btnLogin->SetBounds({ x0, btnBaseY + 0.045f, hw, 0.037f });
         m_btnLogin->SetText("重新验证");
         m_btnLogin->SetVisible(true);
         m_btnLogin->SetEnabled(!m_busy);
-        m_btnRegister->SetBounds({ x0 + hw + 0.009f, btnBaseY + 0.048f, hw, 0.038f });
+        m_btnRegister->SetBounds({ x0 + hw + 0.009f, btnBaseY + 0.045f, hw, 0.037f });
         m_btnRegister->SetText("注册新号");
         m_btnRegister->SetVisible(true);
         m_btnRegister->SetEnabled(!m_busy);
@@ -369,25 +432,25 @@ void AccountDrawer::UpdateControlLayout()
         m_btnUpgradeGuest->SetVisible(false);
         m_btnToggleChangePwd->SetVisible(false);
         m_btnSubmitNewPwd->SetVisible(false);
-        m_btnGuest->SetBounds({ x0, btnBaseY, w, 0.040f });
+        m_btnGuest->SetBounds({ x0, btnBaseY, w, 0.038f });
         m_btnGuest->SetVisible(true);
         m_btnGuest->SetEnabled(!m_busy);
-        m_btnLogin->SetBounds({ x0, btnBaseY + 0.048f, hw, 0.038f });
+        m_btnLogin->SetBounds({ x0, btnBaseY + 0.045f, hw, 0.037f });
         m_btnLogin->SetText(st == sakura::net::AuthState::SessionExpired ? "验证重登" : "登录账号");
         m_btnLogin->SetVisible(true);
         m_btnLogin->SetEnabled(!m_busy);
-        m_btnRegister->SetBounds({ x0 + hw + 0.009f, btnBaseY + 0.048f, hw, 0.038f });
+        m_btnRegister->SetBounds({ x0 + hw + 0.009f, btnBaseY + 0.045f, hw, 0.037f });
         m_btnRegister->SetText("注册账号");
         m_btnRegister->SetVisible(true);
         m_btnRegister->SetEnabled(!m_busy);
     }
 
-    const float syncY = btnBaseY + 0.094f;
-    m_btnCloudSync->SetBounds({ x0, syncY, w, 0.038f });
+    const float syncY = showNewPwd ? (btnBaseY + 0.046f) : (btnBaseY + 0.090f);
+    m_btnCloudSync->SetBounds({ x0, syncY, w, 0.037f });
     m_btnCloudSync->SetEnabled(!m_busy && authed);
-    m_btnLogout->SetBounds({ x0, syncY + 0.045f, hw, 0.038f });
+    m_btnLogout->SetBounds({ x0, syncY + 0.044f, hw, 0.037f });
     m_btnLogout->SetEnabled(!m_busy && st != sakura::net::AuthState::Unauthenticated);
-    m_btnClose->SetBounds({ x0 + hw + 0.009f, syncY + 0.045f, hw, 0.038f });
+    m_btnClose->SetBounds({ x0 + hw + 0.009f, syncY + 0.044f, hw, 0.037f });
 }
 
 void AccountDrawer::Open()
@@ -398,12 +461,15 @@ void AccountDrawer::Open()
     m_changePwdMode = false;
     RefreshSavedSlots();
     auto& api = sakura::net::APIClient::GetInstance();
+    const auto user = api.GetCurrentUser();
+    m_lastState  = api.GetAuthState();
+    m_lastUserId = user.id;
     m_inputServer->SetText(api.GetServerUrl());
     m_inputPassword->SetText("");
     m_inputNewPassword->SetText("");
-    const auto user = api.GetCurrentUser();
     if (!user.username.empty())
         m_inputUsername->SetText(user.username);
+    SyncRememberToggleFromSession();
     m_statusMessage = (api.GetAuthState() == sakura::net::AuthState::SessionExpired)
         ? "登录凭据已过期，请重新输入密码验证"
         : "";
@@ -445,6 +511,7 @@ void AccountDrawer::Update(float dt)
         m_lastState  = st;
         m_lastUserId = user.id;
         RefreshSavedSlots();
+        SyncRememberToggleFromSession();
     }
     UpdateControlLayout();
 
@@ -467,6 +534,7 @@ void AccountDrawer::Update(float dt)
     m_inputUsername->Update(dt);
     m_inputPassword->Update(dt);
     if (m_inputNewPassword->IsVisible()) m_inputNewPassword->Update(dt);
+    if (m_toggleRememberLogin && m_toggleRememberLogin->IsVisible()) m_toggleRememberLogin->Update(dt);
     if (m_btnGuest->IsVisible())           m_btnGuest->Update(dt);
     if (m_btnUpgradeGuest->IsVisible())    m_btnUpgradeGuest->Update(dt);
     if (m_btnToggleChangePwd->IsVisible()) m_btnToggleChangePwd->Update(dt);
@@ -492,14 +560,14 @@ void AccountDrawer::Render(sakura::core::Renderer& renderer)
 
     const float x0 = dr.x + 0.018f;
     const float w  = dr.width - 0.036f;
-    VisualStyle::DrawBadgePill(renderer, { x0, 0.058f, 0.142f, 0.024f },
+    VisualStyle::DrawBadgePill(renderer, { x0, 0.056f, 0.142f, 0.023f },
         "SAKURA PASSPORT", m_font, 0.012f, { 48, 36, 72, 220 }, kGold, kGold);
-    renderer.DrawText(m_font, "在线账号与多端云同步", x0, 0.088f, 0.023f, kWhite);
+    renderer.DrawText(m_font, "在线账号与多端云同步", x0, 0.084f, 0.022f, kWhite);
 
     auto& api = sakura::net::APIClient::GetInstance();
     const auto st   = api.GetAuthState();
     const auto user = api.GetCurrentUser();
-    const sakura::core::NormRect idCard{ x0, 0.122f, w, 0.078f };
+    const sakura::core::NormRect idCard{ x0, 0.116f, w, 0.074f };
     renderer.DrawRoundedGradientRect(idCard, 0.010f,
         { 32, 28, 60, 225 }, { 22, 24, 48, 225 }, { 18, 20, 40, 235 }, { 14, 18, 36, 235 });
     renderer.DrawRoundedRectOutlineGradient(idCard, 0.010f, { 250, 216, 157, 145 }, { 246, 178, 206, 65 }, 0.0012f);
@@ -521,30 +589,38 @@ void AccountDrawer::Render(sakura::core::Renderer& renderer)
         stText = "! 凭据已过期  ·  请重新输入密码验证";
         stCol  = kCoral;
     }
-    VisualStyle::DrawTextFit(renderer, m_font, stText, x0 + 0.012f, 0.132f, 0.0135f, w - 0.024f, stCol);
+    VisualStyle::DrawTextFit(renderer, m_font, stText, x0 + 0.012f, 0.125f, 0.0132f, w - 0.024f, stCol);
 
     if (!user.username.empty())
     {
         const std::string badge = user.danBadge.empty() ? "" : ("[" + user.danBadge + "] ");
         const std::string summary = badge + user.username + "   ·   ★ "
             + sakura::game::PPCalculator::FormatRating(user.sakuraRating);
-        VisualStyle::DrawTextFit(renderer, m_font, summary, x0 + 0.012f, 0.160f, 0.0185f, w - 0.024f, kGold);
+        VisualStyle::DrawTextFit(renderer, m_font, summary, x0 + 0.012f, 0.153f, 0.0180f, w - 0.024f, kGold);
     }
     else
     {
-        renderer.DrawText(m_font, "登录后开启全球榜、市场评分与云端存档", x0 + 0.012f, 0.164f, 0.0145f, kPink);
+        renderer.DrawText(m_font, "登录后开启全球榜、市场评分与云端存档", x0 + 0.012f, 0.157f, 0.0142f, kPink);
     }
 
-    renderer.DrawText(m_font, "服务器地址", x0, 0.208f, 0.0128f, kDim);
-    renderer.DrawText(m_font, "用户名 / 昵称", x0, 0.268f, 0.0128f, kDim);
-    renderer.DrawText(m_font, m_changePwdMode ? "当前旧密码" : "登录密码", x0, 0.326f, 0.0128f, kDim);
+    renderer.DrawText(m_font, "服务器地址", x0, 0.198f, 0.0125f, kDim);
+    renderer.DrawText(m_font, "用户名 / 昵称", x0, 0.256f, 0.0125f, kDim);
+    renderer.DrawText(m_font, m_changePwdMode ? "当前旧密码" : "登录密码", x0, 0.314f, 0.0125f, kDim);
     if (m_inputNewPassword->IsVisible())
-        renderer.DrawText(m_font, "设置新密码", x0, 0.384f, 0.0128f, kGold);
+        renderer.DrawText(m_font, "设置新密码", x0, 0.372f, 0.0125f, kGold);
 
     m_inputServer->Render(renderer);
     m_inputUsername->Render(renderer);
     m_inputPassword->Render(renderer);
     if (m_inputNewPassword->IsVisible()) m_inputNewPassword->Render(renderer);
+    if (m_toggleRememberLogin && m_toggleRememberLogin->IsVisible())
+    {
+        VisualStyle::DrawTextFit(
+            renderer, m_font, "记住登录（过期自动重登）",
+            x0, 0.383f, 0.0136f, w - 0.052f,
+            m_toggleRememberLogin->IsOn() ? kWhite : kDim);
+        m_toggleRememberLogin->Render(renderer);
+    }
     if (m_btnGuest->IsVisible())           m_btnGuest->Render(renderer);
     if (m_btnUpgradeGuest->IsVisible())    m_btnUpgradeGuest->Render(renderer);
     if (m_btnToggleChangePwd->IsVisible()) m_btnToggleChangePwd->Render(renderer);
@@ -557,14 +633,14 @@ void AccountDrawer::Render(sakura::core::Renderer& renderer)
 
     if (!m_statusMessage.empty())
     {
-        VisualStyle::DrawTextFit(renderer, m_font, m_statusMessage, x0, 0.658f, 0.0142f, w, kPink);
+        VisualStyle::DrawTextFit(renderer, m_font, m_statusMessage, x0, 0.652f, 0.0140f, w, kPink);
     }
 
-    VisualStyle::DrawGildedDivider(renderer, x0, x0 + w, 0.688f, 0.68f);
-    renderer.DrawText(m_font, "SAVED ACCOUNTS · 最近登录槽位 (免密快切)", x0, 0.696f, 0.0125f, kDim);
+    VisualStyle::DrawGildedDivider(renderer, x0, x0 + w, 0.692f, 0.68f);
+    renderer.DrawText(m_font, "SAVED ACCOUNTS · 最近登录槽位 (免密快切)", x0, 0.702f, 0.0125f, kDim);
     if (m_savedAccounts.empty())
     {
-        renderer.DrawText(m_font, "暂无已保存的本机加密会话槽位", x0, 0.732f, 0.014f, kDim);
+        renderer.DrawText(m_font, "暂无已保存的本机加密会话槽位", x0, 0.740f, 0.014f, kDim);
     }
     else
     {
@@ -582,10 +658,18 @@ void AccountDrawer::Render(sakura::core::Renderer& renderer)
             renderer.DrawRoundedRectOutlineGradient(sr, 0.008f,
                 active ? kGold : (hov ? kPink : sakura::core::Color{ 150, 160, 200, 70 }),
                 { 110, 120, 160, 35 }, 0.0010f);
-            const std::string tag = acc.isGuest ? "[访客] " : "[正式] ";
-            const std::string line = tag + acc.username + "  ★ " + sakura::game::PPCalculator::FormatRating(acc.sakuraRating);
-            VisualStyle::DrawTextFit(renderer, m_font, line, sr.x + 0.010f, sr.y + 0.009f, 0.0145f, sr.width - 0.048f,
+            const std::string badgePrefix = acc.danBadge.empty() ? "" : ("[" + acc.danBadge + "] ");
+            const std::string line = badgePrefix + acc.username + "  ★ " + sakura::game::PPCalculator::FormatRating(acc.sakuraRating);
+            VisualStyle::DrawTextFit(renderer, m_font, line, sr.x + 0.010f, sr.y + 0.009f, 0.0142f, sr.width - 0.112f,
                 active ? kGold : kWhite);
+
+            const bool autoRenew = !acc.encryptedRefreshToken.empty() || acc.rememberPassword;
+            const std::string statusTag = acc.isGuest ? "访客" : (autoRenew ? "自动续期" : "需验证");
+            const sakura::core::Color statusCol = acc.isGuest ? kGold : (autoRenew ? kMint : kCoral);
+            const sakura::core::NormRect tagRect{ sr.x + sr.width - 0.096f, sr.y + 0.006f, 0.060f, 0.026f };
+            VisualStyle::DrawBadgePill(renderer, tagRect, statusTag, m_font, 0.0112f,
+                { 24, 30, 54, 210 }, statusCol.WithAlpha(175), statusCol);
+
             VisualStyle::DrawBadgePill(renderer, rr, "×", m_font, 0.014f,
                 i == m_hoveredRemove ? sakura::core::Color{ 110, 38, 56, 235 } : sakura::core::Color{ 32, 36, 58, 195 },
                 i == m_hoveredRemove ? kCoral : kDim,
@@ -648,6 +732,9 @@ bool AccountDrawer::HandleEvent(const SDL_Event& event)
                         {
                             m_inputServer->SetText(sakura::net::APIClient::GetInstance().GetServerUrl());
                             m_inputUsername->SetText(r.user.username);
+                            if (m_inputPassword)    m_inputPassword->SetText("");
+                            if (m_inputNewPassword) m_inputNewPassword->SetText("");
+                            SyncRememberToggleFromSession();
                             m_statusMessage = "已切换账号：" + r.user.username;
                             ToastManager::Instance().Show("已切换至 " + r.user.username, ToastType::Success, 2.5f);
                         }
@@ -655,6 +742,7 @@ bool AccountDrawer::HandleEvent(const SDL_Event& event)
                         {
                             m_inputUsername->SetText(name);
                             m_inputPassword->SetFocused(true);
+                            SyncRememberToggleFromSession();
                             m_statusMessage = r.error.empty() ? "会话已过期，请输入密码验证" : r.error;
                         }
                         UpdateControlLayout();
@@ -673,6 +761,30 @@ bool AccountDrawer::HandleEvent(const SDL_Event& event)
         consumed = m_inputNewPassword->HandleEvent(event) || consumed;
     if (consumed && (event.type == SDL_EVENT_KEY_DOWN || event.type == SDL_EVENT_TEXT_INPUT || event.type == SDL_EVENT_TEXT_EDITING))
         return true;
+
+    if (m_toggleRememberLogin && m_toggleRememberLogin->IsVisible())
+    {
+        if (m_toggleRememberLogin->HandleEvent(event))
+        {
+            sakura::audio::AudioManager::GetInstance().PlayUISFX(sakura::audio::UISFXType::ButtonClick);
+            return true;
+        }
+        if (!m_busy && event.type == SDL_EVENT_MOUSE_BUTTON_DOWN && event.button.button == SDL_BUTTON_LEFT)
+        {
+            const auto [mx, my] = sakura::core::Input::GetMousePosition();
+            const auto tb = m_toggleRememberLogin->GetBounds();
+            const auto dr = DrawerRect();
+            const sakura::core::NormRect labelHitRect{ dr.x + 0.018f, tb.y, tb.x - (dr.x + 0.018f), tb.height };
+            if (PointInRect(labelHitRect, mx, my))
+            {
+                sakura::audio::AudioManager::GetInstance().PlayUISFX(sakura::audio::UISFXType::ButtonClick);
+                const bool nextVal = !m_toggleRememberLogin->IsOn();
+                m_toggleRememberLogin->SetOn(nextVal, true);
+                OnRememberToggleChanged(nextVal);
+                return true;
+            }
+        }
+    }
 
     if (m_btnGuest->IsVisible()           && m_btnGuest->HandleEvent(event))           return true;
     if (m_btnUpgradeGuest->IsVisible()    && m_btnUpgradeGuest->HandleEvent(event))    return true;

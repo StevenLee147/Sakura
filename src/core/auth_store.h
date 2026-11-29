@@ -27,17 +27,21 @@ struct SavedAccountEntry
     std::string serverUrl;
     std::string encryptedAccessToken;
     std::string encryptedRefreshToken;
+    bool        rememberPassword      = false;
+    std::string encryptedPassword;
     long long   expiresAt             = 0;
     long long   lastUsedAt            = 0;
 };
 
 struct AuthSessionData
 {
-    std::string                    serverUrl = "https://steven-lee.tech:233";
+    std::string                    serverUrl        = "https://steven-lee.tech:233";
     std::string                    activeUserId;
     std::string                    accessToken;
     std::string                    refreshToken;
-    long long                      expiresAt = 0;
+    bool                           rememberPassword = false;
+    std::string                    password;
+    long long                      expiresAt        = 0;
     SavedAccountEntry              profile;
     std::vector<SavedAccountEntry> savedAccounts;
 };
@@ -57,6 +61,11 @@ public:
     void SetCustomStorePath(std::filesystem::path customStorePath);
     std::filesystem::path ResolveStorePath() const;
 
+    void SetRoamingSyncEnabled(bool enabled);
+    bool IsRoamingSyncEnabled() const;
+    void SetCustomRoamingStorePath(std::filesystem::path customRoamingPath);
+    std::filesystem::path ResolveRoamingStorePath() const;
+
     bool Load(Config* legacyConfigToMigrate = nullptr);
     bool Save() const;
 
@@ -72,6 +81,8 @@ public:
                                const std::string& danBadge,
                                const std::string& username = {},
                                std::optional<bool> isGuest = std::nullopt);
+    void SetRememberPassword(bool remember, std::string_view plaintextPassword = {});
+    bool GetRememberPassword() const;
     void ClearActiveTokensKeepIdentity();
     void ClearActiveSession(bool removeFromSavedSlots = false);
 
@@ -84,6 +95,7 @@ public:
 
 private:
     std::filesystem::path ResolveStorePathUnlocked() const;
+    std::filesystem::path ResolveRoamingStorePathUnlocked() const;
     bool HasActiveSessionUnlocked() const;
     bool SaveUnlocked() const;
     long long NextMonotonicTimestampUnlocked(long long floorHint = 0);
@@ -92,6 +104,8 @@ private:
 
     mutable std::mutex    m_mutex;
     std::filesystem::path m_customStorePath;
+    std::filesystem::path m_customRoamingStorePath;
+    bool                  m_roamingSyncEnabled  = false;
     AuthSessionData       m_session;
     long long             m_lastIssuedTimestamp = 0;
 };

@@ -8,6 +8,7 @@
 #include <array>
 #include <chrono>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <limits>
@@ -435,9 +436,149 @@ long long JsonInt64Or(const nlohmann::json& obj, const char* key, long long fall
     return obj[key].get<long long>();
 }
 
+std::string TrimEnvValue(std::string s)
+{
+    while (!s.empty() && (s.front() == ' ' || s.front() == '\t' || s.front() == '\r' || s.front() == '\n'))
+    {
+        s.erase(s.begin());
+    }
+    while (!s.empty() && (s.back() == ' ' || s.back() == '\t' || s.back() == '\r' || s.back() == '\n'))
+    {
+        s.pop_back();
+    }
+    return s;
+}
+
+std::string ReadEnvVar(const char* name)
+{
+    if (name == nullptr || *name == '\0')
+    {
+        return {};
+    }
+#ifdef _MSC_VER
+    char* buffer       = nullptr;
+    std::size_t length = 0;
+    if (_dupenv_s(&buffer, &length, name) != 0 || buffer == nullptr)
+    {
+        return {};
+    }
+    std::string value(buffer);
+    std::free(buffer);
+    return value;
+#else
+    const char* value = std::getenv(name);
+    return (value != nullptr) ? std::string(value) : std::string{};
+#endif
+}
+
+bool IsDisabledRoamingEnvValue(std::string_view value)
+{
+    std::string lowered;
+    lowered.reserve(value.size());
+    for (char ch : value)
+    {
+        if (ch >= 'A' && ch <= 'Z')
+        {
+            lowered.push_back(static_cast<char>(ch - 'A' + 'a'));
+        }
+        else
+        {
+            lowered.push_back(ch);
+        }
+    }
+    return lowered == "0" || lowered == "false" || lowered == "off";
+}
+
+bool AreSameStorePath(const std::filesystem::path& a, const std::filesystem::path& b)
+{
+    if (a.empty() || b.empty())
+    {
+        return a.empty() && b.empty();
+    }
+
+    std::error_code ecExistsA;
+    std::error_code ecExistsB;
+    if (std::filesystem::exists(a, ecExistsA) && !ecExistsA
+        && std::filesystem::exists(b, ecExistsB) && !ecExistsB)
+    {
+        std::error_code ecEq;
+        const bool sameFile = std::filesystem::equivalent(a, b, ecEq);
+        if (!ecEq)
+        {
+            return sameFile;
+        }
+    }
+
+    std::error_code ecA;
+    std::error_code ecB;
+    std::filesystem::path normA = std::filesystem::weakly_canonical(a, ecA);
+    std::filesystem::path normB = std::filesystem::weakly_canonical(b, ecB);
+    if (ecA)
+    {
+        std::error_code absEc;
+        normA = std::filesystem::absolute(a, absEc).lexically_normal();
+    }
+    else
+    {
+        normA = normA.lexically_normal();
+    }
+    if (ecB)
+    {
+        std::error_code absEc;
+        normB = std::filesystem::absolute(b, absEc).lexically_normal();
+    }
+    else
+    {
+        normB = normB.lexically_normal();
+    }
+
+#ifdef _WIN32
+    const std::wstring sA = normA.native();
+    const std::wstring sB = normB.native();
+    return CompareStringOrdinal(
+               sA.data(), static_cast<int>(sA.size()),
+               sB.data(), static_cast<int>(sB.size()),
+               TRUE) == CSTR_EQUAL;
+#else
+    return normA == normB;
+#endif
+}
+
+std::string SanitizeProtectedSecretForDisk(std::string_view candidate)
+{
+    if (candidate.empty())
+    {
+        return {};
+    }
+    if (candidate.starts_with(kDpapiPrefix) || candidate.starts_with(kObfPrefix))
+    {
+        return std::string(candidate);
+    }
+    return AuthStore::ProtectSecret(candidate);
+}
+
+bool HasValidSessionCredentials(const AuthSessionData& session)
+{
+    if (session.activeUserId.empty())
+    {
+        return false;
+    }
+    const bool hasPasswordCred = !session.profile.isGuest
+        && session.rememberPassword
+        && !session.password.empty();
+    return !session.accessToken.empty()
+        || !session.refreshToken.empty()
+        || hasPasswordCred;
+}
+
 nlohmann::json SerializeAccountEntry(const SavedAccountEntry& entry)
 {
-    return nlohmann::json{
+    const bool allowRememberPwd  = !entry.isGuest && entry.rememberPassword;
+    const std::string safeEncPwd = allowRememberPwd
+        ? SanitizeProtectedSecretForDisk(entry.encryptedPassword)
+        : std::string{};
+
+    nlohmann::json out = {
         { "user_id",                 entry.userId },
         { "username",                entry.username },
         { "is_guest",                entry.isGuest },
@@ -445,11 +586,17 @@ nlohmann::json SerializeAccountEntry(const SavedAccountEntry& entry)
         { "sakura_rating",           entry.sakuraRating },
         { "dan_badge",               entry.danBadge },
         { "server_url",              entry.serverUrl },
-        { "encrypted_access_token",  entry.encryptedAccessToken },
-        { "encrypted_refresh_token", entry.encryptedRefreshToken },
+        { "encrypted_access_token",  SanitizeProtectedSecretForDisk(entry.encryptedAccessToken) },
+        { "encrypted_refresh_token", SanitizeProtectedSecretForDisk(entry.encryptedRefreshToken) },
         { "expires_at",              entry.expiresAt },
         { "last_used_at",            entry.lastUsedAt }
     };
+    if (allowRememberPwd && !safeEncPwd.empty())
+    {
+        out["remember_password"]  = true;
+        out["encrypted_password"] = safeEncPwd;
+    }
+    return out;
 }
 
 SavedAccountEntry DeserializeAccountEntry(const nlohmann::json& obj, std::string_view fallbackServerUrl)
@@ -465,9 +612,256 @@ SavedAccountEntry DeserializeAccountEntry(const nlohmann::json& obj, std::string
     entry.serverUrl             = rawUrl.empty() ? std::string(fallbackServerUrl) : NormalizeServerUrl(rawUrl);
     entry.encryptedAccessToken  = JsonStringOr(obj, "encrypted_access_token", "");
     entry.encryptedRefreshToken = JsonStringOr(obj, "encrypted_refresh_token", "");
+    entry.rememberPassword      = !entry.isGuest && JsonBoolOr(obj, "remember_password", false);
+    entry.encryptedPassword     = entry.rememberPassword
+        ? JsonStringOr(obj, "encrypted_password", "")
+        : std::string{};
     entry.expiresAt             = JsonInt64Or(obj, "expires_at", 0LL);
     entry.lastUsedAt            = JsonInt64Or(obj, "last_used_at", 0LL);
     return entry;
+}
+
+void SortAndTrimAccountVector(std::vector<SavedAccountEntry>& accounts)
+{
+    std::stable_sort(accounts.begin(), accounts.end(),
+        [](const SavedAccountEntry& a, const SavedAccountEntry& b)
+        {
+            return a.lastUsedAt > b.lastUsedAt;
+        });
+
+    if (accounts.size() > AuthStore::MAX_SAVED_ACCOUNTS)
+    {
+        accounts.resize(AuthStore::MAX_SAVED_ACCOUNTS);
+    }
+}
+
+SavedAccountEntry MergeSavedAccountEntries(const SavedAccountEntry& primaryEntry,
+                                           const SavedAccountEntry& roamingEntry)
+{
+    if (roamingEntry.lastUsedAt > primaryEntry.lastUsedAt)
+    {
+        SavedAccountEntry merged = roamingEntry;
+        if (!merged.isGuest && merged.rememberPassword && merged.encryptedPassword.empty()
+            && !primaryEntry.isGuest && primaryEntry.rememberPassword && !primaryEntry.encryptedPassword.empty())
+        {
+            merged.encryptedPassword = primaryEntry.encryptedPassword;
+        }
+        if (merged.isGuest || !merged.rememberPassword)
+        {
+            merged.rememberPassword = false;
+            merged.encryptedPassword.clear();
+        }
+        return merged;
+    }
+
+    if (primaryEntry.lastUsedAt > roamingEntry.lastUsedAt)
+    {
+        SavedAccountEntry merged = primaryEntry;
+        if (!merged.isGuest && merged.rememberPassword && merged.encryptedPassword.empty()
+            && !roamingEntry.isGuest && roamingEntry.rememberPassword && !roamingEntry.encryptedPassword.empty())
+        {
+            merged.encryptedPassword = roamingEntry.encryptedPassword;
+        }
+        if (merged.isGuest || !merged.rememberPassword)
+        {
+            merged.rememberPassword = false;
+            merged.encryptedPassword.clear();
+        }
+        return merged;
+    }
+
+    SavedAccountEntry merged = primaryEntry;
+    if (merged.encryptedAccessToken.empty() && !roamingEntry.encryptedAccessToken.empty())
+    {
+        merged.encryptedAccessToken = roamingEntry.encryptedAccessToken;
+        if (merged.expiresAt == 0)
+        {
+            merged.expiresAt = roamingEntry.expiresAt;
+        }
+    }
+    if (merged.encryptedRefreshToken.empty() && !roamingEntry.encryptedRefreshToken.empty())
+    {
+        merged.encryptedRefreshToken = roamingEntry.encryptedRefreshToken;
+    }
+    if (!merged.isGuest && merged.encryptedPassword.empty()
+        && !roamingEntry.isGuest && roamingEntry.rememberPassword && !roamingEntry.encryptedPassword.empty())
+    {
+        merged.rememberPassword  = true;
+        merged.encryptedPassword = roamingEntry.encryptedPassword;
+    }
+    if (merged.isGuest || !merged.rememberPassword)
+    {
+        merged.rememberPassword = false;
+        merged.encryptedPassword.clear();
+    }
+    return merged;
+}
+
+bool ParseSessionFile(const std::filesystem::path& filePath,
+                      std::string_view fallbackServerUrl,
+                      AuthSessionData& outSession,
+                      bool isRoaming)
+{
+    try
+    {
+        std::ifstream ifs(filePath, std::ios::binary);
+        if (!ifs.is_open())
+        {
+            if (isRoaming)
+            {
+                LOG_WARN("AuthStore: failed to open roaming auth session store: {}", filePath.generic_string());
+            }
+            else
+            {
+                LOG_ERROR("AuthStore: failed to open auth session store: {}", filePath.generic_string());
+            }
+            return false;
+        }
+
+        const nlohmann::json root = nlohmann::json::parse(ifs, nullptr, true, true);
+        if (!root.is_object())
+        {
+            LOG_WARN("AuthStore: root JSON in {} is not an object", filePath.generic_string());
+            return false;
+        }
+
+        AuthSessionData parsed;
+        parsed.serverUrl    = NormalizeServerUrl(JsonStringOr(root, "server_url", fallbackServerUrl));
+        parsed.activeUserId = JsonStringOr(root, "active_user_id", "");
+        parsed.expiresAt    = JsonInt64Or(root, "expires_at", 0LL);
+
+        const std::string rootEncAccess  = JsonStringOr(root, "encrypted_access_token", "");
+        const std::string rootEncRefresh = JsonStringOr(root, "encrypted_refresh_token", "");
+        const bool        rootRemember   = JsonBoolOr(root, "remember_password", false);
+        const std::string rootEncPwd     = JsonStringOr(root, "encrypted_password", "");
+
+        if (!rootEncAccess.empty())
+        {
+            parsed.accessToken = AuthStore::UnprotectSecret(rootEncAccess).value_or(std::string{});
+        }
+        if (!rootEncRefresh.empty())
+        {
+            parsed.refreshToken = AuthStore::UnprotectSecret(rootEncRefresh).value_or(std::string{});
+        }
+
+        if (root.contains("profile") && root["profile"].is_object())
+        {
+            parsed.profile = DeserializeAccountEntry(root["profile"], parsed.serverUrl);
+        }
+
+        if (root.contains("saved_accounts") && root["saved_accounts"].is_array())
+        {
+            for (const auto& item : root["saved_accounts"])
+            {
+                if (!item.is_object())
+                {
+                    continue;
+                }
+                SavedAccountEntry entry = DeserializeAccountEntry(item, parsed.serverUrl);
+                if (entry.userId.empty())
+                {
+                    continue;
+                }
+                auto dup = std::find_if(parsed.savedAccounts.begin(), parsed.savedAccounts.end(),
+                    [&](const SavedAccountEntry& existing) { return existing.userId == entry.userId; });
+                if (dup != parsed.savedAccounts.end())
+                {
+                    *dup = MergeSavedAccountEntries(*dup, entry);
+                }
+                else
+                {
+                    parsed.savedAccounts.push_back(std::move(entry));
+                }
+            }
+            SortAndTrimAccountVector(parsed.savedAccounts);
+        }
+
+        if (parsed.profile.userId.empty() && !parsed.activeUserId.empty())
+        {
+            auto it = std::find_if(parsed.savedAccounts.begin(), parsed.savedAccounts.end(),
+                [&](const SavedAccountEntry& entry) { return entry.userId == parsed.activeUserId; });
+            if (it != parsed.savedAccounts.end())
+            {
+                parsed.profile = *it;
+            }
+        }
+
+        if (rootEncAccess.empty() && !parsed.profile.encryptedAccessToken.empty())
+        {
+            parsed.accessToken = AuthStore::UnprotectSecret(parsed.profile.encryptedAccessToken).value_or(std::string{});
+        }
+        if (rootEncRefresh.empty() && !parsed.profile.encryptedRefreshToken.empty())
+        {
+            parsed.refreshToken = AuthStore::UnprotectSecret(parsed.profile.encryptedRefreshToken).value_or(std::string{});
+        }
+
+        if (parsed.activeUserId.empty() || parsed.profile.isGuest)
+        {
+            parsed.rememberPassword          = false;
+            parsed.password.clear();
+            parsed.profile.rememberPassword  = false;
+            parsed.profile.encryptedPassword.clear();
+        }
+        else
+        {
+            bool effectiveRemember      = rootRemember || parsed.profile.rememberPassword;
+            std::string effectiveEncPwd = !rootEncPwd.empty() ? rootEncPwd : parsed.profile.encryptedPassword;
+            if (effectiveEncPwd.empty())
+            {
+                auto slotIt = std::find_if(parsed.savedAccounts.begin(), parsed.savedAccounts.end(),
+                    [&](const SavedAccountEntry& entry) { return entry.userId == parsed.activeUserId; });
+                if (slotIt != parsed.savedAccounts.end() && !slotIt->isGuest && slotIt->rememberPassword)
+                {
+                    effectiveRemember = true;
+                    effectiveEncPwd   = slotIt->encryptedPassword;
+                }
+            }
+
+            if (effectiveRemember && !effectiveEncPwd.empty())
+            {
+                auto decPwd = AuthStore::UnprotectSecret(effectiveEncPwd);
+                if (decPwd.has_value() && !decPwd->empty())
+                {
+                    parsed.rememberPassword          = true;
+                    parsed.password                  = std::move(*decPwd);
+                    parsed.profile.rememberPassword  = true;
+                    parsed.profile.encryptedPassword = effectiveEncPwd;
+                }
+                else
+                {
+                    parsed.rememberPassword          = false;
+                    parsed.password.clear();
+                    parsed.profile.rememberPassword  = false;
+                    parsed.profile.encryptedPassword.clear();
+                }
+            }
+            else
+            {
+                parsed.rememberPassword          = effectiveRemember;
+                parsed.password.clear();
+                parsed.profile.rememberPassword  = effectiveRemember;
+                parsed.profile.encryptedPassword.clear();
+            }
+        }
+
+        if (!rootEncAccess.empty() && parsed.accessToken.empty())
+        {
+            parsed.profile.encryptedAccessToken.clear();
+        }
+        if (!rootEncRefresh.empty() && parsed.refreshToken.empty())
+        {
+            parsed.profile.encryptedRefreshToken.clear();
+        }
+
+        outSession = std::move(parsed);
+        return true;
+    }
+    catch (const std::exception& e)
+    {
+        (void)e;
+        LOG_WARN("AuthStore: failed to parse {}: {}", filePath.generic_string(), e.what());
+        return false;
+    }
 }
 
 } // namespace
@@ -504,10 +898,80 @@ std::filesystem::path AuthStore::ResolveStorePathUnlocked() const
     return std::filesystem::path(Paths::User("config/auth_session.json"));
 }
 
+void AuthStore::SetRoamingSyncEnabled(bool enabled)
+{
+    std::lock_guard lock(m_mutex);
+    m_roamingSyncEnabled = enabled;
+}
+
+bool AuthStore::IsRoamingSyncEnabled() const
+{
+    std::lock_guard lock(m_mutex);
+    return m_roamingSyncEnabled;
+}
+
+void AuthStore::SetCustomRoamingStorePath(std::filesystem::path customRoamingPath)
+{
+    std::lock_guard lock(m_mutex);
+    m_customRoamingStorePath = std::move(customRoamingPath);
+}
+
+std::filesystem::path AuthStore::ResolveRoamingStorePath() const
+{
+    std::lock_guard lock(m_mutex);
+    return ResolveRoamingStorePathUnlocked();
+}
+
+std::filesystem::path AuthStore::ResolveRoamingStorePathUnlocked() const
+{
+    if (!m_customRoamingStorePath.empty())
+    {
+        return m_customRoamingStorePath;
+    }
+
+    const std::string envOverride = TrimEnvValue(ReadEnvVar("SAKURA_ROAMING_AUTH_PATH"));
+    if (!envOverride.empty())
+    {
+        if (IsDisabledRoamingEnvValue(envOverride))
+        {
+            return {};
+        }
+        if (m_customStorePath.empty())
+        {
+            return std::filesystem::path(envOverride);
+        }
+    }
+
+    if (!m_roamingSyncEnabled || !m_customStorePath.empty())
+    {
+        return {};
+    }
+
+#ifdef _WIN32
+    const std::string appdata = TrimEnvValue(ReadEnvVar("APPDATA"));
+    if (appdata.empty())
+    {
+        return {};
+    }
+    return std::filesystem::path(appdata) / "Sakura" / "Sakura" / "config" / "auth_session.json";
+#else
+    const std::string xdgConfigHome = TrimEnvValue(ReadEnvVar("XDG_CONFIG_HOME"));
+    if (!xdgConfigHome.empty())
+    {
+        return std::filesystem::path(xdgConfigHome) / "Sakura" / "Sakura" / "config" / "auth_session.json";
+    }
+    const std::string homeDir = TrimEnvValue(ReadEnvVar("HOME"));
+    if (!homeDir.empty())
+    {
+        return std::filesystem::path(homeDir) / ".config" / "Sakura" / "Sakura" / "config" / "auth_session.json";
+    }
+    return {};
+#endif
+}
+
 bool AuthStore::HasActiveSessionUnlocked() const
 {
-    return !m_session.activeUserId.empty()
-        && (!m_session.accessToken.empty() || !m_session.refreshToken.empty());
+    return HasValidSessionCredentials(m_session);
 }
 
 bool AuthStore::HasActiveSession() const
@@ -564,16 +1028,7 @@ long long AuthStore::NextMonotonicTimestampUnlocked(long long floorHint)
 
 void AuthStore::SortAndTrimSavedAccountsUnlocked()
 {
-    std::stable_sort(m_session.savedAccounts.begin(), m_session.savedAccounts.end(),
-        [](const SavedAccountEntry& a, const SavedAccountEntry& b)
-        {
-            return a.lastUsedAt > b.lastUsedAt;
-        });
-
-    if (m_session.savedAccounts.size() > MAX_SAVED_ACCOUNTS)
-    {
-        m_session.savedAccounts.resize(MAX_SAVED_ACCOUNTS);
-    }
+    SortAndTrimAccountVector(m_session.savedAccounts);
 }
 
 void AuthStore::UpsertActiveSessionUnlocked(const AuthSessionData& session)
@@ -598,6 +1053,91 @@ void AuthStore::UpsertActiveSessionUnlocked(const AuthSessionData& session)
         plainRefresh = UnprotectSecret(session.profile.encryptedRefreshToken).value_or(std::string{});
     }
 
+    bool existingRemember = false;
+    std::string existingPlainPwd;
+    std::string existingEncPwd;
+    if (!resolvedUserId.empty() && !session.profile.isGuest)
+    {
+        if (m_session.activeUserId == resolvedUserId && !m_session.profile.isGuest)
+        {
+            if (m_session.rememberPassword || m_session.profile.rememberPassword)
+            {
+                existingRemember = true;
+            }
+            existingPlainPwd = m_session.password;
+            existingEncPwd   = m_session.profile.encryptedPassword;
+        }
+        auto prevSlot = std::find_if(m_session.savedAccounts.begin(), m_session.savedAccounts.end(),
+            [&](const SavedAccountEntry& entry) { return entry.userId == resolvedUserId; });
+        if (prevSlot != m_session.savedAccounts.end() && !prevSlot->isGuest)
+        {
+            if (!existingRemember && prevSlot->rememberPassword)
+            {
+                existingRemember = true;
+            }
+            if (existingEncPwd.empty() && !prevSlot->encryptedPassword.empty())
+            {
+                existingEncPwd = prevSlot->encryptedPassword;
+            }
+        }
+        if (existingPlainPwd.empty() && !existingEncPwd.empty())
+        {
+            existingPlainPwd = UnprotectSecret(existingEncPwd).value_or(std::string{});
+            if (existingPlainPwd.empty())
+            {
+                existingEncPwd.clear();
+            }
+        }
+    }
+
+    bool resolvedRemember = false;
+    std::string plainPassword;
+    std::string encPassword;
+    if (!session.profile.isGuest && !resolvedUserId.empty())
+    {
+        const bool callerRequestedRemember = session.rememberPassword || session.profile.rememberPassword;
+        if (callerRequestedRemember)
+        {
+            if (!session.password.empty())
+            {
+                resolvedRemember = true;
+                plainPassword    = session.password;
+                encPassword      = ProtectSecret(plainPassword);
+            }
+            else if (!session.profile.encryptedPassword.empty())
+            {
+                encPassword   = SanitizeProtectedSecretForDisk(session.profile.encryptedPassword);
+                plainPassword = UnprotectSecret(encPassword).value_or(std::string{});
+                if (!plainPassword.empty())
+                {
+                    resolvedRemember = true;
+                }
+                else
+                {
+                    encPassword.clear();
+                }
+            }
+            else if (existingRemember && !existingEncPwd.empty() && !existingPlainPwd.empty())
+            {
+                resolvedRemember = true;
+                plainPassword    = std::move(existingPlainPwd);
+                encPassword      = std::move(existingEncPwd);
+            }
+            else
+            {
+                resolvedRemember = true;
+            }
+        }
+        else if (session.password.empty() && session.profile.encryptedPassword.empty()
+                 && existingRemember && !existingEncPwd.empty() && !existingPlainPwd.empty())
+        {
+            // Preserve remembered encrypted password across routine token refresh / profile updates
+            resolvedRemember = true;
+            plainPassword    = std::move(existingPlainPwd);
+            encPassword      = std::move(existingEncPwd);
+        }
+    }
+
     const long long resolvedExpiresAt = (session.expiresAt != 0)
         ? session.expiresAt
         : session.profile.expiresAt;
@@ -606,20 +1146,24 @@ void AuthStore::UpsertActiveSessionUnlocked(const AuthSessionData& session)
     const std::string encRefresh = ProtectSecret(plainRefresh);
     const long long   usedAt     = NextMonotonicTimestampUnlocked(session.profile.lastUsedAt);
 
-    SavedAccountEntry activeEntry = session.profile;
+    SavedAccountEntry activeEntry     = session.profile;
     activeEntry.userId                = resolvedUserId;
     activeEntry.serverUrl             = resolvedUrl;
     activeEntry.encryptedAccessToken  = encAccess;
     activeEntry.encryptedRefreshToken = encRefresh;
+    activeEntry.rememberPassword      = resolvedRemember;
+    activeEntry.encryptedPassword     = resolvedRemember ? encPassword : std::string{};
     activeEntry.expiresAt             = resolvedExpiresAt;
     activeEntry.lastUsedAt            = usedAt;
 
-    m_session.serverUrl    = resolvedUrl;
-    m_session.activeUserId = resolvedUserId;
-    m_session.accessToken  = std::move(plainAccess);
-    m_session.refreshToken = std::move(plainRefresh);
-    m_session.expiresAt    = resolvedExpiresAt;
-    m_session.profile      = activeEntry;
+    m_session.serverUrl        = resolvedUrl;
+    m_session.activeUserId     = resolvedUserId;
+    m_session.accessToken      = std::move(plainAccess);
+    m_session.refreshToken     = std::move(plainRefresh);
+    m_session.rememberPassword = resolvedRemember;
+    m_session.password         = resolvedRemember ? std::move(plainPassword) : std::string{};
+    m_session.expiresAt        = resolvedExpiresAt;
+    m_session.profile          = activeEntry;
 
     if (!resolvedUserId.empty())
     {
@@ -664,6 +1208,13 @@ void AuthStore::UpdateProfileMetadata(double totalPP,
     if (isGuest.has_value())
     {
         m_session.profile.isGuest = *isGuest;
+        if (*isGuest)
+        {
+            m_session.rememberPassword         = false;
+            m_session.password.clear();
+            m_session.profile.rememberPassword = false;
+            m_session.profile.encryptedPassword.clear();
+        }
     }
 
     const std::string targetUserId = !m_session.activeUserId.empty()
@@ -685,6 +1236,11 @@ void AuthStore::UpdateProfileMetadata(double totalPP,
                 if (isGuest.has_value())
                 {
                     entry.isGuest = *isGuest;
+                    if (*isGuest)
+                    {
+                        entry.rememberPassword = false;
+                        entry.encryptedPassword.clear();
+                    }
                 }
                 break;
             }
@@ -692,6 +1248,91 @@ void AuthStore::UpdateProfileMetadata(double totalPP,
     }
 
     SaveUnlocked();
+}
+
+void AuthStore::SetRememberPassword(bool remember, std::string_view plaintextPassword)
+{
+    std::lock_guard lock(m_mutex);
+    const std::string targetUserId = !m_session.activeUserId.empty()
+        ? m_session.activeUserId
+        : m_session.profile.userId;
+
+    if (!remember || m_session.profile.isGuest || targetUserId.empty())
+    {
+        m_session.rememberPassword         = false;
+        m_session.password.clear();
+        m_session.profile.rememberPassword = false;
+        m_session.profile.encryptedPassword.clear();
+        if (!targetUserId.empty())
+        {
+            for (auto& entry : m_session.savedAccounts)
+            {
+                if (entry.userId == targetUserId)
+                {
+                    entry.rememberPassword = false;
+                    entry.encryptedPassword.clear();
+                    break;
+                }
+            }
+        }
+        SaveUnlocked();
+        return;
+    }
+
+    m_session.rememberPassword         = true;
+    m_session.profile.rememberPassword = true;
+
+    if (!plaintextPassword.empty())
+    {
+        m_session.password                  = std::string(plaintextPassword);
+        m_session.profile.encryptedPassword = ProtectSecret(plaintextPassword);
+    }
+    else if (!m_session.password.empty())
+    {
+        m_session.profile.encryptedPassword = ProtectSecret(m_session.password);
+    }
+    else if (!m_session.profile.encryptedPassword.empty())
+    {
+        m_session.password = UnprotectSecret(m_session.profile.encryptedPassword).value_or(std::string{});
+        if (m_session.password.empty())
+        {
+            m_session.profile.encryptedPassword.clear();
+        }
+    }
+    else
+    {
+        for (const auto& entry : m_session.savedAccounts)
+        {
+            if (entry.userId == targetUserId && !entry.isGuest && !entry.encryptedPassword.empty())
+            {
+                auto dec = UnprotectSecret(entry.encryptedPassword);
+                if (dec.has_value() && !dec->empty())
+                {
+                    m_session.password                  = std::move(*dec);
+                    m_session.profile.encryptedPassword = entry.encryptedPassword;
+                }
+                break;
+            }
+        }
+    }
+
+    for (auto& entry : m_session.savedAccounts)
+    {
+        if (entry.userId == targetUserId)
+        {
+            entry.rememberPassword  = true;
+            entry.encryptedPassword = m_session.profile.encryptedPassword;
+            break;
+        }
+    }
+
+    SaveUnlocked();
+}
+
+bool AuthStore::GetRememberPassword() const
+{
+    std::lock_guard lock(m_mutex);
+    return !m_session.profile.isGuest && m_session.rememberPassword;
 }
 
 void AuthStore::ClearActiveTokensKeepIdentity()
@@ -739,6 +1380,8 @@ void AuthStore::ClearActiveSession(bool removeFromSavedSlots)
     m_session.activeUserId.clear();
     m_session.accessToken.clear();
     m_session.refreshToken.clear();
+    m_session.rememberPassword = false;
+    m_session.password.clear();
     m_session.expiresAt = 0;
     m_session.profile   = SavedAccountEntry{};
 
@@ -798,12 +1441,30 @@ bool AuthStore::SwitchToSavedAccount(const std::string& userId, AuthSessionData*
         }
     }
 
-    if (decryptFailed && plainAccess.empty() && plainRefresh.empty())
+    bool rememberPwd = !it->isGuest && it->rememberPassword;
+    std::string plainPassword;
+    if (rememberPwd && !it->encryptedPassword.empty())
     {
-        m_session.activeUserId = it->userId;
+        auto dec = UnprotectSecret(it->encryptedPassword);
+        if (dec.has_value() && !dec->empty())
+        {
+            plainPassword = std::move(*dec);
+        }
+        else
+        {
+            decryptFailed = true;
+            rememberPwd   = false;
+        }
+    }
+
+    if (decryptFailed && plainAccess.empty() && plainRefresh.empty() && plainPassword.empty())
+    {
+        m_session.activeUserId     = it->userId;
         m_session.accessToken.clear();
         m_session.refreshToken.clear();
-        m_session.expiresAt    = 0;
+        m_session.rememberPassword = false;
+        m_session.password.clear();
+        m_session.expiresAt        = 0;
         if (!it->serverUrl.empty())
         {
             m_session.serverUrl = NormalizeServerUrl(it->serverUrl);
@@ -811,12 +1472,35 @@ bool AuthStore::SwitchToSavedAccount(const std::string& userId, AuthSessionData*
         m_session.profile = *it;
         m_session.profile.encryptedAccessToken.clear();
         m_session.profile.encryptedRefreshToken.clear();
+        m_session.profile.rememberPassword = false;
+        m_session.profile.encryptedPassword.clear();
         m_session.profile.expiresAt = 0;
         if (outSession != nullptr)
         {
             *outSession = m_session;
         }
         return false;
+    }
+
+    if (!it->encryptedAccessToken.empty() && plainAccess.empty())
+    {
+        it->encryptedAccessToken.clear();
+        it->expiresAt = 0;
+    }
+    if (!it->encryptedRefreshToken.empty() && plainRefresh.empty())
+    {
+        it->encryptedRefreshToken.clear();
+    }
+    if (it->isGuest || !rememberPwd)
+    {
+        it->rememberPassword = false;
+        it->encryptedPassword.clear();
+    }
+    else if (!it->encryptedPassword.empty() && plainPassword.empty())
+    {
+        it->rememberPassword = false;
+        it->encryptedPassword.clear();
+        rememberPwd          = false;
     }
 
     it->lastUsedAt = NextMonotonicTimestampUnlocked();
@@ -829,11 +1513,13 @@ bool AuthStore::SwitchToSavedAccount(const std::string& userId, AuthSessionData*
     const SavedAccountEntry activated = *it;
     SortAndTrimSavedAccountsUnlocked();
 
-    m_session.activeUserId = activated.userId;
-    m_session.accessToken  = std::move(plainAccess);
-    m_session.refreshToken = std::move(plainRefresh);
-    m_session.expiresAt    = activated.expiresAt;
-    m_session.profile      = activated;
+    m_session.activeUserId     = activated.userId;
+    m_session.accessToken      = std::move(plainAccess);
+    m_session.refreshToken     = std::move(plainRefresh);
+    m_session.rememberPassword = rememberPwd;
+    m_session.password         = rememberPwd ? std::move(plainPassword) : std::string{};
+    m_session.expiresAt        = activated.expiresAt;
+    m_session.profile          = activated;
 
     SaveUnlocked();
 
@@ -864,6 +1550,8 @@ bool AuthStore::RemoveSavedAccount(const std::string& userId)
         m_session.activeUserId.clear();
         m_session.accessToken.clear();
         m_session.refreshToken.clear();
+        m_session.rememberPassword = false;
+        m_session.password.clear();
         m_session.expiresAt = 0;
         m_session.profile   = SavedAccountEntry{};
     }
@@ -880,11 +1568,10 @@ bool AuthStore::Load(Config* legacyConfigToMigrate)
     std::lock_guard lock(m_mutex);
 
     m_session = AuthSessionData{};
-    if (legacyConfigToMigrate != nullptr)
-    {
-        m_session.serverUrl = NormalizeServerUrl(
-            legacyConfigToMigrate->Get<std::string>("online.server_url", std::string(kDefaultServerUrl)));
-    }
+    const std::string defaultServerUrl = (legacyConfigToMigrate != nullptr)
+        ? NormalizeServerUrl(legacyConfigToMigrate->Get<std::string>("online.server_url", std::string(kDefaultServerUrl)))
+        : std::string(kDefaultServerUrl);
+    m_session.serverUrl = defaultServerUrl;
 
     const std::filesystem::path storePath = ResolveStorePathUnlocked();
     std::error_code ec;
@@ -893,117 +1580,168 @@ bool AuthStore::Load(Config* legacyConfigToMigrate)
 
     if (fileExists)
     {
-        try
+        AuthSessionData primarySession;
+        if (ParseSessionFile(storePath, defaultServerUrl, primarySession, false))
         {
-            std::ifstream ifs(storePath, std::ios::binary);
-            if (!ifs.is_open())
+            m_session = std::move(primarySession);
+        }
+        else
+        {
+            m_session        = AuthSessionData{};
+            m_session.serverUrl = defaultServerUrl;
+            parsedExistingOk = false;
+        }
+    }
+
+    const std::filesystem::path roamingPath = ResolveRoamingStorePathUnlocked();
+    const bool distinctRoaming = !roamingPath.empty() && !AreSameStorePath(storePath, roamingPath);
+    std::error_code roamEc;
+    const bool roamingExists = distinctRoaming && std::filesystem::exists(roamingPath, roamEc) && !roamEc;
+    bool roamingMerged = false;
+
+    if (roamingExists)
+    {
+        AuthSessionData roamingSession;
+        if (ParseSessionFile(roamingPath, m_session.serverUrl, roamingSession, true))
+        {
+            roamingMerged = true;
+
+            for (const auto& roamEntry : roamingSession.savedAccounts)
             {
-                LOG_ERROR("AuthStore: failed to open auth session store: {}", storePath.generic_string());
-                parsedExistingOk = false;
-            }
-            else
-            {
-                const nlohmann::json root = nlohmann::json::parse(ifs, nullptr, true, true);
-                if (!root.is_object())
+                if (roamEntry.userId.empty())
                 {
-                    LOG_WARN("AuthStore: root JSON in {} is not an object", storePath.generic_string());
-                    parsedExistingOk = false;
+                    continue;
+                }
+                auto it = std::find_if(m_session.savedAccounts.begin(), m_session.savedAccounts.end(),
+                    [&](const SavedAccountEntry& existing) { return existing.userId == roamEntry.userId; });
+                if (it != m_session.savedAccounts.end())
+                {
+                    *it = MergeSavedAccountEntries(*it, roamEntry);
                 }
                 else
                 {
-                    m_session.serverUrl = NormalizeServerUrl(
-                        JsonStringOr(root, "server_url", m_session.serverUrl));
-                    m_session.activeUserId = JsonStringOr(root, "active_user_id", "");
-                    m_session.expiresAt    = JsonInt64Or(root, "expires_at", 0LL);
+                    m_session.savedAccounts.push_back(roamEntry);
+                }
+            }
+            SortAndTrimSavedAccountsUnlocked();
 
-                    const std::string rootEncAccess  = JsonStringOr(root, "encrypted_access_token", "");
-                    const std::string rootEncRefresh = JsonStringOr(root, "encrypted_refresh_token", "");
+            const bool primaryHasActive = HasValidSessionCredentials(m_session);
+            const bool roamingHasActive = HasValidSessionCredentials(roamingSession);
 
-                    if (!rootEncAccess.empty())
+            const bool adoptRoamingActive =
+                (!primaryHasActive && (roamingHasActive || (m_session.activeUserId.empty() && !roamingSession.activeUserId.empty())))
+                || (roamingHasActive && roamingSession.profile.lastUsedAt > m_session.profile.lastUsedAt);
+
+            if (adoptRoamingActive)
+            {
+                m_session.serverUrl        = roamingSession.serverUrl;
+                m_session.activeUserId     = roamingSession.activeUserId;
+                m_session.accessToken      = roamingSession.accessToken;
+                m_session.refreshToken     = roamingSession.refreshToken;
+                m_session.rememberPassword = roamingSession.rememberPassword;
+                m_session.password         = roamingSession.password;
+                m_session.expiresAt        = roamingSession.expiresAt;
+                m_session.profile          = roamingSession.profile;
+            }
+            else if (!m_session.activeUserId.empty()
+                     && m_session.activeUserId == roamingSession.activeUserId
+                     && roamingSession.profile.lastUsedAt == m_session.profile.lastUsedAt)
+            {
+                if (m_session.accessToken.empty() && !roamingSession.accessToken.empty())
+                {
+                    m_session.accessToken                  = roamingSession.accessToken;
+                    m_session.profile.encryptedAccessToken = roamingSession.profile.encryptedAccessToken;
+                    if (m_session.expiresAt == 0)
                     {
-                        m_session.accessToken = UnprotectSecret(rootEncAccess).value_or(std::string{});
+                        m_session.expiresAt         = roamingSession.expiresAt;
+                        m_session.profile.expiresAt = roamingSession.expiresAt;
                     }
-                    if (!rootEncRefresh.empty())
-                    {
-                        m_session.refreshToken = UnprotectSecret(rootEncRefresh).value_or(std::string{});
-                    }
+                }
+                if (m_session.refreshToken.empty() && !roamingSession.refreshToken.empty())
+                {
+                    m_session.refreshToken                  = roamingSession.refreshToken;
+                    m_session.profile.encryptedRefreshToken = roamingSession.profile.encryptedRefreshToken;
+                }
+                if (!m_session.profile.isGuest && m_session.password.empty()
+                    && !roamingSession.profile.isGuest && roamingSession.rememberPassword && !roamingSession.password.empty())
+                {
+                    m_session.rememberPassword          = true;
+                    m_session.password                  = roamingSession.password;
+                    m_session.profile.rememberPassword  = true;
+                    m_session.profile.encryptedPassword = roamingSession.profile.encryptedPassword;
+                }
+            }
+            else if (!fileExists && !roamingSession.serverUrl.empty())
+            {
+                m_session.serverUrl = roamingSession.serverUrl;
+            }
 
-                    if (root.contains("profile") && root["profile"].is_object())
-                    {
-                        m_session.profile = DeserializeAccountEntry(root["profile"], m_session.serverUrl);
-                        if (m_session.profile.lastUsedAt > m_lastIssuedTimestamp)
-                        {
-                            m_lastIssuedTimestamp = m_session.profile.lastUsedAt;
-                        }
-                    }
-
-                    if (root.contains("saved_accounts") && root["saved_accounts"].is_array())
-                    {
-                        for (const auto& item : root["saved_accounts"])
-                        {
-                            if (!item.is_object())
-                            {
-                                continue;
-                            }
-                            SavedAccountEntry entry = DeserializeAccountEntry(item, m_session.serverUrl);
-                            if (entry.userId.empty())
-                            {
-                                continue;
-                            }
-                            if (entry.lastUsedAt > m_lastIssuedTimestamp)
-                            {
-                                m_lastIssuedTimestamp = entry.lastUsedAt;
-                            }
-                            auto dup = std::find_if(m_session.savedAccounts.begin(), m_session.savedAccounts.end(),
-                                [&](const SavedAccountEntry& existing) { return existing.userId == entry.userId; });
-                            if (dup != m_session.savedAccounts.end())
-                            {
-                                if (entry.lastUsedAt >= dup->lastUsedAt)
-                                {
-                                    *dup = std::move(entry);
-                                }
-                            }
-                            else
-                            {
-                                m_session.savedAccounts.push_back(std::move(entry));
-                            }
-                        }
-                        SortAndTrimSavedAccountsUnlocked();
-                    }
-
-                    if (m_session.profile.userId.empty() && !m_session.activeUserId.empty())
-                    {
-                        auto it = std::find_if(m_session.savedAccounts.begin(), m_session.savedAccounts.end(),
-                            [&](const SavedAccountEntry& entry) { return entry.userId == m_session.activeUserId; });
-                        if (it != m_session.savedAccounts.end())
-                        {
-                            m_session.profile = *it;
-                        }
-                    }
-
-                    if (rootEncAccess.empty() && !m_session.profile.encryptedAccessToken.empty())
+            if (!m_session.activeUserId.empty())
+            {
+                auto activeSlot = std::find_if(m_session.savedAccounts.begin(), m_session.savedAccounts.end(),
+                    [&](const SavedAccountEntry& entry) { return entry.userId == m_session.activeUserId; });
+                if (activeSlot != m_session.savedAccounts.end())
+                {
+                    m_session.profile = MergeSavedAccountEntries(m_session.profile, *activeSlot);
+                    if (m_session.accessToken.empty() && !m_session.profile.encryptedAccessToken.empty())
                     {
                         m_session.accessToken = UnprotectSecret(m_session.profile.encryptedAccessToken).value_or(std::string{});
+                        if (m_session.expiresAt == 0)
+                        {
+                            m_session.expiresAt = m_session.profile.expiresAt;
+                        }
                     }
-                    if (rootEncRefresh.empty() && !m_session.profile.encryptedRefreshToken.empty())
+                    if (m_session.refreshToken.empty() && !m_session.profile.encryptedRefreshToken.empty())
                     {
                         m_session.refreshToken = UnprotectSecret(m_session.profile.encryptedRefreshToken).value_or(std::string{});
                     }
+                    if (m_session.profile.isGuest || !m_session.profile.rememberPassword)
+                    {
+                        m_session.rememberPassword          = false;
+                        m_session.password.clear();
+                        m_session.profile.rememberPassword  = false;
+                        m_session.profile.encryptedPassword.clear();
+                    }
+                    else if (m_session.password.empty() && !m_session.profile.encryptedPassword.empty())
+                    {
+                        auto decPwd = UnprotectSecret(m_session.profile.encryptedPassword);
+                        if (decPwd.has_value() && !decPwd->empty())
+                        {
+                            m_session.rememberPassword = true;
+                            m_session.password         = std::move(*decPwd);
+                        }
+                        else
+                        {
+                            m_session.rememberPassword          = false;
+                            m_session.profile.rememberPassword  = false;
+                            m_session.profile.encryptedPassword.clear();
+                        }
+                    }
+                    else
+                    {
+                        m_session.rememberPassword = m_session.profile.rememberPassword;
+                    }
+                    *activeSlot = m_session.profile;
                 }
             }
         }
-        catch (const std::exception& e)
+    }
+
+    if (m_session.profile.lastUsedAt > m_lastIssuedTimestamp)
+    {
+        m_lastIssuedTimestamp = m_session.profile.lastUsedAt;
+    }
+    for (const auto& entry : m_session.savedAccounts)
+    {
+        if (entry.lastUsedAt > m_lastIssuedTimestamp)
         {
-            (void)e;
-            LOG_WARN("AuthStore: failed to parse {}: {}", storePath.generic_string(), e.what());
-            m_session        = AuthSessionData{};
-            parsedExistingOk = false;
+            m_lastIssuedTimestamp = entry.lastUsedAt;
         }
     }
 
     const bool eligibleForLegacyMigration =
         (legacyConfigToMigrate != nullptr)
-        && (!fileExists || (!HasActiveSessionUnlocked() && m_session.savedAccounts.empty()));
+        && ((!fileExists && !roamingMerged) || (!HasActiveSessionUnlocked() && m_session.savedAccounts.empty()));
 
     if (eligibleForLegacyMigration)
     {
@@ -1045,6 +1783,17 @@ bool AuthStore::Load(Config* legacyConfigToMigrate)
         }
     }
 
+    const bool seedMissingRoaming = distinctRoaming && !roamingExists && fileExists && parsedExistingOk
+        && (HasActiveSessionUnlocked() || !m_session.savedAccounts.empty());
+    if (roamingMerged || seedMissingRoaming)
+    {
+        SaveUnlocked();
+    }
+
+    if (roamingMerged)
+    {
+        return true;
+    }
     return fileExists ? parsedExistingOk : true;
 }
 
@@ -1073,18 +1822,36 @@ bool AuthStore::SaveUnlocked() const
 
         const std::string encAccess = !m_session.accessToken.empty()
             ? (!m_session.profile.encryptedAccessToken.empty()
-                ? m_session.profile.encryptedAccessToken
+                ? SanitizeProtectedSecretForDisk(m_session.profile.encryptedAccessToken)
                 : ProtectSecret(m_session.accessToken))
             : std::string{};
         const std::string encRefresh = !m_session.refreshToken.empty()
             ? (!m_session.profile.encryptedRefreshToken.empty()
-                ? m_session.profile.encryptedRefreshToken
+                ? SanitizeProtectedSecretForDisk(m_session.profile.encryptedRefreshToken)
                 : ProtectSecret(m_session.refreshToken))
             : std::string{};
+
+        const bool allowRememberPwd = !m_session.activeUserId.empty()
+            && !m_session.profile.isGuest
+            && m_session.rememberPassword;
+        std::string encPassword;
+        if (allowRememberPwd)
+        {
+            if (!m_session.password.empty())
+            {
+                encPassword = ProtectSecret(m_session.password);
+            }
+            else if (!m_session.profile.encryptedPassword.empty())
+            {
+                encPassword = SanitizeProtectedSecretForDisk(m_session.profile.encryptedPassword);
+            }
+        }
 
         SavedAccountEntry profileToDisk     = m_session.profile;
         profileToDisk.encryptedAccessToken  = encAccess;
         profileToDisk.encryptedRefreshToken = encRefresh;
+        profileToDisk.rememberPassword      = allowRememberPwd;
+        profileToDisk.encryptedPassword     = encPassword;
 
         nlohmann::json savedArray = nlohmann::json::array();
         for (const auto& entry : m_session.savedAccounts)
@@ -1092,7 +1859,7 @@ bool AuthStore::SaveUnlocked() const
             savedArray.push_back(SerializeAccountEntry(entry));
         }
 
-        const nlohmann::json root = {
+        nlohmann::json root = {
             { "version",                 1 },
             { "server_url",              m_session.serverUrl.empty() ? std::string(kDefaultServerUrl) : m_session.serverUrl },
             { "active_user_id",          m_session.activeUserId },
@@ -1102,6 +1869,11 @@ bool AuthStore::SaveUnlocked() const
             { "profile",                 SerializeAccountEntry(profileToDisk) },
             { "saved_accounts",          std::move(savedArray) }
         };
+        if (allowRememberPwd && !encPassword.empty())
+        {
+            root["remember_password"]  = true;
+            root["encrypted_password"] = encPassword;
+        }
 
         const std::string serialized = root.dump(4, ' ', false, nlohmann::json::error_handler_t::replace);
         if (!sakura::utils::AtomicWrite(storePath, serialized))
@@ -1109,6 +1881,26 @@ bool AuthStore::SaveUnlocked() const
             LOG_ERROR("AuthStore: AtomicWrite failed for {}", storePath.generic_string());
             return false;
         }
+
+        const std::filesystem::path roamingPath = ResolveRoamingStorePathUnlocked();
+        if (!roamingPath.empty() && !AreSameStorePath(storePath, roamingPath))
+        {
+            std::error_code roamEc;
+            if (roamingPath.has_parent_path())
+            {
+                std::filesystem::create_directories(roamingPath.parent_path(), roamEc);
+            }
+            if (roamEc)
+            {
+                LOG_WARN("AuthStore: failed to create roaming parent directories for {}: {}",
+                         roamingPath.generic_string(), roamEc.message());
+            }
+            else if (!sakura::utils::AtomicWrite(roamingPath, serialized))
+            {
+                LOG_WARN("AuthStore: roaming AtomicWrite failed for {}", roamingPath.generic_string());
+            }
+        }
+
         return true;
     }
     catch (const std::exception& e)

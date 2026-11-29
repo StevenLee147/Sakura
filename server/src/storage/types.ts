@@ -78,6 +78,8 @@ export interface AuthSessionRecord {
   createdAt: number;
   expiresAt: number;
   revokedAt: number | null;
+  graceUntil?: number | null;
+  successorTokenHash?: string | null;
 }
 
 export interface ScoreSubmission {
@@ -356,16 +358,18 @@ export interface IStorageAdapter {
     userId: string,
     refreshTokenHash: string,
     expiresAt: number,
-    deviceName?: string
+    deviceName?: string,
+    nowOverrideSec?: number
   ): AuthSessionRecord;
   rotateAuthSession(
     oldRefreshTokenHash: string,
     newRefreshTokenHash: string,
     newExpiresAt: number,
-    deviceName?: string
+    deviceName?: string,
+    nowOverrideSec?: number
   ): UserRecord | null;
-  revokeAuthSession(refreshTokenHash: string): boolean;
-  revokeUserAuthSessions(userId: string, exceptRefreshTokenHash?: string): number;
+  revokeAuthSession(refreshTokenHash: string, nowOverrideSec?: number): boolean;
+  revokeUserAuthSessions(userId: string, exceptRefreshTokenHash?: string, nowOverrideSec?: number): number;
   upgradeGuestUser(userId: string, username: string, passwordHash: string): UserRecord;
   updateUserPassword(userId: string, passwordHash: string): boolean;
   getUserTotalPP(userId: string): number;

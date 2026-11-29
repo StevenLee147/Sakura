@@ -8,6 +8,7 @@
 #include "net/api_client.h"
 #include "ui/button.h"
 #include "ui/text_input.h"
+#include "ui/toggle.h"
 
 #include <memory>
 #include <string>
@@ -36,6 +37,8 @@ public:
 private:
     void EnsureControls();
     void RefreshSavedSlots();
+    void SyncRememberToggleFromSession();
+    void OnRememberToggleChanged(bool on);
     void UpdateControlLayout();
     sakura::core::NormRect DrawerRect() const;
     sakura::core::NormRect SavedSlotRect(int slot) const;
@@ -55,10 +58,11 @@ private:
     int                      m_hoveredSlot = -1;
     int                      m_hoveredRemove = -1;
 
-    std::unique_ptr<TextInput> m_inputServer;
-    std::unique_ptr<TextInput> m_inputUsername;
-    std::unique_ptr<TextInput> m_inputPassword;
-    std::unique_ptr<TextInput> m_inputNewPassword;
+    std::unique_ptr<TextInput>          m_inputServer;
+    std::unique_ptr<TextInput>          m_inputUsername;
+    std::unique_ptr<TextInput>          m_inputPassword;
+    std::unique_ptr<TextInput>          m_inputNewPassword;
+    std::unique_ptr<sakura::ui::Toggle> m_toggleRememberLogin;
 
     std::unique_ptr<Button>    m_btnGuest;
     std::unique_ptr<Button>    m_btnUpgradeGuest;

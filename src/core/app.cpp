@@ -90,10 +90,6 @@ bool App::Initialize()
     Config::GetInstance().Load(Paths::User("config/settings.json"));
     Theme::GetInstance().Initialize();
     sakura::net::APIClient::GetInstance().LoadFromConfig();
-    if (sakura::net::APIClient::GetInstance().IsAuthenticated())
-    {
-        sakura::net::APIClient::GetInstance().RefreshProfileAsync();
-    }
     if (Config::GetInstance().Get<bool>("online.auto_check_updates", true))
     {
         Updater::GetInstance().CheckAsync(SAKURA_VERSION_STRING, [](const UpdateCheckResult& res)
@@ -116,18 +112,22 @@ bool App::Initialize()
     {
         LOG_WARN("AchievementManager 初始化失败（非致命）");
     }
-    if (Config::GetInstance().Get<bool>("online.auto_cloud_sync", true) &&
-        sakura::net::APIClient::GetInstance().IsAuthenticated())
+    if (sakura::net::APIClient::GetInstance().IsAuthenticated())
     {
-        sakura::net::APIClient::GetInstance().SyncCloudSaveAsync([](sakura::net::CloudSyncResult syncRes)
-        {
-            if (syncRes.ok && (syncRes.scoresPulled > 0 || syncRes.achievementsPulled > 0))
+        sakura::net::APIClient::GetInstance().BootstrapSessionAsync(
+            Config::GetInstance().Get<bool>("online.auto_cloud_sync", true),
+            [](sakura::net::BootstrapSessionResult res)
             {
-                sakura::ui::ToastManager::Instance().Show(
-                    "已从云端同步恢复 " + std::to_string(syncRes.scoresPulled + syncRes.achievementsPulled) + " 项记录",
-                    sakura::ui::ToastType::Success, 3.6f);
-            }
-        });
+                if (res.cloudSync.ok &&
+                    (res.cloudSync.scoresPulled > 0 || res.cloudSync.achievementsPulled > 0))
+                {
+                    sakura::ui::ToastManager::Instance().Show(
+                        "已从云端同步恢复 " +
+                            std::to_string(res.cloudSync.scoresPulled + res.cloudSync.achievementsPulled) +
+                            " 项记录",
+                        sakura::ui::ToastType::Success, 3.6f);
+                }
+            });
     }
     // ── SDL 初始化 ────────────────────────────────────────────────────────────
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO))

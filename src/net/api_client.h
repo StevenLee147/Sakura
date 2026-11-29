@@ -193,6 +193,16 @@ struct CloudSyncResult
     long long   syncedAt           = 0;
 };
 
+struct BootstrapSessionResult
+{
+    bool            ok           = false;
+    bool            reloggedIn   = false;
+    AuthState       authState    = AuthState::Unauthenticated;
+    int             flushedCount = 0;
+    CloudSyncResult cloudSync;
+    std::string     error;
+};
+
 struct DailyInfoResult
 {
     bool                             ok              = false;
@@ -484,6 +494,8 @@ public:
     const OnlineCache& GetOnlineCache() const;
     OfflineQueue& GetOfflineQueue();
     const OfflineQueue& GetOfflineQueue() const;
+    void SetRememberPassword(bool remember, const std::string& plaintextPassword = {});
+    bool GetRememberPassword() const;
     void Logout();
 
     std::size_t GetPendingScoreCount() const;
@@ -500,8 +512,10 @@ public:
     AuthResult LoginGuest(const std::string& nickname = {});
     AuthResult Register(const std::string& username, const std::string& password);
     AuthResult Login(const std::string& username, const std::string& password);
+    AuthResult LoginWithRemember(const std::string& username, const std::string& password, bool rememberPassword);
     AuthResult RefreshProfile();
     AuthResult RefreshSession();
+    BootstrapSessionResult BootstrapSession(bool runCloudSync = true);
     AuthResult UpgradeGuest(const std::string& username, const std::string& password);
     AuthResult ChangePassword(const std::string& oldPassword, const std::string& newPassword);
     std::vector<sakura::core::SavedAccountEntry> GetSavedAccounts() const;
@@ -587,7 +601,10 @@ public:
     void LoginGuestAsync(const std::string& nickname, std::function<void(AuthResult)> cb);
     void RegisterAsync(const std::string& username, const std::string& password, std::function<void(AuthResult)> cb);
     void LoginAsync(const std::string& username, const std::string& password, std::function<void(AuthResult)> cb);
+    void LoginWithRememberAsync(const std::string& username, const std::string& password,
+                                bool rememberPassword, std::function<void(AuthResult)> cb);
     void RefreshProfileAsync(std::function<void(AuthResult)> cb = {});
+    void BootstrapSessionAsync(bool runCloudSync = true, std::function<void(BootstrapSessionResult)> cb = {});
     void UpgradeGuestAsync(const std::string& username, const std::string& password, std::function<void(AuthResult)> cb);
     void ChangePasswordAsync(const std::string& oldPassword, const std::string& newPassword,
                              std::function<void(AuthResult)> cb);
@@ -697,11 +714,15 @@ private:
                                                const std::shared_ptr<CancelToken>& cancelToken);
     MarketListResult FetchMarketChartsInternal(const MarketQuery& query,
                                                const std::shared_ptr<CancelToken>& cancelToken);
+    bool HasSilentReloginUnlocked() const;
+    bool HasRecoverableSessionUnlocked() const;
     HttpRequest MakeRequest(const std::string& method, const std::string& path, const std::string& jsonBody = {},
                             bool withAuth = true) const;
     HttpResponse SendWithAuthRetry(HttpRequest req);
-    AuthResult RefreshSessionLocked(HttpResponse* outRawHttpResponse = nullptr);
-    AuthResult HandleAuthResponse(const HttpResponse& res, bool preserveMissingTokens = false);
+    AuthResult RefreshSessionLocked(HttpResponse* outRawHttpResponse = nullptr, bool* outReloggedIn = nullptr);
+    AuthResult HandleAuthResponse(const HttpResponse& res,
+                                  bool preserveMissingTokens = false,
+                                  std::optional<std::string> newPlaintextPassword = std::nullopt);
 
     mutable std::mutex                       m_refreshMutex;
     mutable std::mutex                       m_stateMutex;
@@ -719,6 +740,8 @@ private:
     std::string                              m_serverUrl                = "https://steven-lee.tech:233";
     std::string                              m_authToken;
     std::string                              m_refreshToken;
+    bool                                     m_rememberPassword = false;
+    std::string                              m_savedPassword;
     long long                                m_expiresAt = 0;
     OnlineUser                               m_user;
     AuthState                                m_authState = AuthState::Unauthenticated;
@@ -729,6 +752,7 @@ private:
     std::atomic<float>                       m_activeTransferProgress{ 0.0f };
     std::atomic<uint64_t>                    m_requestSeq{ 0 };
     std::atomic<bool>                        m_bgFlushScheduled{ false };
+    std::atomic<uint64_t>                    m_silentReloginCount{ 0 };
 
     ChannelState                             m_leaderboardChannel;
     ChannelState                             m_marketListChannel;

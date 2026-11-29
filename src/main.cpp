@@ -1,6 +1,7 @@
 #include <SDL3/SDL_main.h>
 #include <SDL3_image/SDL_image.h>
 #include "core/app.h"
+#include "core/auth_store.h"
 #include "core/config.h"
 #include "core/paths.h"
 #include "game/chart_loader.h"
@@ -1012,6 +1013,159 @@ bool RunVerifyOnline(const std::string& baseUrl)
             return failStep("V300FetchSeasonLeaderboard", seasonLbV300.error);
 
         apiRivalV220.Shutdown();
+
+        // v3.1.0 E2E: Roaming credential vault bridge, 60s refresh token rotation grace window & BootstrapSession silent auto-relogin
+        {
+            std::error_code ec310;
+            const fs::path roamingVaultPath = e2eDir / "roaming_v310" / "auth_session.json";
+            const fs::path queue310A        = e2eDir / "queue_v310_a.json";
+            const fs::path auth310A         = e2eDir / "auth_v310_a.json";
+            const fs::path portableQueue    = e2eDir / "queue_v310_portable.json";
+            const fs::path portableAuthPath = e2eDir / "portable_v310" / "config" / "auth_session.json";
+            const fs::path queue310Relogin  = e2eDir / "queue_v310_relogin.json";
+            const fs::path auth310Relogin   = e2eDir / "auth_v310_relogin.json";
+            const fs::path dbV310           = e2eDir / "device_v310.db";
+
+            fs::remove_all(roamingVaultPath.parent_path(), ec310);
+            fs::remove_all(e2eDir / "portable_v310", ec310);
+            fs::remove(queue310A, ec310);
+            fs::remove(auth310A, ec310);
+            fs::remove(portableQueue, ec310);
+            fs::remove(queue310Relogin, ec310);
+            fs::remove(auth310Relogin, ec310);
+            fs::remove(dbV310, ec310);
+
+            const std::string uname310 = "Roam_" + std::to_string(SDL_GetTicksNS() % 100000000ULL);
+            const std::string pwd310   = "SakuraV310Vault#Pass9";
+
+            // a) Register + SetRememberPassword + LoginWithRemember on api310A with roaming vault enabled
+            sakura::net::APIClient api310A(nullptr, queue310A.string(), auth310A.string());
+            api310A.GetAuthStore().SetCustomRoamingStorePath(roamingVaultPath);
+            api310A.GetAuthStore().SetRoamingSyncEnabled(true);
+            api310A.SetServerUrl(baseUrl);
+
+            const auto reg310 = api310A.Register(uname310, pwd310);
+            if (!reg310.ok || reg310.user.id.empty())
+                return failStep("V310Register", reg310.error);
+
+            api310A.SetRememberPassword(true, pwd310);
+            const auto login310 = api310A.LoginWithRemember(uname310, pwd310, true);
+            if (!login310.ok || !api310A.IsAuthenticated() || !api310A.GetRememberPassword() ||
+                api310A.GetRefreshToken().empty())
+            {
+                return failStep("V310LoginWithRemember", login310.error);
+            }
+
+            if (!fs::is_regular_file(roamingVaultPath, ec310))
+                return failStep("V310RoamingVaultExists", "roaming vault file was not created");
+
+            std::string vaultRaw;
+            {
+                std::ifstream vfs(roamingVaultPath, std::ios::binary);
+                vaultRaw.assign(std::istreambuf_iterator<char>(vfs), std::istreambuf_iterator<char>());
+            }
+            if (vaultRaw.empty() || vaultRaw.find(pwd310) != std::string::npos ||
+                vaultRaw.find(api310A.GetAuthToken()) != std::string::npos)
+            {
+                return failStep("V310RoamingVaultNoPlaintext", "plaintext secret detected or empty vault");
+            }
+
+            // b) Fresh portable client bridges active session from roamingVaultPath via LoadFromConfig()
+            sakura::net::APIClient api310Portable(nullptr, portableQueue.string(), portableAuthPath.string());
+            api310Portable.GetAuthStore().SetCustomRoamingStorePath(roamingVaultPath);
+            api310Portable.GetAuthStore().SetRoamingSyncEnabled(true);
+            api310Portable.LoadFromConfig();
+            api310Portable.SetServerUrl(baseUrl);
+
+            if (!api310Portable.IsAuthenticated() ||
+                api310Portable.GetCurrentUser().id != login310.user.id ||
+                api310Portable.GetCurrentUser().username != uname310 ||
+                !api310Portable.GetRememberPassword() ||
+                !fs::is_regular_file(portableAuthPath, ec310))
+            {
+                return failStep("V310PortableBridgeSession",
+                    "auth=" + std::to_string(api310Portable.IsAuthenticated()) +
+                    " user=" + api310Portable.GetCurrentUser().username);
+            }
+
+            // c) 60s Refresh Token Grace Window: api310A rotates oldRefresh, then api310Portable refreshes with pre-rotation oldRefresh
+            const std::string oldRefresh = api310A.GetRefreshToken();
+            if (oldRefresh.empty() || api310Portable.GetRefreshToken() != oldRefresh)
+                return failStep("V310PreGraceRefreshParity", "portable refresh token mismatch before rotation");
+
+            const auto rot310A = api310A.RefreshSession();
+            if (!rot310A.ok || api310A.GetRefreshToken().empty() || api310A.GetRefreshToken() == oldRefresh)
+                return failStep("V310PrimaryRefreshRotate", rot310A.error);
+
+            if (api310Portable.GetRefreshToken() != oldRefresh)
+                return failStep("V310PortableStillHoldsOldRefresh", "expected pre-rotation refresh token in memory");
+
+            const auto grace310Portable = api310Portable.RefreshSession();
+            if (!grace310Portable.ok ||
+                api310Portable.GetAuthState() != sakura::net::AuthState::AuthenticatedOnline ||
+                api310Portable.GetRefreshToken().empty() ||
+                api310Portable.GetRefreshToken() == oldRefresh)
+            {
+                return failStep("V310RefreshGraceWindow", grace310Portable.error);
+            }
+
+            // d) BootstrapSession(true) + BootstrapSession(false) silent auto-relogin when refresh token is invalidated
+            if (!db.Initialize(dbV310.string()))
+                return failStep("V310InitDb");
+            const auto bootSync310 = api310Portable.BootstrapSession(true);
+            db.Shutdown();
+            if (!bootSync310.ok || !bootSync310.cloudSync.ok ||
+                bootSync310.authState != sakura::net::AuthState::AuthenticatedOnline)
+            {
+                return failStep("V310BootstrapSessionWithSync", bootSync310.error);
+            }
+
+            const std::string invalidRefresh310 = "rt_v310_invalidated_refresh_token_00000000";
+            {
+                sakura::core::AuthStore seedReloginStore(auth310Relogin);
+                seedReloginStore.SetRoamingSyncEnabled(false);
+                sakura::core::AuthSessionData seedSess = api310Portable.GetAuthStore().GetSession();
+                seedSess.serverUrl                     = baseUrl;
+                seedSess.accessToken.clear();
+                seedSess.profile.encryptedAccessToken.clear();
+                seedSess.refreshToken                  = invalidRefresh310;
+                seedSess.expiresAt                     = 1;
+                seedSess.rememberPassword              = true;
+                seedSess.password                      = pwd310;
+                seedSess.profile.rememberPassword      = true;
+                seedReloginStore.UpsertActiveSession(seedSess);
+                seedReloginStore.SetRememberPassword(true, pwd310);
+                if (!seedReloginStore.Save())
+                    return failStep("V310SeedReloginStore", "failed to persist seed store");
+            }
+
+            sakura::net::APIClient api310Relogin(nullptr, queue310Relogin.string(), auth310Relogin.string());
+            api310Relogin.GetAuthStore().SetRoamingSyncEnabled(false);
+            api310Relogin.LoadFromConfig();
+            api310Relogin.SetServerUrl(baseUrl);
+
+            if (!api310Relogin.GetAuthToken().empty() || !api310Relogin.IsAuthenticated() ||
+                api310Relogin.GetAuthState() != sakura::net::AuthState::AuthenticatedOffline)
+            {
+                return failStep("V310ReloginColdStartOffline", "expected AuthenticatedOffline before bootstrap");
+            }
+
+            const auto bootRelogin310 = api310Relogin.BootstrapSession(false);
+            if (!bootRelogin310.ok || !bootRelogin310.reloggedIn ||
+                bootRelogin310.authState != sakura::net::AuthState::AuthenticatedOnline ||
+                api310Relogin.GetAuthState() != sakura::net::AuthState::AuthenticatedOnline ||
+                api310Relogin.GetAuthToken().empty() ||
+                api310Relogin.GetRefreshToken().empty() ||
+                api310Relogin.GetRefreshToken() == invalidRefresh310)
+            {
+                return failStep("V310BootstrapSilentAutoRelogin",
+                    bootRelogin310.error + " reloggedIn=" + std::to_string(bootRelogin310.reloggedIn));
+            }
+
+            api310Relogin.Shutdown();
+            api310Portable.Shutdown();
+            api310A.Shutdown();
+        }
     }
 
     const nlohmann::json report = {
@@ -1082,6 +1236,8 @@ int main(int argc, char* argv[])
         }
         fs::create_directories(userRoot);
         sakura::core::Paths::SetUserRoot(userRoot);
+        if (capture.empty() && verifyOnlineUrl.empty() && recordScript.empty())
+            sakura::core::AuthStore::GetInstance().SetRoamingSyncEnabled(true);
         if (!verifyOnlineUrl.empty())
             return RunVerifyOnline(verifyOnlineUrl) ? 0 : 1;
         if (!openPackage.empty() && capture.empty())
@@ -1111,7 +1267,7 @@ int main(int argc, char* argv[])
         }
         // Preserve installations created before the per-user storage migration.
         if (capture.empty())
-            for (const char* relative : {"config/settings.json", "data/sakura.db"})
+            for (const char* relative : {"config/settings.json", "config/auth_session.json", "data/sakura.db"})
             {
                 if (!fs::exists(userRoot / relative) && fs::exists(original / relative))
                 {

@@ -378,6 +378,8 @@ export const ARENA_QUICK_CHAT_PHRASES: ReadonlyArray<string> = [
   "再来一局！",
 ];
 
+export const REFRESH_GRACE_WINDOW_SEC = 60;
+
 export class SqliteStorageAdapter implements IStorageAdapter {
   public readonly mode: "sqlite" | "postgres" = "sqlite";
   public readonly db: DatabaseSync;
@@ -415,6 +417,8 @@ export class SqliteStorageAdapter implements IStorageAdapter {
         created_at INTEGER NOT NULL,
         expires_at INTEGER NOT NULL,
         revoked_at INTEGER DEFAULT NULL,
+        grace_until INTEGER DEFAULT NULL,
+        successor_token_hash TEXT DEFAULT NULL,
         FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
       );
       CREATE INDEX IF NOT EXISTS idx_auth_sessions_user_id ON auth_sessions(user_id);
@@ -628,6 +632,14 @@ export class SqliteStorageAdapter implements IStorageAdapter {
     if (!userCols.some((c) => c.name === "featured_title")) {
       this.db.exec("ALTER TABLE users ADD COLUMN featured_title TEXT NOT NULL DEFAULT ''");
     }
+    const authSessionCols = this.db.prepare("PRAGMA table_info(auth_sessions)").all() as Array<{ name?: string }>;
+    if (!authSessionCols.some((c) => c.name === "grace_until")) {
+      this.db.exec("ALTER TABLE auth_sessions ADD COLUMN grace_until INTEGER DEFAULT NULL");
+    }
+    if (!authSessionCols.some((c) => c.name === "successor_token_hash")) {
+      this.db.exec("ALTER TABLE auth_sessions ADD COLUMN successor_token_hash TEXT DEFAULT NULL");
+    }
+    this.db.exec("CREATE INDEX IF NOT EXISTS idx_auth_sessions_successor_hash ON auth_sessions(successor_token_hash)");
     const roomCols = this.db.prepare("PRAGMA table_info(arena_rooms)").all() as Array<{ name?: string }>;
     if (!roomCols.some((c) => c.name === "revision")) {
       this.db.exec("ALTER TABLE arena_rooms ADD COLUMN revision INTEGER NOT NULL DEFAULT 1");
@@ -749,15 +761,18 @@ export class SqliteStorageAdapter implements IStorageAdapter {
     userId: string,
     refreshTokenHash: string,
     expiresAt: number,
-    deviceName = ""
+    deviceName = "",
+    nowOverrideSec?: number
   ): AuthSessionRecord {
     const id = crypto.randomUUID();
-    const now = Math.floor(Date.now() / 1000);
+    const now = this.resolveNowSec(nowOverrideSec);
     const cleanDevice = (deviceName || "").trim().slice(0, 128);
     const exp = Math.trunc(expiresAt);
     this.db.prepare(
-      `INSERT INTO auth_sessions (id, user_id, refresh_token_hash, device_name, created_at, expires_at, revoked_at)
-       VALUES (?, ?, ?, ?, ?, ?, NULL)`
+      `INSERT INTO auth_sessions (
+         id, user_id, refresh_token_hash, device_name, created_at, expires_at,
+         revoked_at, grace_until, successor_token_hash
+       ) VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, NULL)`
     ).run(id, userId, refreshTokenHash, cleanDevice, now, exp);
     return {
       id,
@@ -767,6 +782,8 @@ export class SqliteStorageAdapter implements IStorageAdapter {
       createdAt: now,
       expiresAt: exp,
       revokedAt: null,
+      graceUntil: null,
+      successorTokenHash: null,
     };
   }
 
@@ -774,49 +791,155 @@ export class SqliteStorageAdapter implements IStorageAdapter {
     oldRefreshTokenHash: string,
     newRefreshTokenHash: string,
     newExpiresAt: number,
-    deviceName?: string
+    deviceName?: string,
+    nowOverrideSec?: number
   ): UserRecord | null {
-    if (!oldRefreshTokenHash || !newRefreshTokenHash) return null;
-    const now = Math.floor(Date.now() / 1000);
+    if (!oldRefreshTokenHash || !newRefreshTokenHash || oldRefreshTokenHash === newRefreshTokenHash) {
+      return null;
+    }
+    const now = this.resolveNowSec(nowOverrideSec);
+    type SessionRow = {
+      id: string;
+      user_id: string;
+      device_name: string;
+      expires_at: number;
+      revoked_at: number | null;
+      grace_until: number | null;
+      successor_token_hash: string | null;
+    };
+    const selectByHashStmt = this.db.prepare(
+      `SELECT id, user_id, device_name, expires_at, revoked_at, grace_until, successor_token_hash
+       FROM auth_sessions WHERE refresh_token_hash = ?`
+    );
+    const insertSessionStmt = this.db.prepare(
+      `INSERT INTO auth_sessions (
+         id, user_id, refresh_token_hash, device_name, created_at, expires_at,
+         revoked_at, grace_until, successor_token_hash
+       ) VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, NULL)`
+    );
+
     this.db.exec("BEGIN IMMEDIATE");
     try {
-      const row = this.db.prepare(
-        "SELECT id, user_id, device_name, expires_at, revoked_at FROM auth_sessions WHERE refresh_token_hash = ?"
-      ).get(oldRefreshTokenHash) as
-        | { id: string; user_id: string; device_name: string; expires_at: number; revoked_at: number | null }
-        | undefined;
-
-      if (!row || row.revoked_at != null || Number(row.expires_at) <= now) {
+      const row = selectByHashStmt.get(oldRefreshTokenHash) as SessionRow | undefined;
+      if (!row) {
         this.db.exec("ROLLBACK");
         return null;
       }
 
-      const user = this.findUserById(String(row.user_id));
-      if (!user) {
-        this.db.exec("ROLLBACK");
-        return null;
+      // Case A: Active unrevoked refresh token
+      if (row.revoked_at == null && Number(row.expires_at) > now) {
+        const user = this.findUserById(String(row.user_id));
+        if (!user) {
+          this.db.exec("ROLLBACK");
+          return null;
+        }
+        const resolvedDevice =
+          deviceName !== undefined && deviceName.trim().length > 0
+            ? deviceName.trim().slice(0, 128)
+            : String(row.device_name || "");
+
+        insertSessionStmt.run(
+          crypto.randomUUID(),
+          user.id,
+          newRefreshTokenHash,
+          resolvedDevice,
+          now,
+          Math.trunc(newExpiresAt)
+        );
+
+        const graceUntil = now + REFRESH_GRACE_WINDOW_SEC;
+        const upd = this.db.prepare(
+          "UPDATE auth_sessions SET revoked_at = ?, grace_until = ?, successor_token_hash = ? WHERE id = ? AND revoked_at IS NULL"
+        ).run(now, graceUntil, newRefreshTokenHash, String(row.id));
+        if (Number(upd.changes) !== 1) {
+          this.db.exec("ROLLBACK");
+          return null;
+        }
+
+        this.db.exec("COMMIT");
+        return user;
       }
 
-      const upd = this.db.prepare(
-        "UPDATE auth_sessions SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL"
-      ).run(now, String(row.id));
-      if (Number(upd.changes) !== 1) {
-        this.db.exec("ROLLBACK");
-        return null;
+      // Case B: Recently rotated refresh token within the 60-second grace window
+      if (
+        row.revoked_at != null &&
+        row.grace_until != null &&
+        now <= Number(row.grace_until) &&
+        row.successor_token_hash
+      ) {
+        const visitedHashes = new Set<string>([oldRefreshTokenHash]);
+        const chainRowIds: string[] = [String(row.id)];
+        let nextHash: string | null = String(row.successor_token_hash);
+        let activeDesc: SessionRow | undefined;
+
+        for (let hop = 0; hop < 4 && nextHash; hop++) {
+          if (visitedHashes.has(nextHash)) break;
+          visitedHashes.add(nextHash);
+
+          const cand = selectByHashStmt.get(nextHash) as SessionRow | undefined;
+          if (!cand || String(cand.user_id) !== String(row.user_id)) {
+            break;
+          }
+          if (cand.revoked_at == null) {
+            if (Number(cand.expires_at) > now) {
+              activeDesc = cand;
+            }
+            break;
+          }
+          if (cand.grace_until == null || now > Number(cand.grace_until) || !cand.successor_token_hash) {
+            break;
+          }
+          chainRowIds.push(String(cand.id));
+          nextHash = String(cand.successor_token_hash);
+        }
+
+        if (!activeDesc) {
+          this.db.exec("ROLLBACK");
+          return null;
+        }
+
+        const user = this.findUserById(String(activeDesc.user_id));
+        if (!user) {
+          this.db.exec("ROLLBACK");
+          return null;
+        }
+
+        const graceCeiling = Number(row.grace_until);
+        const updDesc = this.db.prepare(
+          "UPDATE auth_sessions SET revoked_at = ?, grace_until = ?, successor_token_hash = ? WHERE id = ? AND revoked_at IS NULL"
+        ).run(now, graceCeiling, newRefreshTokenHash, String(activeDesc.id));
+        if (Number(updDesc.changes) !== 1) {
+          this.db.exec("ROLLBACK");
+          return null;
+        }
+
+        const updChainStmt = this.db.prepare(
+          "UPDATE auth_sessions SET successor_token_hash = ? WHERE id = ?"
+        );
+        for (const chainId of chainRowIds) {
+          updChainStmt.run(newRefreshTokenHash, chainId);
+        }
+
+        const resolvedDevice =
+          deviceName !== undefined && deviceName.trim().length > 0
+            ? deviceName.trim().slice(0, 128)
+            : String(activeDesc.device_name || row.device_name || "");
+
+        insertSessionStmt.run(
+          crypto.randomUUID(),
+          user.id,
+          newRefreshTokenHash,
+          resolvedDevice,
+          now,
+          Math.trunc(newExpiresAt)
+        );
+
+        this.db.exec("COMMIT");
+        return user;
       }
 
-      const resolvedDevice =
-        deviceName !== undefined && deviceName.trim().length > 0
-          ? deviceName.trim().slice(0, 128)
-          : String(row.device_name || "");
-
-      this.db.prepare(
-        `INSERT INTO auth_sessions (id, user_id, refresh_token_hash, device_name, created_at, expires_at, revoked_at)
-         VALUES (?, ?, ?, ?, ?, ?, NULL)`
-      ).run(crypto.randomUUID(), user.id, newRefreshTokenHash, resolvedDevice, now, Math.trunc(newExpiresAt));
-
-      this.db.exec("COMMIT");
-      return user;
+      this.db.exec("ROLLBACK");
+      return null;
     } catch (err) {
       try {
         this.db.exec("ROLLBACK");
@@ -825,26 +948,114 @@ export class SqliteStorageAdapter implements IStorageAdapter {
     }
   }
 
-  revokeAuthSession(refreshTokenHash: string): boolean {
+  revokeAuthSession(refreshTokenHash: string, nowOverrideSec?: number): boolean {
     if (!refreshTokenHash) return false;
-    const now = Math.floor(Date.now() / 1000);
-    const res = this.db.prepare(
-      "UPDATE auth_sessions SET revoked_at = ? WHERE refresh_token_hash = ? AND revoked_at IS NULL"
-    ).run(now, refreshTokenHash);
-    return Number(res.changes) > 0;
+    const now = this.resolveNowSec(nowOverrideSec);
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const hashesToRevoke = new Set<string>([refreshTokenHash]);
+      const selectSuccStmt = this.db.prepare(
+        "SELECT successor_token_hash FROM auth_sessions WHERE refresh_token_hash = ?"
+      );
+      let cursor: string | null = refreshTokenHash;
+      for (let hop = 0; hop < 8 && cursor; hop++) {
+        const row = selectSuccStmt.get(cursor) as { successor_token_hash: string | null } | undefined;
+        const next = row?.successor_token_hash ? String(row.successor_token_hash) : null;
+        if (!next || hashesToRevoke.has(next)) break;
+        hashesToRevoke.add(next);
+        cursor = next;
+      }
+
+      const selectAncestorsStmt = this.db.prepare(
+        "SELECT refresh_token_hash FROM auth_sessions WHERE successor_token_hash = ?"
+      );
+      let frontier = Array.from(hashesToRevoke);
+      const ancestorHashes = new Set<string>();
+      for (let hop = 0; hop < 8 && frontier.length > 0; hop++) {
+        const nextFrontier: string[] = [];
+        for (const h of frontier) {
+          const ancRows = selectAncestorsStmt.all(h) as Array<{ refresh_token_hash: string }>;
+          for (const ar of ancRows) {
+            const ah = String(ar.refresh_token_hash);
+            if (!ancestorHashes.has(ah) && !hashesToRevoke.has(ah)) {
+              ancestorHashes.add(ah);
+              nextFrontier.push(ah);
+            }
+          }
+        }
+        frontier = nextFrontier;
+      }
+
+      let totalChanges = 0;
+      const revokeStmt = this.db.prepare(
+        `UPDATE auth_sessions
+         SET revoked_at = COALESCE(revoked_at, ?),
+             grace_until = NULL,
+             successor_token_hash = NULL
+         WHERE refresh_token_hash = ?
+           AND (revoked_at IS NULL OR grace_until IS NOT NULL OR successor_token_hash IS NOT NULL)`
+      );
+      for (const h of hashesToRevoke) {
+        const res = revokeStmt.run(now, h);
+        totalChanges += Number(res.changes);
+      }
+
+      const clearAncByHashStmt = this.db.prepare(
+        `UPDATE auth_sessions
+         SET revoked_at = COALESCE(revoked_at, ?),
+             grace_until = NULL,
+             successor_token_hash = NULL
+         WHERE refresh_token_hash = ?
+           AND (grace_until IS NOT NULL OR successor_token_hash IS NOT NULL)`
+      );
+      for (const ah of ancestorHashes) {
+        const res = clearAncByHashStmt.run(now, ah);
+        totalChanges += Number(res.changes);
+      }
+
+      const clearDirectSuccStmt = this.db.prepare(
+        `UPDATE auth_sessions
+         SET grace_until = NULL,
+             successor_token_hash = NULL
+         WHERE successor_token_hash = ?`
+      );
+      for (const h of hashesToRevoke) {
+        const res = clearDirectSuccStmt.run(h);
+        totalChanges += Number(res.changes);
+      }
+
+      this.db.exec("COMMIT");
+      return totalChanges > 0;
+    } catch (err) {
+      try {
+        this.db.exec("ROLLBACK");
+      } catch {}
+      throw err;
+    }
   }
 
-  revokeUserAuthSessions(userId: string, exceptRefreshTokenHash?: string): number {
+  revokeUserAuthSessions(userId: string, exceptRefreshTokenHash?: string, nowOverrideSec?: number): number {
     if (!userId) return 0;
-    const now = Math.floor(Date.now() / 1000);
+    const now = this.resolveNowSec(nowOverrideSec);
     if (exceptRefreshTokenHash) {
       const res = this.db.prepare(
-        "UPDATE auth_sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL AND refresh_token_hash != ?"
+        `UPDATE auth_sessions
+         SET revoked_at = COALESCE(revoked_at, ?),
+             grace_until = NULL,
+             successor_token_hash = NULL
+         WHERE user_id = ?
+           AND refresh_token_hash != ?
+           AND (revoked_at IS NULL OR grace_until IS NOT NULL OR successor_token_hash IS NOT NULL)`
       ).run(now, userId, exceptRefreshTokenHash);
       return Number(res.changes);
     }
     const res = this.db.prepare(
-      "UPDATE auth_sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL"
+      `UPDATE auth_sessions
+       SET revoked_at = COALESCE(revoked_at, ?),
+           grace_until = NULL,
+           successor_token_hash = NULL
+       WHERE user_id = ?
+         AND (revoked_at IS NULL OR grace_until IS NOT NULL OR successor_token_hash IS NOT NULL)`
     ).run(now, userId);
     return Number(res.changes);
   }

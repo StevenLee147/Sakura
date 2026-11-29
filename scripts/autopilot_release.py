@@ -41,6 +41,14 @@ ROADMAP_RELEASES = [
     {"tag": "v2.4.0", "channel": "stable", "bump": "minor", "spec": "doc/roadmap/V2_4_LOW_LATENCY_AUDIO_AND_SFX.md"},
     {"tag": "v2.5.0", "channel": "stable", "bump": "minor", "spec": "doc/roadmap/V2_5_RIVALS_SOCIAL_AND_POLISH.md"},
     {"tag": "v3.0.0", "channel": "stable", "bump": "major", "spec": "doc/roadmap/V3_0_SEASON_RANKED_AND_VOL5.md"},
+    {"tag": "v3.1.0", "channel": "stable", "bump": "minor", "spec": "doc/roadmap/V3_1_ROAMING_AUTH_AND_SESSION.md"},
+    {"tag": "v3.2.0", "channel": "stable", "bump": "minor", "spec": "doc/roadmap/V3_2_WEBSOCKET_ARENA_AND_PING.md"},
+    {"tag": "v3.3.0", "channel": "stable", "bump": "minor", "spec": "doc/roadmap/V3_3_MARKET_STREAMING_AND_RANGE.md"},
+    {"tag": "v3.4.0", "channel": "stable", "bump": "minor", "spec": "doc/roadmap/V3_4_SCROLL_UI_AND_HUB_POLISH.md"},
+    {"tag": "v3.5.0", "channel": "stable", "bump": "minor", "spec": "doc/roadmap/V3_5_STEREO_MASTER_AUDIO_AND_LOUDNESS.md"},
+    {"tag": "v3.6.0", "channel": "stable", "bump": "minor", "spec": "doc/roadmap/V3_6_GAMEPLAY_MODS_AND_CUSTOM_HUD.md"},
+    {"tag": "v3.7.0", "channel": "stable", "bump": "minor", "spec": "doc/roadmap/V3_7_REPLAY_THEATER_AND_ANALYTICS.md"},
+    {"tag": "v4.0.0", "channel": "stable", "bump": "major", "spec": "doc/roadmap/V4_0_ATELIER_WAVEFORM_AND_RELEASE.md"},
 ]
 
 
@@ -68,7 +76,7 @@ def run(cmd: list[str], *, env: dict[str, str] | None = None, check: bool = True
 
 
 def get_published_releases() -> dict[str, dict]:
-    res = run(["gh", "release", "list", "--limit", "30", "--json", "tagName,isPrerelease,publishedAt"], check=False, capture=True)
+    res = run(["gh", "release", "list", "--limit", "100", "--json", "tagName,isPrerelease,publishedAt"], check=False, capture=True)
     if res.returncode != 0 or not res.stdout.strip():
         return {}
     items = json.loads(res.stdout)

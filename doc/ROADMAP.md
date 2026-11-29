@@ -1,4 +1,4 @@
-﻿# Sakura-樱 开发路线图 v5（全自动持续迭代与发布版：v0.1 → v3.0）
+﻿# Sakura-樱 开发路线图 v6（全自动持续迭代与发布版：v0.1 → v4.0）
 
 > 本路线图面向 **零人工介入（Unattended Autopilot）** 持续迭代与自动发版设计。
 > 任意 Copilot 会话只需读取 [roadmap/AUTOPILOT_PLAYBOOK.md](roadmap/AUTOPILOT_PLAYBOOK.md) 与 `VERSION.json`，即可自动完成「代码实现 → 本地构建/单测/实机冒烟校验 → 打包 → 非交互升版打标 → 推送 `main` 与 Tag → 监控 GitHub Actions 产出 Release → 自动进入下一版本」完整闭环。
@@ -80,6 +80,30 @@ v2.5.0       (劲敌社交与全链路打磨：玩家档案卡弹窗 ProfileCard
       │
       ▼
 v3.0.0       (3.0 赛季排位与曲包收官：Season Ranked 赛季排位与 SP 段位体系 + 官方原创曲包 Vol.05 六首真曲最高 Lv.15.0)
+      │
+      ▼
+v3.1.0       (全域漫游认证与会话韧性：%APPDATA% 漫游保险箱双写与便携版自动导入 + 串行会话自愈 + 60s 刷新宽限窗 + 统一账号抽屉)
+      │
+      ▼
+v3.2.0       (WebSocket 实时竞技场与延迟探针：WinHTTP 原生 WS 全双工连接 + Hono 同端口 WS Hub + 实时比分平滑插值与 RTT 徽章)
+      │
+      ▼
+v3.3.0       (谱面市场流式分发与 Range 续传：HTTP Range 206 分片流式传输 + 断点续传与 SHA-256 校验 + 大体积谱面包高速安装)
+      │
+      ▼
+v3.4.0       (丝滑滚动容器与大厅交互打磨：通用虚拟化惯性滚动组件 + 曲库/市场/天梯高帧率裁剪渲染 + 在线中心导航动效精修)
+      │
+      ▼
+v3.5.0       (立体声母带音频与响度归一化：轨道/光标真立体声声像混音 + LUFS 响度自动均衡 + 母带级防削波动态限幅)
+      │
+      ▼
+v3.6.0       (多维玩法模组与自定义舞台 HUD：Mirror/Random/Hidden/Sudden/Hard 模组矩阵 + 模组倍率规则 + 可定制舞台 HUD 布局)
+      │
+      ▼
+v3.7.0       (回放剧场控制与高阶演奏分析：支持进度跳转与倍速的 Replay Theater + 双区误差散点分布图 + 分段稳定性诊断报告)
+      │
+      ▼
+v4.0.0       (4.0 樱华工房声波精编与正式收官：双声道高精波形包络与瞬态对齐辅助 + 批处理制谱增强 + 全链路压测与 4.0 正式版发布)
 ```
 
 | 版本 | 通道 | 阶段主题 | 核心交付物 | 状态 |
@@ -99,6 +123,14 @@ v3.0.0       (3.0 赛季排位与曲包收官：Season Ranked 赛季排位与 SP
 | v2.4.0 | stable | 低延迟音频管线与打击音效混音 | `miniaudio` 延迟档位控制、输出设备选择与热插拔恢复、10 类 12 路带软限幅打击音效池、选歌双轨交叉淡入淡出与主菜单 BGM | ✅ 已完成 |
 | v2.5.0 | stable | 劲敌社交体系与玩家档案名片 | 服务端 `user_follows` 与个人主页接口、`ProfileCardModal` 档案弹窗、劲敌专属排行榜、选歌劲敌分差徽章、全球 Top 100 Rating 天梯 | ✅ 已完成 |
 | v3.0.0 | stable | 赛季排位天梯与原创曲包 Vol.05 | Season Ranked 赛季排位模式与 SP 段位晋升体系、官方原创曲包 Vol.05（6 首真实 Suno 曲目，最高定数 Lv.15.0）与 3.0 正式版定稿 | ✅ 已完成 |
+| v3.1.0 | stable | 全域漫游认证与会话自愈韧性 | `%APPDATA%` 全域漫游凭据双写与便携版自动导入、`BootstrapSessionAsync` 串行续期/静默重登、服务端 60s 令牌轮换宽限期与持久化 JWT 密钥、清理旧弹窗统一 `AccountDrawer` | ⏳ 待推进 |
+| v3.2.0 | stable | WebSocket 实时竞技场与延迟探针 | `WinHttpWebSocketClient` 与跨平台 `MockWebSocketClient`、服务端同端口 `/api/v1/ws` 实时推送与 250ms 节流比分广播、对手分数平滑插值、HTTP 无感降级与 `TopBar` 实时延迟徽章 | ⏳ 待推进 |
+| v3.3.0 | stable | 谱面市场流式分发与断点续传 | 服务端流式文件读取与 HTTP `Range` / `206 Partial Content` 支持、客户端分片断点续传与 SHA-256 校验、`SceneMarket` 流式下载进度反馈 | ⏳ 待推进 |
+| v3.4.0 | stable | 虚拟化平滑滚动与大厅交互打磨 | 统一惯性滚动与视口裁剪组件、`SceneSelect` / `SceneMarket` / 排行榜列表高帧率滚动优化、在线大厅与导航交互细节精修 | ⏳ 待推进 |
+| v3.5.0 | stable | 立体声母带总线与响度归一化 | 键盘轨道与鼠标空间坐标真立体声声像定位、曲目试听与演奏 LUFS 响度自动归一化、母带动态软限幅与频谱表现升级 | ⏳ 待推进 |
+| v3.6.0 | stable | 玩法模组矩阵与自定义舞台 HUD | Mirror / Random / Hidden / Sudden / Hard 等 Gameplay Mods 体系、模组分数/PP 结算规则与徽章标记、模块化自定义 HUD 布局 | ⏳ 待推进 |
+| v3.7.0 | stable | 回放剧场与高阶判定数据分析 | 时间轴任意拖拽与倍速控制的 Replay Theater、左手轨道偏差直方图与右手点击热力散点、乐段稳定性与失误归因深度报告 | ⏳ 待推进 |
+| v4.0.0 | stable | 工房高阶声波精编与 4.0 正式收官 | `SceneEditor` 高精度音频波形包络渲染与拍点瞬态吸附、多音符批处理工具与谱面质检升级、全量回归压测与 `v4.0.0` 双产物正式发行 | ⏳ 待推进 |
 
 ---
 
@@ -111,7 +143,7 @@ v3.0.0       (3.0 赛季排位与曲包收官：Season Ranked 赛季排位与 SP
 | [roadmap/AUTOPILOT_PLAYBOOK.md](roadmap/AUTOPILOT_PLAYBOOK.md) | 无人值守连续更新+发布+线上服 SSH 自动部署协议与一键续跑 Prompt |
 | [../scripts/autopilot_release.py](../scripts/autopilot_release.py) | 非交互式本地门禁、升版打标、GitHub Release 监控与 `steven-lee.tech` 生产服同步脚本 |
 
-### 分版本实施规范 (v0.8 → v3.0)
+### 分版本实施规范 (v0.8 → v4.0)
 
 | 文件 | 覆盖版本 | 内容 |
 |------|----------|------|
@@ -131,6 +163,14 @@ v3.0.0       (3.0 赛季排位与曲包收官：Season Ranked 赛季排位与 SP
 | [roadmap/V2_4_LOW_LATENCY_AUDIO_AND_SFX.md](roadmap/V2_4_LOW_LATENCY_AUDIO_AND_SFX.md) | `v2.4.0` | `miniaudio` 低延迟档位、输出设备选择与热插拔自愈、10 类 12 路软限幅音效池、选歌双轨交叉淡入与菜单 BGM |
 | [roadmap/V2_5_RIVALS_SOCIAL_AND_POLISH.md](roadmap/V2_5_RIVALS_SOCIAL_AND_POLISH.md) | `v2.5.0` | 关注关系与玩家主页接口、`ProfileCardModal` 档案卡、劲敌榜、选歌分差徽章与 Top 100 Rating 天梯 |
 | [roadmap/V3_0_SEASON_RANKED_AND_VOL5.md](roadmap/V3_0_SEASON_RANKED_AND_VOL5.md) | `v3.0.0` | Season Ranked 赛季排位与 SP 段位体系、官方原创曲包 Vol.05（6 首新曲最高 Lv.15.0）与 3.0 收官打磨 |
+| [roadmap/V3_1_ROAMING_AUTH_AND_SESSION.md](roadmap/V3_1_ROAMING_AUTH_AND_SESSION.md) | `v3.1.0` | `%APPDATA%` 全域漫游凭据保险箱双写、`BootstrapSessionAsync` 串行会话自愈、服务端 60s 令牌轮换宽限窗与统一 `AccountDrawer` |
+| [roadmap/V3_2_WEBSOCKET_ARENA_AND_PING.md](roadmap/V3_2_WEBSOCKET_ARENA_AND_PING.md) | `v3.2.0` | WinHTTP 原生 WebSocket 客户端、Hono 同端口 `/api/v1/ws` 实时对战中心、250ms 比分广播平滑插值、HTTP 无感降级与 `TopBar` 延迟探针 |
+| [roadmap/V3_3_MARKET_STREAMING_AND_RANGE.md](roadmap/V3_3_MARKET_STREAMING_AND_RANGE.md) | `v3.3.0` | 在线谱面市场流式传输、HTTP `Range` 分片断点续传、SHA-256 完整性校验与大包下载体验升级 |
+| [roadmap/V3_4_SCROLL_UI_AND_HUB_POLISH.md](roadmap/V3_4_SCROLL_UI_AND_HUB_POLISH.md) | `v3.4.0` | 全场景虚拟化惯性平滑滚动容器、曲库/市场/排行榜高帧率渲染优化与在线大厅交互打磨 |
+| [roadmap/V3_5_STEREO_MASTER_AUDIO_AND_LOUDNESS.md](roadmap/V3_5_STEREO_MASTER_AUDIO_AND_LOUDNESS.md) | `v3.5.0` | 真立体声空间声像打击混音、LUFS 响度自动归一化与母带级防削波动态总线 |
+| [roadmap/V3_6_GAMEPLAY_MODS_AND_CUSTOM_HUD.md](roadmap/V3_6_GAMEPLAY_MODS_AND_CUSTOM_HUD.md) | `v3.6.0` | 多维演奏模组（Mirror/Random/Hidden/Sudden/Hard）、模组倍率计分规则与模块化自定义舞台 HUD |
+| [roadmap/V3_7_REPLAY_THEATER_AND_ANALYTICS.md](roadmap/V3_7_REPLAY_THEATER_AND_ANALYTICS.md) | `v3.7.0` | 全功能进度跳转与倍速回放剧场、双区判定误差热力散点图与乐段稳定性深度分析 |
+| [roadmap/V4_0_ATELIER_WAVEFORM_AND_RELEASE.md](roadmap/V4_0_ATELIER_WAVEFORM_AND_RELEASE.md) | `v4.0.0` | 樱华工房双声道高精波形时轴、瞬态拍点辅助精编、全链路压测与 `v4.0.0` 正式版收官 |
 
 ### 历史归档与参考文档
 
@@ -145,6 +185,6 @@ v3.0.0       (3.0 赛季排位与曲包收官：Season Ranked 赛季排位与 SP
 
 ## 当前状态
 
-- **当前版本：** v3.0.0
+- **当前版本：** v3.1.0
 - **当前交付：** 游戏内静默流式热更新与原子自重启引擎（`Updater` v2 自动识别安装版/便携版、`SHA256SUMS.txt` 严格摘要校验与 PowerShell / Inno Setup 保档热替换重启）、双区潜力值 **Sakura Rating (B30 + R10)** 星阶体系与 `SceneStats` 5×6 矩阵及 `1920×1080` 月夜墨樱生涯战绩名片 PNG 导出、跨格式双区智能谱面转换引擎（`ChartConverter` 原生支持 Phira `.pez` Official/RPE、osu! `.osz` Mode 0/3、StepMania `.sm` 拖拽与文件选择器一键转双区 Chart v4，内置 RFC 1951 Deflate ZIP 解压）、15 首纯 Suno OGG 官方原创曲库（Vol.02～Vol.04 共 43 张多难度谱面，零合成 WAV 占位曲）、单人 PB/线上回放幽灵对手同屏竞速（`GhostRunner`）、在线多人对战大厅（`SceneArena`）、完整双域协同演奏（Chart v4 舞台演出与双语同步歌词）、`SkinManager` 4 套内置主题皮肤与 6 套打击音包、樱华道场 6 阶段位认定、UTC+8 每日挑战全球日榜、命名多曲单、在线谱面市场（`SceneMarket`）与多端幂等云存档同步。
-- **里程碑状态：** `v0.8.0-alpha` 至 `v3.0.0` 全部十九个规划里程碑版本已 100% 完成研发、全链路门禁验证并正式发布上线（GitHub Releases 双产物及官方生产在线服 `https://steven-lee.tech:233` 均已同步运行在最新 `v3.0.0` 正式版）。
+- **里程碑状态：** `v0.8.0-alpha` 至 `v3.0.0` 前十九个规划里程碑版本已 100% 完成研发、全链路门禁验证并正式发布上线（GitHub Releases 双产物及官方生产在线服 `https://steven-lee.tech:233` 均已同步运行在 `v3.0.0` 正式版）；下一阶段活跃迭代战役为 `v3.1.0 → v4.0.0` 共八个里程碑版本。

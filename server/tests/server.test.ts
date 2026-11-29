@@ -4,9 +4,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { computeDailyChallenge, createApp } from "../src/app.js";
+import { computeDailyChallenge, createApp, REFRESH_GRACE_WINDOW_SEC } from "../src/app.js";
 import { DEFAULT_JWT_TTL_SEC, hashRefreshToken, REFRESH_TOKEN_TTL_SEC, verifyJwt } from "../src/auth.js";
+import { resolveJwtSecret } from "../src/index.js";
 import { computeChartRating, PostgresCompatibleAdapter, SqliteStorageAdapter } from "../src/storage/index.js";
 import { createStoreZipArchive } from "../src/zip_validator.js";
 
@@ -1301,8 +1303,9 @@ test("Sakura Online Server v2.1.0 Dual-Token Sessions, Rotation, Guest Upgrade &
   const tmpDir = path.join(process.cwd(), `.sakura-v210-test-${crypto.randomUUID()}`);
   fs.mkdirSync(tmpDir, { recursive: true });
   const jwtSecret = "v210-unit-test-secret";
+  let currentNowMs = Date.now();
   const storage = new SqliteStorageAdapter(tmpDir);
-  const app = createApp({ storage, jwtSecret, serverVersion: "v2.1.0" });
+  const app = createApp({ storage, jwtSecret, serverVersion: "v2.1.0", nowProvider: () => currentNowMs });
 
   type AuthPayload = {
     ok: boolean;
@@ -1384,7 +1387,8 @@ test("Sakura Online Server v2.1.0 Dual-Token Sessions, Rotation, Guest Upgrade &
     assert.equal(refreshData.user.id, regData.user.id);
     assert.notEqual(refreshData.refresh_token, regData.refresh_token);
 
-    // Replay of rotated refresh_token must be rejected with 401 session_expired
+    // Replay of rotated refresh_token after the 60s grace window must be rejected with 401 session_expired
+    currentNowMs += (REFRESH_GRACE_WINDOW_SEC + 1) * 1000;
     const replayRes = await app.request("/api/v1/auth/refresh", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -2648,6 +2652,339 @@ test("Sakura Online Server v3.0.0 Season Ranked Stages, SP Calculation, Tier Pro
     assert.equal(lb.entries[0].rank_tier, "极星神乐");
     assert.deepEqual(lb.entries[0].stage_sp, [1000, 1150, 1350]);
     assert.equal(lb.my_rank, 2);
+  } finally {
+    storage.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("Sakura Online Server v3.1.0 Auth Session Migration, 60s Refresh Grace Window, Hard Revocation & Persistent JWT Secret", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "sakura-srv-v310-"));
+  const jwtSecret = "v310-grace-unit-test-secret";
+  let nowMs = Date.now();
+
+  // 1. Pre-seed legacy v2.1.0 auth_sessions table without grace_until / successor_token_hash
+  const legacyToken = "legacy_pre_v310_refresh_token_001";
+  const legacyUserId = crypto.randomUUID();
+  {
+    const legacyDb = new DatabaseSync(path.join(tmpDir, "online.db"));
+    const initSec = Math.floor(nowMs / 1000);
+    legacyDb.exec(`
+      CREATE TABLE users (
+        id TEXT PRIMARY KEY,
+        username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+        password_hash TEXT NOT NULL,
+        is_guest INTEGER NOT NULL DEFAULT 0,
+        dan_badge TEXT NOT NULL DEFAULT '',
+        created_at INTEGER NOT NULL
+      );
+      CREATE TABLE auth_sessions (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        refresh_token_hash TEXT NOT NULL UNIQUE,
+        device_name TEXT NOT NULL DEFAULT '',
+        created_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,
+        revoked_at INTEGER DEFAULT NULL,
+        FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+      );
+    `);
+    legacyDb
+      .prepare("INSERT INTO users (id, username, password_hash, is_guest, dan_badge, created_at) VALUES (?, 'LegacyMigrated', '', 1, '', ?)")
+      .run(legacyUserId, initSec);
+    legacyDb
+      .prepare(
+        "INSERT INTO auth_sessions (id, user_id, refresh_token_hash, device_name, created_at, expires_at, revoked_at) VALUES (?, ?, ?, 'Legacy-PC', ?, ?, NULL)"
+      )
+      .run(crypto.randomUUID(), legacyUserId, hashRefreshToken(legacyToken), initSec, initSec + REFRESH_TOKEN_TTL_SEC);
+    legacyDb.close();
+  }
+
+  // Open twice to verify idempotent PRAGMA migration
+  const firstOpen = new SqliteStorageAdapter(tmpDir);
+  firstOpen.close();
+
+  const storage = new SqliteStorageAdapter(tmpDir);
+  const app = createApp({
+    storage,
+    jwtSecret,
+    serverVersion: "v3.1.0",
+    nowProvider: () => nowMs,
+  });
+
+  type AuthPayload = {
+    ok: boolean;
+    token: string;
+    refresh_token: string;
+    expires_at: number;
+    user: { id: string; username: string; is_guest: boolean };
+  };
+
+  const postRefresh = (rt: string, deviceName?: string) =>
+    app.request("/api/v1/auth/refresh", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(deviceName ? { refresh_token: rt, device_name: deviceName } : { refresh_token: rt }),
+    });
+
+  try {
+    const cols = storage.db.prepare("PRAGMA table_info(auth_sessions)").all() as Array<{ name: string }>;
+    const colNames = new Set(cols.map((c) => c.name));
+    assert.equal(colNames.has("grace_until"), true);
+    assert.equal(colNames.has("successor_token_hash"), true);
+
+    // Migrated legacy session rotates cleanly
+    const migRes = await postRefresh(legacyToken, "Migrated-PC");
+    assert.equal(migRes.status, 200);
+    const migData = (await migRes.json()) as AuthPayload;
+    assert.equal(migData.user.id, legacyUserId);
+    assert.ok(verifyJwt(migData.token, jwtSecret));
+
+    // (a) Normal refresh rotation
+    const regRes = await app.request("/api/v1/auth/register", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username: "GraceKaguya", password: "sakura_v310_pass", device_name: "Main-Rig" }),
+    });
+    assert.equal(regRes.status, 201);
+    const regAuth = (await regRes.json()) as AuthPayload;
+    const rt0 = regAuth.refresh_token;
+
+    nowMs += 10_000;
+    const rotateAtSec = Math.floor(nowMs / 1000);
+    const expectedGraceCeiling = rotateAtSec + REFRESH_GRACE_WINDOW_SEC;
+
+    const rot1Res = await postRefresh(rt0, "Main-Rig");
+    assert.equal(rot1Res.status, 200);
+    const rot1 = (await rot1Res.json()) as AuthPayload;
+    const rt1 = rot1.refresh_token;
+    assert.notEqual(rt1, rt0);
+    assert.equal(verifyJwt(rot1.token, jwtSecret)?.sub, regAuth.user.id);
+
+    const row0AfterRot1 = storage.db
+      .prepare("SELECT revoked_at, grace_until, successor_token_hash FROM auth_sessions WHERE refresh_token_hash = ?")
+      .get(hashRefreshToken(rt0)) as { revoked_at: number; grace_until: number; successor_token_hash: string };
+    assert.equal(Number(row0AfterRot1.revoked_at), rotateAtSec);
+    assert.equal(Number(row0AfterRot1.grace_until), expectedGraceCeiling);
+    assert.equal(row0AfterRot1.successor_token_hash, hashRefreshToken(rt1));
+
+    // (b) Concurrent/retried old refresh token within 60s grace window (2 retries in a row + multi-hop + ceiling preservation)
+    nowMs += 15_000; // +15s since first rotation (45s remaining in grace window)
+    const retry1Res = await postRefresh(rt0, "Main-Rig-Retry1");
+    assert.equal(retry1Res.status, 200);
+    const retry1 = (await retry1Res.json()) as AuthPayload;
+    const rt2 = retry1.refresh_token;
+    assert.notEqual(rt2, rt0);
+    assert.notEqual(rt2, rt1);
+    assert.equal(verifyJwt(retry1.token, jwtSecret)?.sub, regAuth.user.id);
+
+    const meCheck = await app.request("/api/v1/auth/me", {
+      headers: { Authorization: `Bearer ${retry1.token}` },
+    });
+    assert.equal(meCheck.status, 200);
+
+    nowMs += 20_000; // +35s since first rotation (25s remaining in grace window) -> 2nd consecutive retry of rt0
+    const retry2Res = await postRefresh(rt0, "Main-Rig-Retry2");
+    assert.equal(retry2Res.status, 200);
+    const retry2 = (await retry2Res.json()) as AuthPayload;
+    const rt3 = retry2.refresh_token;
+    assert.notEqual(rt3, rt2);
+    assert.equal(verifyJwt(retry2.token, jwtSecret)?.sub, regAuth.user.id);
+
+    // Multi-hop check: intermediate rt1 (whose client got rot1 late) also succeeds within original grace ceiling
+    nowMs += 10_000; // +45s since first rotation
+    const hopRes = await postRefresh(rt1);
+    assert.equal(hopRes.status, 200);
+    const hopAuth = (await hopRes.json()) as AuthPayload;
+    const rt4 = hopAuth.refresh_token;
+    assert.notEqual(rt4, rt3);
+    assert.equal(verifyJwt(hopAuth.token, jwtSecret)?.sub, regAuth.user.id);
+
+    // Concurrent Promise.all refresh calls on the active token both succeed
+    const [concA, concB] = await Promise.all([postRefresh(rt4), postRefresh(rt4)]);
+    assert.equal(concA.status, 200);
+    assert.equal(concB.status, 200);
+    const concBAuth = (await concB.json()) as AuthPayload;
+    assert.ok(verifyJwt(concBAuth.token, jwtSecret));
+
+    // Verify original grace_until ceiling on rt0 & rt1 was NEVER extended past expectedGraceCeiling
+    const row0AfterRetries = storage.db
+      .prepare("SELECT grace_until FROM auth_sessions WHERE refresh_token_hash = ?")
+      .get(hashRefreshToken(rt0)) as { grace_until: number };
+    const row1AfterRetries = storage.db
+      .prepare("SELECT grace_until FROM auth_sessions WHERE refresh_token_hash = ?")
+      .get(hashRefreshToken(rt1)) as { grace_until: number };
+    assert.equal(Number(row0AfterRetries.grace_until), expectedGraceCeiling);
+    assert.equal(Number(row1AfterRetries.grace_until), expectedGraceCeiling);
+
+    // Exact boundary (now === expectedGraceCeiling) still succeeds
+    nowMs = expectedGraceCeiling * 1000;
+    const boundaryRes = await postRefresh(rt0);
+    assert.equal(boundaryRes.status, 200);
+    const latestActiveRt = ((await boundaryRes.json()) as AuthPayload).refresh_token;
+
+    // (c) Replay after 60s grace window expires returns 401 session_expired
+    nowMs = (expectedGraceCeiling + 1) * 1000;
+    const expiredGraceRes0 = await postRefresh(rt0);
+    assert.equal(expiredGraceRes0.status, 401);
+    const expiredGraceBody0 = (await expiredGraceRes0.json()) as { ok: boolean; code: string };
+    assert.equal(expiredGraceBody0.ok, false);
+    assert.equal(expiredGraceBody0.code, "session_expired");
+
+    const expiredGraceRes1 = await postRefresh(rt1);
+    assert.equal(expiredGraceRes1.status, 401);
+    assert.equal(((await expiredGraceRes1.json()) as { code: string }).code, "session_expired");
+
+    // Latest active token still rotates cleanly
+    const stillValidRes = await postRefresh(latestActiveRt);
+    assert.equal(stillValidRes.status, 200);
+
+    // (d.1) Explicit /api/v1/auth/logout with descendant token immediately invalidates entire grace chain
+    const loginLogout1 = (await (
+      await app.request("/api/v1/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username: "GraceKaguya", password: "sakura_v310_pass" }),
+      })
+    ).json()) as AuthPayload;
+    const loOld = loginLogout1.refresh_token;
+    nowMs += 2_000;
+    const loRot = (await (await postRefresh(loOld)).json()) as AuthPayload;
+    const loNew = loRot.refresh_token;
+
+    nowMs += 5_000; // Only 5s into 60s grace window
+    const logoutDescRes = await app.request("/api/v1/auth/logout", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ refresh_token: loNew }),
+    });
+    assert.equal(logoutDescRes.status, 200);
+
+    assert.equal((await postRefresh(loNew)).status, 401);
+    const loOldReplay = await postRefresh(loOld);
+    assert.equal(loOldReplay.status, 401);
+    assert.equal(((await loOldReplay.json()) as { code: string }).code, "session_expired");
+
+    const loOldDb = storage.db
+      .prepare("SELECT grace_until, successor_token_hash FROM auth_sessions WHERE refresh_token_hash = ?")
+      .get(hashRefreshToken(loOld)) as { grace_until: number | null; successor_token_hash: string | null };
+    assert.equal(loOldDb.grace_until, null);
+    assert.equal(loOldDb.successor_token_hash, null);
+
+    // (d.2) Explicit /api/v1/auth/logout with rotated ancestor token also invalidates descendant immediately
+    const loginLogout2 = (await (
+      await app.request("/api/v1/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username: "GraceKaguya", password: "sakura_v310_pass" }),
+      })
+    ).json()) as AuthPayload;
+    const ancOld = loginLogout2.refresh_token;
+    nowMs += 2_000;
+    const ancNew = ((await (await postRefresh(ancOld)).json()) as AuthPayload).refresh_token;
+    nowMs += 3_000;
+    await app.request("/api/v1/auth/logout", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ refresh_token: ancOld }),
+    });
+    assert.equal((await postRefresh(ancOld)).status, 401);
+    assert.equal((await postRefresh(ancNew)).status, 401);
+
+    // (d.3) Explicit /api/v1/auth/change-password immediately invalidates active + grace-window tokens
+    const loginForPw = (await (
+      await app.request("/api/v1/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username: "GraceKaguya", password: "sakura_v310_pass" }),
+      })
+    ).json()) as AuthPayload;
+    const pwOld = loginForPw.refresh_token;
+    nowMs += 2_000;
+    const pwRot = (await (await postRefresh(pwOld)).json()) as AuthPayload;
+    const pwNew = pwRot.refresh_token;
+
+    nowMs += 5_000; // Still well inside 60s grace window
+    const chgPwRes = await app.request("/api/v1/auth/change-password", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${pwRot.token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        old_password: "sakura_v310_pass",
+        new_password: "sakura_v310_updated_pw",
+      }),
+    });
+    assert.equal(chgPwRes.status, 200);
+    const chgPwAuth = (await chgPwRes.json()) as AuthPayload;
+
+    assert.equal((await postRefresh(pwOld)).status, 401);
+    assert.equal((await postRefresh(pwNew)).status, 401);
+    assert.equal((await postRefresh(chgPwAuth.refresh_token)).status, 200);
+
+    // (d.4) Guest upgrade immediately invalidates prior guest grace-window tokens
+    const guestRes = await app.request("/api/v1/auth/guest", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ nickname: "GraceGuest" }),
+    });
+    const guestAuth = (await guestRes.json()) as AuthPayload;
+    const gOld = guestAuth.refresh_token;
+    nowMs += 2_000;
+    const gRot = (await (await postRefresh(gOld)).json()) as AuthPayload;
+    const gNew = gRot.refresh_token;
+    nowMs += 4_000;
+    const upgRes = await app.request("/api/v1/auth/upgrade-guest", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${gRot.token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        username: "UpgradedGrace",
+        password: "upgraded_pw_310",
+        refresh_token: gNew,
+      }),
+    });
+    assert.equal(upgRes.status, 200);
+    const upgAuth = (await upgRes.json()) as AuthPayload;
+    assert.equal((await postRefresh(gOld)).status, 401);
+    assert.equal((await postRefresh(gNew)).status, 401);
+    assert.equal((await postRefresh(upgAuth.refresh_token)).status, 200);
+
+    // (e) Persistent SAKURA_JWT_SECRET .env resolution & deploy-systemd.sh LF / drop-in check
+    const envRoot = fs.mkdtempSync(path.join(os.tmpdir(), "sakura-env-v310-"));
+    try {
+      const fakeSrcDir = path.join(envRoot, "app", "dist");
+      const fakeDataDir = path.join(envRoot, "data");
+      fs.mkdirSync(fakeSrcDir, { recursive: true });
+      fs.mkdirSync(fakeDataDir, { recursive: true });
+
+      assert.equal(resolveJwtSecret({}, fakeSrcDir), "sakura-local-dev-jwt-secret");
+
+      fs.writeFileSync(path.join(envRoot, "app", ".env"), "PORT=233\nSAKURA_JWT_SECRET=root_env_secret_hex_64\n", "utf8");
+      assert.equal(resolveJwtSecret({}, fakeSrcDir), "root_env_secret_hex_64");
+
+      fs.writeFileSync(path.join(fakeDataDir, ".env"), "SAKURA_JWT_SECRET=data_dir_secret_hex_64\n", "utf8");
+      assert.equal(
+        resolveJwtSecret({ SAKURA_SERVER_DATA_DIR: fakeDataDir }, fakeSrcDir),
+        "data_dir_secret_hex_64"
+      );
+      assert.equal(
+        resolveJwtSecret({ SAKURA_JWT_SECRET: "explicit_env_secret", SAKURA_SERVER_DATA_DIR: fakeDataDir }, fakeSrcDir),
+        "explicit_env_secret"
+      );
+    } finally {
+      fs.rmSync(envRoot, { recursive: true, force: true });
+    }
+
+    const deployScriptPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../deploy-systemd.sh");
+    const deployContent = fs.readFileSync(deployScriptPath, "utf8");
+    assert.equal(deployContent.includes("\r"), false, "deploy-systemd.sh must preserve LF line endings");
+    assert.match(deployContent, /SAKURA_JWT_SECRET=/);
+    assert.match(deployContent, /sakura-online\.service\.d\/env\.conf/);
+    assert.match(deployContent, /systemctl daemon-reload/);
   } finally {
     storage.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });

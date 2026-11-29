@@ -17,6 +17,7 @@ import {
   computeDailyChallenge,
   computeSeasonSpec,
   evaluateSeasonTier,
+  REFRESH_GRACE_WINDOW_SEC,
 } from "./storage/sqlite_adapter.js";
 import {
   ArenaRoomRecord,
@@ -30,7 +31,14 @@ import {
   UserRecord,
 } from "./storage/types.js";
 
-export { calculateStageSP, computeChartRating, computeDailyChallenge, computeSeasonSpec, evaluateSeasonTier };
+export {
+  calculateStageSP,
+  computeChartRating,
+  computeDailyChallenge,
+  computeSeasonSpec,
+  evaluateSeasonTier,
+  REFRESH_GRACE_WINDOW_SEC,
+};
 
 function serializeLeaderboardEntry(e: LeaderboardEntry) {
   return {
@@ -247,7 +255,7 @@ function parseScoreSubmission(body: Record<string, unknown>): ScoreSubmission {
 export function createApp(opts: AppOptions): Hono {
   const app = new Hono();
   const { storage, jwtSecret } = opts;
-  const serverVersion = opts.serverVersion || process.env.SAKURA_LATEST_VERSION || "v3.0.0";
+  const serverVersion = opts.serverVersion || process.env.SAKURA_LATEST_VERSION || "v3.1.0";
 
   app.use("*", cors());
 
@@ -318,14 +326,18 @@ export function createApp(opts: AppOptions): Hono {
     dan_badge: user.danBadge,
   });
 
+  const resolveNowSec = (): number =>
+    opts.nowProvider ? Math.floor(opts.nowProvider() / 1000) : Math.floor(Date.now() / 1000);
+
   const issueSessionTokens = (user: UserRecord, deviceName = "") => {
+    const nowSec = resolveNowSec();
     const { token, expiresAt } = signJwtWithExpiry(
       { sub: user.id, username: user.username, guest: user.isGuest },
       jwtSecret
     );
     const refreshToken = generateRefreshToken();
-    const refreshExpiresAt = Math.floor(Date.now() / 1000) + REFRESH_TOKEN_TTL_SEC;
-    storage.createAuthSession(user.id, hashRefreshToken(refreshToken), refreshExpiresAt, deviceName);
+    const refreshExpiresAt = nowSec + REFRESH_TOKEN_TTL_SEC;
+    storage.createAuthSession(user.id, hashRefreshToken(refreshToken), refreshExpiresAt, deviceName, nowSec);
     return {
       token,
       refresh_token: refreshToken,
@@ -413,13 +425,15 @@ export function createApp(opts: AppOptions): Hono {
     const rawDevice = body.device_name ?? body.deviceName;
     const deviceName = typeof rawDevice === "string" ? rawDevice : undefined;
 
+    const nowSec = resolveNowSec();
     const newRefreshToken = generateRefreshToken();
-    const newRefreshExpiresAt = Math.floor(Date.now() / 1000) + REFRESH_TOKEN_TTL_SEC;
+    const newRefreshExpiresAt = nowSec + REFRESH_TOKEN_TTL_SEC;
     const user = storage.rotateAuthSession(
       hashRefreshToken(oldRefreshToken),
       hashRefreshToken(newRefreshToken),
       newRefreshExpiresAt,
-      deviceName
+      deviceName,
+      nowSec
     );
     if (!user) {
       return c.json(
@@ -452,11 +466,12 @@ export function createApp(opts: AppOptions): Hono {
     }
     const rawRefresh = body.refresh_token ?? body.refreshToken;
     const refreshToken = typeof rawRefresh === "string" ? rawRefresh.trim() : "";
+    const nowSec = resolveNowSec();
     const auth = resolveAuth(c.req.header("Authorization"));
     if (refreshToken) {
-      storage.revokeAuthSession(hashRefreshToken(refreshToken));
+      storage.revokeAuthSession(hashRefreshToken(refreshToken), nowSec);
     } else if (auth) {
-      storage.revokeUserAuthSessions(auth.sub);
+      storage.revokeUserAuthSessions(auth.sub, undefined, nowSec);
     }
     return c.json({ ok: true });
   });
@@ -493,10 +508,12 @@ export function createApp(opts: AppOptions): Hono {
     }
     try {
       const updatedUser = storage.upgradeGuestUser(currentUser.id, username, hashPassword(password));
+      const nowSec = resolveNowSec();
       const rawOldRefresh = body.refresh_token ?? body.refreshToken;
       if (typeof rawOldRefresh === "string" && rawOldRefresh.trim().length > 0) {
-        storage.revokeAuthSession(hashRefreshToken(rawOldRefresh.trim()));
+        storage.revokeAuthSession(hashRefreshToken(rawOldRefresh.trim()), nowSec);
       }
+      storage.revokeUserAuthSessions(currentUser.id, undefined, nowSec);
       return c.json({
         ok: true,
         ...issueSessionTokens(updatedUser, extractDeviceName(body)),
@@ -538,8 +555,9 @@ export function createApp(opts: AppOptions): Hono {
     if (newPassword.length < 6 || newPassword.length > 128) {
       return c.json({ ok: false, error: "New password must be between 6 and 128 characters." }, 400);
     }
+    const nowSec = resolveNowSec();
     storage.updateUserPassword(user.id, hashPassword(newPassword));
-    storage.revokeUserAuthSessions(user.id);
+    storage.revokeUserAuthSessions(user.id, undefined, nowSec);
     const refreshedUser = storage.findUserById(user.id)!;
     return c.json({
       ok: true,

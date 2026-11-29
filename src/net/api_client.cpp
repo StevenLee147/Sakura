@@ -452,11 +452,24 @@ void APIClient::SyncServerUrlToConfig(const std::string& serverUrl) const
     }
 }
 
+bool APIClient::HasSilentReloginUnlocked() const
+{
+    return !m_user.id.empty() && !m_user.isGuest && m_rememberPassword && !m_savedPassword.empty();
+}
+
+bool APIClient::HasRecoverableSessionUnlocked() const
+{
+    return !m_user.id.empty() &&
+        (!m_authToken.empty() || !m_refreshToken.empty() || HasSilentReloginUnlocked());
+}
+
 void APIClient::MarkOfflinePreserveSession()
 {
     m_status.store(OnlineStatus::Offline);
     std::lock_guard lock(m_stateMutex);
-    if (!m_authToken.empty() && !m_user.id.empty() && m_authState != AuthState::SessionExpired)
+    if (HasRecoverableSessionUnlocked() &&
+        m_authState != AuthState::SessionExpired &&
+        m_authState != AuthState::Unauthenticated)
     {
         m_authState = AuthState::AuthenticatedOffline;
     }
@@ -498,25 +511,44 @@ void APIClient::LoadFromConfig()
     SyncServerUrlToConfig(resolvedUrl);
 
     const OnlineUser loadedUser = SessionProfileToOnlineUser(sess);
-    std::lock_guard lock(m_stateMutex);
-    m_serverUrl    = resolvedUrl;
-    m_authToken    = sess.accessToken;
-    m_refreshToken = sess.refreshToken;
-    m_expiresAt    = sess.expiresAt;
-    m_user         = loadedUser;
-
-    if (!m_authToken.empty() && !m_user.id.empty())
+    const bool effectiveRemember = !loadedUser.id.empty()
+        ? (!loadedUser.isGuest && sess.rememberPassword)
+        : sess.rememberPassword;
+    std::string loadedPassword = (!loadedUser.id.empty() && !loadedUser.isGuest && sess.rememberPassword)
+        ? sess.password
+        : std::string{};
+    if (!loadedUser.id.empty() && !loadedUser.isGuest && sess.rememberPassword &&
+        loadedPassword.empty() && !sess.profile.encryptedPassword.empty())
     {
-        m_authState = AuthState::AuthenticatedOffline;
+        loadedPassword = sakura::core::AuthStore::UnprotectSecret(sess.profile.encryptedPassword)
+                             .value_or(std::string{});
     }
-    else if (m_authToken.empty() && !m_user.id.empty())
+
+    std::lock_guard lock(m_stateMutex);
+    m_serverUrl        = resolvedUrl;
+    m_authToken        = sess.accessToken;
+    m_refreshToken     = sess.refreshToken;
+    m_rememberPassword = effectiveRemember;
+    m_savedPassword    = std::move(loadedPassword);
+    m_expiresAt        = sess.expiresAt;
+    m_user             = loadedUser;
+
+    if (!m_user.id.empty())
     {
-        m_authState = AuthState::SessionExpired;
+        if (HasRecoverableSessionUnlocked())
+        {
+            m_authState = AuthState::AuthenticatedOffline;
+        }
+        else
+        {
+            m_authState = AuthState::SessionExpired;
+        }
     }
     else
     {
         m_authToken.clear();
         m_refreshToken.clear();
+        m_savedPassword.clear();
         m_expiresAt = 0;
         m_user      = {};
         m_authState = AuthState::Unauthenticated;
@@ -528,39 +560,50 @@ void APIClient::SaveToConfig() const
     std::string serverUrl;
     std::string authToken;
     std::string refreshToken;
+    bool        rememberPassword = false;
+    std::string savedPassword;
     long long   expiresAt = 0;
     OnlineUser  user;
     AuthState   authState = AuthState::Unauthenticated;
     {
         std::lock_guard lock(m_stateMutex);
-        serverUrl    = m_serverUrl;
-        authToken    = m_authToken;
-        refreshToken = m_refreshToken;
-        expiresAt    = m_expiresAt;
-        user         = m_user;
-        authState    = m_authState;
+        serverUrl        = m_serverUrl;
+        authToken        = m_authToken;
+        refreshToken     = m_refreshToken;
+        rememberPassword = m_rememberPassword;
+        savedPassword    = m_savedPassword;
+        expiresAt        = m_expiresAt;
+        user             = m_user;
+        authState        = m_authState;
     }
 
     SyncServerUrlToConfig(serverUrl);
 
     auto& store = MutableAuthStore();
     store.SetServerUrl(serverUrl);
-    if (!user.id.empty() && !authToken.empty() && authState != AuthState::SessionExpired)
+    const bool effectiveRemember = !user.isGuest && rememberPassword;
+    const bool hasPersistableCreds = !authToken.empty() ||
+        !refreshToken.empty() ||
+        (effectiveRemember && !savedPassword.empty());
+    if (!user.id.empty() && hasPersistableCreds && authState != AuthState::SessionExpired)
     {
         sakura::core::AuthSessionData sess;
-        sess.serverUrl            = serverUrl;
-        sess.activeUserId         = user.id;
-        sess.accessToken          = authToken;
-        sess.refreshToken         = refreshToken;
-        sess.expiresAt            = expiresAt;
-        sess.profile.userId       = user.id;
-        sess.profile.username     = user.username;
-        sess.profile.isGuest      = user.isGuest;
-        sess.profile.totalPP      = user.totalPP;
-        sess.profile.sakuraRating = user.sakuraRating;
-        sess.profile.danBadge     = user.danBadge;
-        sess.profile.serverUrl    = serverUrl;
-        sess.profile.expiresAt    = expiresAt;
+        sess.serverUrl                = serverUrl;
+        sess.activeUserId             = user.id;
+        sess.accessToken              = authToken;
+        sess.refreshToken             = refreshToken;
+        sess.rememberPassword         = effectiveRemember;
+        sess.password                 = effectiveRemember ? savedPassword : std::string{};
+        sess.expiresAt                = expiresAt;
+        sess.profile.userId           = user.id;
+        sess.profile.username         = user.username;
+        sess.profile.isGuest          = user.isGuest;
+        sess.profile.totalPP          = user.totalPP;
+        sess.profile.sakuraRating     = user.sakuraRating;
+        sess.profile.danBadge         = user.danBadge;
+        sess.profile.serverUrl        = serverUrl;
+        sess.profile.rememberPassword = effectiveRemember;
+        sess.profile.expiresAt        = expiresAt;
         store.UpsertActiveSession(sess);
     }
     else if (authState == AuthState::SessionExpired && !user.id.empty())
@@ -625,7 +668,12 @@ std::string APIClient::GetServerUrl() const
 bool APIClient::IsAuthenticated() const
 {
     std::lock_guard lock(m_stateMutex);
-    return !m_authToken.empty() && !m_user.id.empty() && m_authState != AuthState::SessionExpired;
+    return !m_user.id.empty() &&
+        m_authState != AuthState::SessionExpired &&
+        m_authState != AuthState::Unauthenticated &&
+        (!m_authToken.empty() ||
+         !m_refreshToken.empty() ||
+         (!m_user.isGuest && m_rememberPassword && !m_savedPassword.empty()));
 }
 
 AuthState APIClient::GetAuthState() const
@@ -656,6 +704,42 @@ long long APIClient::GetTokenExpiresAt() const
 {
     std::lock_guard lock(m_stateMutex);
     return m_expiresAt;
+}
+
+void APIClient::SetRememberPassword(bool remember, const std::string& plaintextPassword)
+{
+    bool        hasActiveNonGuest = false;
+    std::string pwToPersist;
+    {
+        std::lock_guard lock(m_stateMutex);
+        m_rememberPassword = remember;
+        if (!remember)
+        {
+            m_savedPassword.clear();
+        }
+        else if (!plaintextPassword.empty())
+        {
+            m_savedPassword = plaintextPassword;
+        }
+        hasActiveNonGuest = !m_user.id.empty() && !m_user.isGuest;
+        if (remember)
+        {
+            pwToPersist = !plaintextPassword.empty() ? plaintextPassword : m_savedPassword;
+        }
+    }
+
+    if (hasActiveNonGuest)
+    {
+        auto& store = GetAuthStore();
+        store.SetRememberPassword(remember, remember ? std::string_view(pwToPersist) : std::string_view{});
+        store.Save();
+    }
+}
+
+bool APIClient::GetRememberPassword() const
+{
+    std::lock_guard lock(m_stateMutex);
+    return m_rememberPassword;
 }
 
 void APIClient::Logout()
@@ -694,6 +778,8 @@ void APIClient::Logout()
         std::lock_guard lock(m_stateMutex);
         m_authToken.clear();
         m_refreshToken.clear();
+        m_rememberPassword = false;
+        m_savedPassword.clear();
         m_expiresAt = 0;
         m_user      = {};
         m_authState = AuthState::Unauthenticated;
@@ -794,32 +880,52 @@ HttpResponse APIClient::SendWithAuthRetry(HttpRequest req)
     }
 
     const long long nowSec = NowUnixSeconds();
-    long long initialExpiresAt = 0;
-    std::string initialRefresh;
+    bool shouldProactiveRenew = false;
     {
         std::lock_guard stateLock(m_stateMutex);
-        initialExpiresAt = m_expiresAt;
-        initialRefresh   = m_refreshToken;
+        const bool canRenew = !m_refreshToken.empty() || HasSilentReloginUnlocked();
+        const bool missingAccess = m_authToken.empty() && canRenew &&
+            m_authState != AuthState::SessionExpired &&
+            m_authState != AuthState::Unauthenticated;
+        const bool nearExpiry = !m_authToken.empty() && m_expiresAt > 0 && canRenew &&
+            nowSec >= m_expiresAt - kProactiveRefreshLeadSeconds;
+        shouldProactiveRenew = missingAccess || nearExpiry;
     }
 
-    if (initialExpiresAt > 0 && !initialRefresh.empty() && nowSec >= initialExpiresAt - kProactiveRefreshLeadSeconds)
+    if (shouldProactiveRenew)
     {
         std::lock_guard refreshLock(m_refreshMutex);
-        long long curExpiresAt = 0;
-        std::string curRefresh;
+        bool stillNeedRenew = false;
+        bool alreadyExpiredEmpty = false;
         {
             std::lock_guard stateLock(m_stateMutex);
-            curExpiresAt = m_expiresAt;
-            curRefresh   = m_refreshToken;
+            const bool canRenewNow = !m_refreshToken.empty() || HasSilentReloginUnlocked();
+            const bool missingAccessNow = m_authToken.empty() && canRenewNow &&
+                m_authState != AuthState::SessionExpired &&
+                m_authState != AuthState::Unauthenticated;
+            const bool nearExpiryNow = !m_authToken.empty() && m_expiresAt > 0 && canRenewNow &&
+                nowSec >= m_expiresAt - kProactiveRefreshLeadSeconds;
+            stillNeedRenew      = missingAccessNow || nearExpiryNow;
+            alreadyExpiredEmpty = m_authToken.empty() && m_authState == AuthState::SessionExpired;
         }
-        if (curExpiresAt > 0 && !curRefresh.empty() && nowSec >= curExpiresAt - kProactiveRefreshLeadSeconds)
+        if (alreadyExpiredEmpty)
+        {
+            HttpResponse expiredRes;
+            expiredRes.statusCode = 401;
+            expiredRes.error      = "登录会话已过期";
+            return expiredRes;
+        }
+        if (stillNeedRenew)
         {
             HttpResponse proactiveRaw;
             const AuthResult proactiveRes = RefreshSessionLocked(&proactiveRaw);
             if (!proactiveRes.ok)
             {
                 if (GetAuthState() == AuthState::SessionExpired ||
-                    proactiveRaw.IsNetworkError() || proactiveRaw.statusCode >= 500)
+                    GetAuthToken().empty() ||
+                    proactiveRaw.IsNetworkError() ||
+                    proactiveRaw.statusCode >= 500 ||
+                    proactiveRaw.statusCode == 429)
                 {
                     return proactiveRaw;
                 }
@@ -882,13 +988,15 @@ HttpResponse APIClient::SendWithAuthRetry(HttpRequest req)
         std::string currentToken;
         std::string currentRefresh;
         std::string currentUserId;
-        AuthState   currentState = AuthState::Unauthenticated;
+        bool        canSilentRelogin = false;
+        AuthState   currentState     = AuthState::Unauthenticated;
         {
             std::lock_guard stateLock(m_stateMutex);
-            currentToken   = m_authToken;
-            currentRefresh = m_refreshToken;
-            currentUserId  = m_user.id;
-            currentState   = m_authState;
+            currentToken     = m_authToken;
+            currentRefresh   = m_refreshToken;
+            currentUserId    = m_user.id;
+            canSilentRelogin = HasSilentReloginUnlocked();
+            currentState     = m_authState;
         }
 
         if (!currentToken.empty() && currentToken != usedToken)
@@ -897,12 +1005,12 @@ HttpResponse APIClient::SendWithAuthRetry(HttpRequest req)
             retryToken        = currentToken;
             retryRefreshToken = currentRefresh;
         }
-        else if (currentState == AuthState::SessionExpired)
+        else if (currentState == AuthState::SessionExpired || currentState == AuthState::Unauthenticated)
         {
             m_status.store(OnlineStatus::Online);
             return res;
         }
-        else if (currentRefresh.empty())
+        else if (currentRefresh.empty() && !canSilentRelogin)
         {
             if (!currentUserId.empty())
             {
@@ -928,7 +1036,7 @@ HttpResponse APIClient::SendWithAuthRetry(HttpRequest req)
                 retryToken        = refRes.token;
                 retryRefreshToken = refRes.refreshToken;
             }
-            else if (refreshRaw.IsNetworkError() || refreshRaw.statusCode >= 500)
+            else if (refreshRaw.IsNetworkError() || refreshRaw.statusCode >= 500 || refreshRaw.statusCode == 429)
             {
                 return refreshRaw;
             }
@@ -982,28 +1090,175 @@ HttpResponse APIClient::SendWithAuthRetry(HttpRequest req)
     return res;
 }
 
-AuthResult APIClient::RefreshSessionLocked(HttpResponse* outRawHttpResponse)
+AuthResult APIClient::RefreshSessionLocked(HttpResponse* outRawHttpResponse, bool* outReloggedIn)
 {
+    if (outReloggedIn != nullptr)
+        *outReloggedIn = false;
+
     std::string refreshToken;
-    std::string userId;
+    OnlineUser  curUser;
+    bool        rememberPassword = false;
+    std::string savedPassword;
     {
         std::lock_guard stateLock(m_stateMutex);
-        refreshToken = m_refreshToken;
-        userId       = m_user.id;
+        refreshToken     = m_refreshToken;
+        curUser          = m_user;
+        rememberPassword = m_rememberPassword;
+        savedPassword    = m_savedPassword;
     }
 
-    if (refreshToken.empty())
+    bool refreshRejected = false;
+    std::string refreshRejectCode  = "session_expired";
+    std::string refreshRejectError = "登录会话已过期，请重新输入密码验证";
+
+    // Step A: Attempt refresh-token rotation when refreshToken is present.
+    if (!refreshToken.empty())
+    {
+        const nlohmann::json body = {
+            { "refresh_token", refreshToken },
+            { "device_name", "Windows Desktop" }
+        };
+        const HttpResponse res = GetTransport()->Send(
+            MakeRequest("POST", "/api/v1/auth/refresh", body.dump(), false));
+        if (outRawHttpResponse != nullptr)
+            *outRawHttpResponse = res;
+
+        if (res.IsNetworkError() || res.statusCode >= 500 || res.statusCode == 429)
+        {
+            MarkOfflinePreserveSession();
+            AuthResult out;
+            out.errorCode = res.IsNetworkError()
+                ? "network_error"
+                : (res.statusCode == 429 ? "rate_limited" : "server_error");
+            out.error = res.error.empty() ? "网络不可达，暂时维持离线登录态" : res.error;
+            out.user  = GetCurrentUser();
+            return out;
+        }
+
+        if (res.statusCode != 401 && res.statusCode != 403)
+        {
+            return HandleAuthResponse(res, true);
+        }
+
+        refreshRejected = true;
+        try
+        {
+            if (!res.body.empty())
+            {
+                const auto j = nlohmann::json::parse(res.body);
+                if (j.contains("code") && j["code"].is_string())
+                    refreshRejectCode = j["code"].get<std::string>();
+                if (j.contains("error") && j["error"].is_string())
+                    refreshRejectError = j["error"].get<std::string>();
+            }
+        }
+        catch (...)
+        {
+        }
+    }
+
+    // Step B: Silent auto-relogin fallback when refreshToken is missing or rejected (401/403).
+    const bool canSilentRelogin = !curUser.isGuest &&
+        !curUser.username.empty() &&
+        rememberPassword &&
+        !savedPassword.empty();
+
+    if (canSilentRelogin)
+    {
+        const nlohmann::json loginBody = {
+            { "username", curUser.username },
+            { "password", savedPassword },
+            { "device_name", "Windows Desktop" }
+        };
+        const HttpResponse loginRes = GetTransport()->Send(
+            MakeRequest("POST", "/api/v1/auth/login", loginBody.dump(), false));
+        if (outRawHttpResponse != nullptr)
+            *outRawHttpResponse = loginRes;
+
+        if (loginRes.IsNetworkError() || loginRes.statusCode >= 500 || loginRes.statusCode == 429)
+        {
+            MarkOfflinePreserveSession();
+            AuthResult out;
+            out.errorCode = loginRes.IsNetworkError()
+                ? "network_error"
+                : (loginRes.statusCode == 429 ? "rate_limited" : "server_error");
+            out.error = loginRes.error.empty() ? "网络不可达，暂时维持离线登录态" : loginRes.error;
+            out.user  = GetCurrentUser();
+            return out;
+        }
+
+        if (loginRes.statusCode == 401 || loginRes.statusCode == 403)
+        {
+            AuthResult out;
+            out.errorCode = "session_expired";
+            out.error     = "登录密码已变更或会话已失效，请重新输入密码验证";
+            try
+            {
+                if (!loginRes.body.empty())
+                {
+                    const auto j = nlohmann::json::parse(loginRes.body);
+                    if (j.contains("code") && j["code"].is_string())
+                        out.errorCode = j["code"].get<std::string>();
+                    if (j.contains("error") && j["error"].is_string())
+                        out.error = j["error"].get<std::string>();
+                }
+            }
+            catch (...)
+            {
+            }
+
+            {
+                std::lock_guard stateLock(m_stateMutex);
+                m_rememberPassword = false;
+                m_savedPassword.clear();
+                m_authToken.clear();
+                m_refreshToken.clear();
+                m_expiresAt = 0;
+                m_authState = m_user.id.empty() ? AuthState::Unauthenticated : AuthState::SessionExpired;
+                out.user    = m_user;
+            }
+            auto& store = GetAuthStore();
+            store.SetRememberPassword(false);
+            store.ClearActiveTokensKeepIdentity();
+            store.Save();
+            m_status.store(OnlineStatus::Online);
+            return out;
+        }
+
+        {
+            std::lock_guard stateLock(m_stateMutex);
+            m_rememberPassword = true;
+            m_savedPassword    = savedPassword;
+        }
+        AuthResult loginOut = HandleAuthResponse(loginRes, false, savedPassword);
+        if (loginOut.ok)
+        {
+            if (outReloggedIn != nullptr)
+                *outReloggedIn = true;
+            m_silentReloginCount.fetch_add(1, std::memory_order_acq_rel);
+        }
+        return loginOut;
+    }
+
+    if (!refreshRejected)
     {
         AuthResult out;
         out.errorCode = "missing_refresh_token";
         out.error     = "缺少刷新令牌，无法续期会话";
-        if (!userId.empty() && GetAuthToken().empty())
+        if (!curUser.id.empty() && GetAuthToken().empty())
         {
+            auto& store = GetAuthStore();
+            store.ClearActiveTokensKeepIdentity();
+            store.Save();
             std::lock_guard stateLock(m_stateMutex);
             m_authState = AuthState::SessionExpired;
             out.user    = m_user;
         }
-        if (outRawHttpResponse)
+        else
+        {
+            out.user = GetCurrentUser();
+        }
+        if (outRawHttpResponse != nullptr)
         {
             outRawHttpResponse->statusCode = 401;
             outRawHttpResponse->error      = out.error;
@@ -1011,66 +1266,28 @@ AuthResult APIClient::RefreshSessionLocked(HttpResponse* outRawHttpResponse)
         return out;
     }
 
-    const nlohmann::json body = {
-        { "refresh_token", refreshToken },
-        { "device_name", "Windows Desktop" }
-    };
-    const HttpResponse res = GetTransport()->Send(MakeRequest("POST", "/api/v1/auth/refresh", body.dump(), false));
-    if (outRawHttpResponse)
-        *outRawHttpResponse = res;
-
-    if (res.IsNetworkError() || res.statusCode >= 500)
+    AuthResult out;
+    out.errorCode = refreshRejectCode;
+    out.error     = refreshRejectError;
+    auto& store   = GetAuthStore();
+    store.ClearActiveTokensKeepIdentity();
+    store.Save();
     {
-        MarkOfflinePreserveSession();
-        AuthResult out;
-        out.errorCode = res.IsNetworkError() ? "network_error" : "server_error";
-        out.error     = res.error.empty() ? "网络不可达，暂时维持离线登录态" : res.error;
-        out.user      = GetCurrentUser();
-        return out;
+        std::lock_guard stateLock(m_stateMutex);
+        m_authToken.clear();
+        m_refreshToken.clear();
+        m_expiresAt = 0;
+        m_authState = m_user.id.empty() ? AuthState::Unauthenticated : AuthState::SessionExpired;
+        out.user    = m_user;
     }
-
-    if (res.statusCode == 401 || res.statusCode == 403)
-    {
-        AuthResult out;
-        out.errorCode = "session_expired";
-        out.error     = "登录会话已过期，请重新输入密码验证";
-        try
-        {
-            if (!res.body.empty())
-            {
-                const auto j = nlohmann::json::parse(res.body);
-                if (j.contains("code") && j["code"].is_string())
-                    out.errorCode = j["code"].get<std::string>();
-                if (j.contains("error") && j["error"].is_string())
-                    out.error = j["error"].get<std::string>();
-            }
-        }
-        catch (...)
-        {
-        }
-
-        auto& store = GetAuthStore();
-        store.ClearActiveTokensKeepIdentity();
-        store.Save();
-        {
-            std::lock_guard stateLock(m_stateMutex);
-            m_authToken.clear();
-            m_refreshToken.clear();
-            m_expiresAt = 0;
-            m_authState = m_user.id.empty() ? AuthState::Unauthenticated : AuthState::SessionExpired;
-            out.user    = m_user;
-        }
-        m_status.store(OnlineStatus::Online);
-        return out;
-    }
-
-    return HandleAuthResponse(res, true);
+    m_status.store(OnlineStatus::Online);
+    return out;
 }
 
 AuthResult APIClient::RefreshSession()
 {
     std::lock_guard refreshLock(m_refreshMutex);
-    return RefreshSessionLocked(nullptr);
+    return RefreshSessionLocked(nullptr, nullptr);
 }
 
 bool APIClient::CheckHealth()
@@ -1086,7 +1303,9 @@ bool APIClient::CheckHealth()
     return false;
 }
 
-AuthResult APIClient::HandleAuthResponse(const HttpResponse& res, bool preserveMissingTokens)
+AuthResult APIClient::HandleAuthResponse(const HttpResponse& res,
+                                         bool preserveMissingTokens,
+                                         std::optional<std::string> newPlaintextPassword)
 {
     AuthResult out;
     if (res.IsNetworkError() || res.statusCode >= 500)
@@ -1117,6 +1336,16 @@ AuthResult APIClient::HandleAuthResponse(const HttpResponse& res, bool preserveM
     }
 
     m_status.store(OnlineStatus::Online);
+    if (!res.IsSuccess() && res.body.empty())
+    {
+        out.errorCode = (res.statusCode == 401 || res.statusCode == 403) ? "session_expired" : "http_error";
+        out.error     = !res.error.empty()
+            ? res.error
+            : ("认证失败 (HTTP " + std::to_string(res.statusCode) + ")");
+        out.user      = GetCurrentUser();
+        return out;
+    }
+
     try
     {
         const auto j = nlohmann::json::parse(res.body);
@@ -1194,13 +1423,42 @@ AuthResult APIClient::HandleAuthResponse(const HttpResponse& res, bool preserveM
             return out;
         }
 
+        bool persistRememberedPw = false;
+        std::string pwToStore;
         {
             std::lock_guard lock(m_stateMutex);
             m_authToken    = out.token;
             m_refreshToken = out.refreshToken;
             m_expiresAt    = out.expiresAt;
             m_user         = out.user;
-            m_authState    = (!m_authToken.empty() && !m_user.id.empty())
+            if (m_user.isGuest)
+            {
+                m_rememberPassword = false;
+                m_savedPassword.clear();
+            }
+            else if (newPlaintextPassword.has_value())
+            {
+                if (m_rememberPassword)
+                {
+                    m_savedPassword     = *newPlaintextPassword;
+                    persistRememberedPw = true;
+                    pwToStore           = m_savedPassword;
+                }
+                else
+                {
+                    m_savedPassword.clear();
+                }
+            }
+            else if (!prevUser.id.empty() && prevUser.id != out.user.id)
+            {
+                m_rememberPassword = false;
+                m_savedPassword.clear();
+            }
+            else if (!m_rememberPassword)
+            {
+                m_savedPassword.clear();
+            }
+            m_authState = (!m_authToken.empty() && !m_user.id.empty())
                 ? AuthState::AuthenticatedOnline
                 : AuthState::Unauthenticated;
         }
@@ -1209,6 +1467,12 @@ AuthResult APIClient::HandleAuthResponse(const HttpResponse& res, bool preserveM
             MarkAllUserScopedCachesStale();
         }
         SaveToConfig();
+        if (persistRememberedPw && !pwToStore.empty())
+        {
+            auto& store = GetAuthStore();
+            store.SetRememberPassword(true, pwToStore);
+            store.Save();
+        }
         return out;
     }
     catch (const std::exception& e)
@@ -1235,7 +1499,7 @@ AuthResult APIClient::Register(const std::string& username, const std::string& p
         { "device_name", "Windows Desktop" }
     };
     const auto res = GetTransport()->Send(MakeRequest("POST", "/api/v1/auth/register", body.dump(), false));
-    return HandleAuthResponse(res, false);
+    return HandleAuthResponse(res, false, password);
 }
 
 AuthResult APIClient::Login(const std::string& username, const std::string& password)
@@ -1246,7 +1510,27 @@ AuthResult APIClient::Login(const std::string& username, const std::string& pass
         { "device_name", "Windows Desktop" }
     };
     const auto res = GetTransport()->Send(MakeRequest("POST", "/api/v1/auth/login", body.dump(), false));
-    return HandleAuthResponse(res, false);
+    return HandleAuthResponse(res, false, password);
+}
+
+AuthResult APIClient::LoginWithRemember(const std::string& username,
+                                        const std::string& password,
+                                        bool rememberPassword)
+{
+    {
+        std::lock_guard lock(m_stateMutex);
+        m_rememberPassword = rememberPassword;
+        if (!rememberPassword)
+            m_savedPassword.clear();
+    }
+    AuthResult res = Login(username, password);
+    if (res.ok && !rememberPassword && !res.user.isGuest)
+    {
+        auto& store = GetAuthStore();
+        store.SetRememberPassword(false);
+        store.Save();
+    }
+    return res;
 }
 
 AuthResult APIClient::RefreshProfile()
@@ -1272,6 +1556,110 @@ AuthResult APIClient::RefreshProfile()
     return HandleAuthResponse(res, true);
 }
 
+BootstrapSessionResult APIClient::BootstrapSession(bool runCloudSync)
+{
+    {
+        std::lock_guard stateLock(m_stateMutex);
+        if (m_authState == AuthState::Unauthenticated || m_user.id.empty())
+        {
+            BootstrapSessionResult out;
+            out.ok        = false;
+            out.authState = m_authState;
+            out.error     = "unauthenticated";
+            return out;
+        }
+    }
+
+    const uint64_t reloginBefore = m_silentReloginCount.load(std::memory_order_acquire);
+    bool stepRelogged            = false;
+
+    const long long nowSec = NowUnixSeconds();
+    bool needProactiveRenew = false;
+    {
+        std::lock_guard stateLock(m_stateMutex);
+        const bool canRenew   = !m_refreshToken.empty() || HasSilentReloginUnlocked();
+        const bool nearExpiry = (m_expiresAt > 0 && nowSec >= m_expiresAt - kProactiveRefreshLeadSeconds);
+        needProactiveRenew    = m_authToken.empty() || (nearExpiry && canRenew);
+    }
+
+    if (needProactiveRenew)
+    {
+        HttpResponse rawRes;
+        AuthResult   refRes;
+        bool         ranRefresh = false;
+        {
+            std::lock_guard refreshLock(m_refreshMutex);
+            const long long checkNow = NowUnixSeconds();
+            bool stillNeedRenew      = false;
+            {
+                std::lock_guard stateLock(m_stateMutex);
+                const bool canRenewNow   = !m_refreshToken.empty() || HasSilentReloginUnlocked();
+                const bool nearExpiryNow = (m_expiresAt > 0 && checkNow >= m_expiresAt - kProactiveRefreshLeadSeconds);
+                stillNeedRenew           = m_authToken.empty() || (nearExpiryNow && canRenewNow);
+            }
+            if (stillNeedRenew)
+            {
+                ranRefresh = true;
+                refRes     = RefreshSessionLocked(&rawRes, &stepRelogged);
+            }
+        }
+
+        if (ranRefresh && !refRes.ok)
+        {
+            const bool isTransient = rawRes.IsNetworkError() ||
+                rawRes.statusCode >= 500 ||
+                rawRes.statusCode == 429;
+            if (isTransient)
+            {
+                BootstrapSessionResult out;
+                out.ok         = false;
+                out.reloggedIn = false;
+                out.authState  = GetAuthState();
+                out.error      = refRes.error;
+                return out;
+            }
+            if (GetAuthState() == AuthState::SessionExpired || GetAuthToken().empty())
+            {
+                BootstrapSessionResult out;
+                out.ok         = false;
+                out.reloggedIn = stepRelogged ||
+                    (m_silentReloginCount.load(std::memory_order_acquire) > reloginBefore);
+                out.authState  = GetAuthState();
+                out.error      = refRes.error;
+                return out;
+            }
+        }
+    }
+
+    const AuthResult prof = RefreshProfile();
+    const bool totalRelogged = stepRelogged ||
+        (m_silentReloginCount.load(std::memory_order_acquire) > reloginBefore);
+    if (!prof.ok)
+    {
+        BootstrapSessionResult out;
+        out.ok         = false;
+        out.reloggedIn = totalRelogged;
+        out.authState  = GetAuthState();
+        out.error      = prof.error;
+        return out;
+    }
+
+    const int flushed = FlushPendingActions();
+    CloudSyncResult syncRes;
+    if (runCloudSync)
+    {
+        syncRes = SyncCloudSave();
+    }
+
+    BootstrapSessionResult out;
+    out.ok           = true;
+    out.reloggedIn   = stepRelogged || (m_silentReloginCount.load(std::memory_order_acquire) > reloginBefore);
+    out.authState    = GetAuthState();
+    out.flushedCount = flushed;
+    out.cloudSync    = std::move(syncRes);
+    return out;
+}
+
 AuthResult APIClient::UpgradeGuest(const std::string& username, const std::string& password)
 {
     if (!IsAuthenticated())
@@ -1281,12 +1669,22 @@ AuthResult APIClient::UpgradeGuest(const std::string& username, const std::strin
         r.error     = "请先登录游客账号后再升级为正式账号";
         return r;
     }
+    bool rememberPref = false;
+    {
+        std::lock_guard lock(m_stateMutex);
+        rememberPref = m_rememberPassword;
+    }
     const nlohmann::json body = {
         { "username", username },
         { "password", password }
     };
     const auto res = SendWithAuthRetry(MakeRequest("POST", "/api/v1/auth/upgrade-guest", body.dump(), true));
-    return HandleAuthResponse(res, true);
+    if (rememberPref)
+    {
+        std::lock_guard lock(m_stateMutex);
+        m_rememberPassword = true;
+    }
+    return HandleAuthResponse(res, true, password);
 }
 
 AuthResult APIClient::ChangePassword(const std::string& oldPassword, const std::string& newPassword)
@@ -1306,7 +1704,7 @@ AuthResult APIClient::ChangePassword(const std::string& oldPassword, const std::
     if (!rt.empty())
         body["refresh_token"] = rt;
     const auto res = SendWithAuthRetry(MakeRequest("POST", "/api/v1/auth/change-password", body.dump(), true));
-    return HandleAuthResponse(res, true);
+    return HandleAuthResponse(res, true, newPassword);
 }
 
 std::vector<sakura::core::SavedAccountEntry> APIClient::GetSavedAccounts() const
@@ -1326,58 +1724,76 @@ AuthResult APIClient::SwitchSavedAccount(const std::string& userId)
 
     auto& store = GetAuthStore();
     sakura::core::AuthSessionData switchedSess;
-    if (!store.SwitchToSavedAccount(userId, &switchedSess))
+    const bool switchedOk = store.SwitchToSavedAccount(userId, &switchedSess);
+    if (!switchedOk)
     {
-        if (switchedSess.activeUserId == userId)
+        const OnlineUser candUser = SessionProfileToOnlineUser(switchedSess);
+        const bool canRecoverViaPassword = (switchedSess.activeUserId == userId) &&
+            !candUser.isGuest &&
+            switchedSess.rememberPassword &&
+            !switchedSess.password.empty();
+        if (!canRecoverViaPassword)
         {
-            const OnlineUser expiredUser = SessionProfileToOnlineUser(switchedSess);
-            std::string resolvedUrl;
+            if (switchedSess.activeUserId == userId)
             {
-                std::lock_guard lock(m_stateMutex);
-                if (!switchedSess.serverUrl.empty())
-                    m_serverUrl = TrimTrailingSlash(switchedSess.serverUrl);
-                resolvedUrl    = m_serverUrl;
-                m_authToken.clear();
-                m_refreshToken.clear();
-                m_expiresAt = 0;
-                m_user      = expiredUser;
-                m_authState = AuthState::SessionExpired;
+                std::string resolvedUrl;
+                {
+                    std::lock_guard lock(m_stateMutex);
+                    if (!switchedSess.serverUrl.empty())
+                        m_serverUrl = TrimTrailingSlash(switchedSess.serverUrl);
+                    resolvedUrl        = m_serverUrl;
+                    m_authToken.clear();
+                    m_refreshToken.clear();
+                    m_rememberPassword = false;
+                    m_savedPassword.clear();
+                    m_expiresAt = 0;
+                    m_user      = candUser;
+                    m_authState = AuthState::SessionExpired;
+                }
+                store.Save();
+                SyncServerUrlToConfig(resolvedUrl);
+                out.ok        = false;
+                out.errorCode = "session_expired";
+                out.error     = "该账号登录凭据已失效，请重新输入密码验证";
+                out.user      = candUser;
+                return out;
             }
-            store.Save();
-            SyncServerUrlToConfig(resolvedUrl);
-            out.ok        = false;
-            out.errorCode = "session_expired";
-            out.error     = "该账号登录凭据已失效，请重新输入密码验证";
-            out.user      = expiredUser;
+            out.errorCode = "account_not_found";
+            out.error     = "未找到已保存的账号记录";
             return out;
         }
-        out.errorCode = "account_not_found";
-        out.error     = "未找到已保存的账号记录";
-        return out;
     }
 
-    const auto& sess            = switchedSess;
-    const OnlineUser targetUser = SessionProfileToOnlineUser(sess);
+    const auto& sess             = switchedSess;
+    const OnlineUser targetUser  = SessionProfileToOnlineUser(sess);
+    const bool effectiveRemember = !targetUser.isGuest && sess.rememberPassword;
+    std::string loadedPassword   = effectiveRemember ? sess.password : std::string{};
+    if (effectiveRemember && loadedPassword.empty() && !sess.profile.encryptedPassword.empty())
+    {
+        loadedPassword = sakura::core::AuthStore::UnprotectSecret(sess.profile.encryptedPassword)
+                             .value_or(std::string{});
+    }
+    const bool hasSilentRelogin = effectiveRemember && !loadedPassword.empty();
+    const bool hasCreds         = !sess.accessToken.empty() || !sess.refreshToken.empty() || hasSilentRelogin;
+
     std::string resolvedUrl;
     {
         std::lock_guard lock(m_stateMutex);
         if (!sess.serverUrl.empty())
             m_serverUrl = TrimTrailingSlash(sess.serverUrl);
-        resolvedUrl    = m_serverUrl;
-        m_authToken    = sess.accessToken;
-        m_refreshToken = sess.refreshToken;
-        m_expiresAt    = sess.expiresAt;
-        m_user         = targetUser;
-
-        if (m_authToken.empty() && m_refreshToken.empty())
-            m_authState = AuthState::SessionExpired;
-        else
-            m_authState = AuthState::AuthenticatedOffline;
+        resolvedUrl        = m_serverUrl;
+        m_authToken        = sess.accessToken;
+        m_refreshToken     = sess.refreshToken;
+        m_rememberPassword = effectiveRemember;
+        m_savedPassword    = std::move(loadedPassword);
+        m_expiresAt        = sess.expiresAt;
+        m_user             = targetUser;
+        m_authState        = hasCreds ? AuthState::AuthenticatedOffline : AuthState::SessionExpired;
     }
     MarkAllUserScopedCachesStale();
     SyncServerUrlToConfig(resolvedUrl);
 
-    if (sess.accessToken.empty() && sess.refreshToken.empty())
+    if (!hasCreds)
     {
         out.ok        = false;
         out.errorCode = "session_expired";
@@ -1388,8 +1804,9 @@ AuthResult APIClient::SwitchSavedAccount(const std::string& userId)
 
     const long long nowSec = NowUnixSeconds();
     const bool needsRefresh = sess.accessToken.empty() ||
-        (sess.expiresAt > 0 && !sess.refreshToken.empty() && nowSec >= sess.expiresAt - kProactiveRefreshLeadSeconds);
-    if (needsRefresh && !sess.refreshToken.empty())
+        (sess.expiresAt > 0 && (!sess.refreshToken.empty() || hasSilentRelogin) &&
+         nowSec >= sess.expiresAt - kProactiveRefreshLeadSeconds);
+    if (needsRefresh && (!sess.refreshToken.empty() || hasSilentRelogin))
     {
         const AuthResult refRes = RefreshSession();
         if (refRes.ok)
@@ -1454,17 +1871,23 @@ bool APIClient::RemoveSavedAccount(const std::string& userId)
         {
             m_authToken.clear();
             m_refreshToken.clear();
+            m_rememberPassword = false;
+            m_savedPassword.clear();
             m_expiresAt = 0;
             m_user      = {};
             m_authState = AuthState::Unauthenticated;
         }
         else
         {
-            m_authToken    = sess.accessToken;
-            m_refreshToken = sess.refreshToken;
-            m_expiresAt    = sess.expiresAt;
-            m_user         = cur;
-            m_authState    = !m_authToken.empty() ? AuthState::AuthenticatedOffline : AuthState::SessionExpired;
+            m_authToken        = sess.accessToken;
+            m_refreshToken     = sess.refreshToken;
+            m_rememberPassword = !cur.isGuest && sess.rememberPassword;
+            m_savedPassword    = m_rememberPassword ? sess.password : std::string{};
+            m_expiresAt        = sess.expiresAt;
+            m_user             = cur;
+            m_authState        = HasRecoverableSessionUnlocked()
+                ? AuthState::AuthenticatedOffline
+                : AuthState::SessionExpired;
         }
     }
     return removed;
@@ -2150,6 +2573,22 @@ void APIClient::LoginAsync(const std::string& username, const std::string& passw
     });
 }
 
+void APIClient::LoginWithRememberAsync(const std::string& username,
+                                       const std::string& password,
+                                       bool rememberPassword,
+                                       std::function<void(AuthResult)> cb)
+{
+    m_status.store(OnlineStatus::Connecting);
+    PostTask([this, username, password, rememberPassword, cb = std::move(cb)]() mutable
+    {
+        auto res = LoginWithRemember(username, password, rememberPassword);
+        if (res.ok)
+            ScheduleBackgroundOfflineFlush();
+        if (cb)
+            PostMainCallback([cb = std::move(cb), res = std::move(res)]() mutable { cb(std::move(res)); });
+    });
+}
+
 void APIClient::RefreshProfileAsync(std::function<void(AuthResult)> cb)
 {
     PostTask([this, cb = std::move(cb)]() mutable
@@ -2157,6 +2596,16 @@ void APIClient::RefreshProfileAsync(std::function<void(AuthResult)> cb)
         auto res = RefreshProfile();
         if (res.ok)
             ScheduleBackgroundOfflineFlush();
+        if (cb)
+            PostMainCallback([cb = std::move(cb), res = std::move(res)]() mutable { cb(std::move(res)); });
+    });
+}
+
+void APIClient::BootstrapSessionAsync(bool runCloudSync, std::function<void(BootstrapSessionResult)> cb)
+{
+    PostTask([this, runCloudSync, cb = std::move(cb)]() mutable
+    {
+        auto res = BootstrapSession(runCloudSync);
         if (cb)
             PostMainCallback([cb = std::move(cb), res = std::move(res)]() mutable { cb(std::move(res)); });
     });
