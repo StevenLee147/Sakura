@@ -21,8 +21,15 @@
 #include <fstream>
 #include <algorithm>
 #include <cctype>
+#include <cmath>
+#include <iomanip>
 #include <sstream>
+#include <thread>
 #include <vector>
+
+#ifdef DrawText
+#undef DrawText
+#endif
 
 namespace fs   = std::filesystem;
 using     json = nlohmann::json;
@@ -47,7 +54,18 @@ void SceneChartWizard::OnEnter()
 {
     LOG_INFO("[SceneChartWizard] 进入新建谱面向导");
 
-    m_importingExternal = false;
+    m_importingExternal     = false;
+    m_tempoCandidates.clear();
+    m_selectedTempoCandidate = -1;
+    m_tempoAnalyzing         = false;
+    m_tempoStatusText.clear();
+    m_lastAnalyzedAudioPath.clear();
+    if (m_tempoMailbox)
+    {
+        std::scoped_lock lock(m_tempoMailbox->mutex);
+        ++m_tempoMailbox->latestRequestId;
+        m_tempoMailbox->hasResult = false;
+    }
 
     auto& rm     = sakura::core::ResourceManager::GetInstance();
     m_fontTitle  = rm.GetDefaultFontHandle();
@@ -64,6 +82,12 @@ void SceneChartWizard::OnEnter()
 
 void SceneChartWizard::OnExit()
 {
+    if (m_tempoMailbox)
+    {
+        std::scoped_lock lock(m_tempoMailbox->mutex);
+        ++m_tempoMailbox->latestRequestId;
+        m_tempoMailbox->hasResult = false;
+    }
     // 停止所有文本输入
     for (auto& f : m_fields)
         if (f) f->SetFocused(false);
@@ -97,9 +121,10 @@ void SceneChartWizard::SetupFields()
 
     for (int i = 0; i < FIELD_COUNT; ++i)
     {
-        float y = FIELD_Y0 + i * FIELD_STEP;
+        const float y = FIELD_Y0 + i * FIELD_STEP;
+        const float w = (i == FIELD_BPM || i == FIELD_OFFSET) ? 0.145f : FORM_W;
         m_fields[i] = std::make_unique<sakura::ui::InputField>(
-            sakura::core::NormRect{ FORM_LEFT, y, FORM_W, FIELD_H },
+            sakura::core::NormRect{ FORM_LEFT, y, w, FIELD_H },
             placeholders[i],
             m_fontLabel,
             0.020f);
@@ -118,6 +143,11 @@ void SceneChartWizard::SetupFields()
             std::string slug = Slugify(title);
             m_fields[FIELD_OUTPUT_DIR]->SetText(sakura::core::Paths::User("charts/" + slug));
         }
+    });
+
+    // 当音乐源文件路径变化时，异步运行智能 BPM / 偏移分析
+    m_fields[FIELD_MUSIC_SRC]->SetOnChange([this](const std::string& musicPath) {
+        StartAsyncTempoAnalysis(musicPath);
     });
 }
 
@@ -166,6 +196,8 @@ void SceneChartWizard::SetupButtons()
             OpenResourceFileDialog(FIELD_MUSIC_SRC + i);
         });
     }
+
+    RebuildTempoCandidateButtons();
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -191,11 +223,14 @@ void SceneChartWizard::OnUpdate(float dt)
     if (m_btnCancel) m_btnCancel->Update(dt);
     for (auto& btn : m_btnPickResource)
         if (btn) btn->Update(dt);
+    for (auto& pill : m_btnTempoCandidates)
+        if (pill) pill->Update(dt);
 
     if (m_errorTimer > 0.0f)
         m_errorTimer -= dt;
 
     ApplyPendingDialogResults();
+    PollTempoAnalysisResult();
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -245,7 +280,8 @@ void SceneChartWizard::OnRender(sakura::core::Renderer& renderer)
         const bool focused = (i == m_focusedField);
         if (focused)
         {
-            renderer.DrawRoundedGradientRect({ 0.205f, y - 0.006f, 0.610f, FIELD_H + 0.012f }, 0.009f,
+            const float rowW = (i == FIELD_BPM || i == FIELD_OFFSET) ? 0.326f : 0.610f;
+            renderer.DrawRoundedGradientRect({ 0.205f, y - 0.006f, rowW, FIELD_H + 0.012f }, 0.009f,
                 { 42, 32, 64, 95 }, { 26, 24, 48, 55 }, { 42, 32, 64, 95 }, { 26, 24, 48, 55 });
         }
 
@@ -279,6 +315,35 @@ void SceneChartWizard::OnRender(sakura::core::Renderer& renderer)
             sakura::core::TextAlign::Center);
     }
 
+    // 智能 BPM / 偏移候选面板
+    sakura::ui::VisualStyle::DrawGlassCard(renderer,
+        { 0.534f, 0.305f, 0.281f, 0.122f },
+        { 28, 24, 52, 175 }, { 18, 20, 40, 195 },
+        { 246, 198, 218, 95 }, { 126, 138, 178, 55 },
+        0.010f, 0.28f);
+    if (m_tempoAnalyzing && m_fontLabel != sakura::core::INVALID_HANDLE)
+    {
+        sakura::ui::VisualStyle::DrawBadgePill(renderer,
+            { 0.550f, 0.346f, 0.249f, 0.040f },
+            "正在分析音频 BPM 与首拍偏移...",
+            m_fontLabel, 0.0145f,
+            { 44, 34, 72, 220 }, palette.gildedHairline, palette.accent);
+    }
+    else if (!m_tempoCandidates.empty())
+    {
+        for (auto& pill : m_btnTempoCandidates)
+            if (pill) pill->Render(renderer);
+    }
+    else if (m_fontLabel != sakura::core::INVALID_HANDLE)
+    {
+        const std::string hint = m_tempoStatusText.empty()
+            ? "选择音乐后自动检测 Top-3 节拍候选"
+            : m_tempoStatusText;
+        sakura::ui::VisualStyle::DrawTextEllipsis(renderer, m_fontLabel, hint,
+            0.6745f, 0.356f, 0.0142f, 0.260f,
+            palette.textMuted, sakura::core::TextAlign::Center);
+    }
+
     // 按钮
     if (m_btnImportExternal) m_btnImportExternal->Render(renderer);
     for (auto& btn : m_btnPickResource)
@@ -303,11 +368,26 @@ void SceneChartWizard::OnEvent(const SDL_Event& event)
 {
     if (event.type == SDL_EVENT_DROP_FILE && event.drop.data)
     {
-        ImportExternalChartFile(event.drop.data);
+        std::string droppedPath = event.drop.data;
+        std::string ext = sakura::utils::PathToUtf8(sakura::utils::Utf8ToPath(droppedPath).extension());
+        std::transform(ext.begin(), ext.end(), ext.begin(),
+            [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        if ((ext == ".ogg" || ext == ".mp3" || ext == ".wav" || ext == ".flac") && m_fields[FIELD_MUSIC_SRC])
+        {
+            m_fields[FIELD_MUSIC_SRC]->SetText(droppedPath);
+            StartAsyncTempoAnalysis(droppedPath);
+            return;
+        }
+        ImportExternalChartFile(droppedPath);
         return;
     }
 
     // 先分发到按钮
+    for (auto& pill : m_btnTempoCandidates)
+    {
+        if (pill && pill->HandleEvent(event))
+            return;
+    }
     if (m_btnImportExternal) m_btnImportExternal->HandleEvent(event);
     if (m_btnCreate) m_btnCreate->HandleEvent(event);
     if (m_btnCancel) m_btnCancel->HandleEvent(event);
@@ -803,6 +883,8 @@ void SceneChartWizard::ApplyPendingDialogResults()
         if (item.fieldIndex < 0 || item.fieldIndex >= FIELD_COUNT || !m_fields[item.fieldIndex])
             continue;
         m_fields[item.fieldIndex]->SetText(item.filePath);
+        if (item.fieldIndex == FIELD_MUSIC_SRC)
+            StartAsyncTempoAnalysis(item.filePath);
     }
 }
 
@@ -849,6 +931,170 @@ bool SceneChartWizard::ImportExternalChartFile(const std::string& filePath)
             0),
         TransitionType::SlideLeft, 0.4f);
     return true;
+}
+
+namespace
+{
+std::string FormatCandidateBpm(float bpm)
+{
+    const float clamped = std::clamp(std::isfinite(bpm) ? bpm : 120.0f, 10.0f, 999.0f);
+    const float nearest = std::round(clamped);
+    if (std::abs(clamped - nearest) < 0.05f)
+        return std::to_string(static_cast<int>(nearest));
+    std::ostringstream oss;
+    oss << std::fixed << std::setprecision(2) << clamped;
+    std::string out = oss.str();
+    while (!out.empty() && out.back() == '0')
+        out.pop_back();
+    if (!out.empty() && out.back() == '.')
+        out.pop_back();
+    return out.empty() ? "120" : out;
+}
+} // namespace
+
+void SceneChartWizard::StartAsyncTempoAnalysis(const std::string& audioPath)
+{
+    if (!m_tempoMailbox) return;
+
+    fs::path resolved = sakura::utils::Utf8ToPath(audioPath);
+    std::error_code ec;
+    if (!fs::is_regular_file(resolved, ec) && !sakura::utils::IsValidUtf8(audioPath))
+    {
+        ec.clear();
+        fs::path fallback = sakura::utils::Utf8ToPath(sakura::utils::NormalizeToUtf8(audioPath));
+        if (fs::is_regular_file(fallback, ec))
+            resolved = std::move(fallback);
+    }
+
+    ec.clear();
+    if (audioPath.empty() || !fs::is_regular_file(resolved, ec) || ec)
+    {
+        std::scoped_lock lock(m_tempoMailbox->mutex);
+        ++m_tempoMailbox->latestRequestId;
+        m_tempoMailbox->hasResult = false;
+        m_lastAnalyzedAudioPath.clear();
+        m_tempoAnalyzing         = false;
+        m_tempoCandidates.clear();
+        m_selectedTempoCandidate = -1;
+        m_tempoStatusText.clear();
+        RebuildTempoCandidateButtons();
+        return;
+    }
+
+    const std::string resolvedUtf8 = sakura::utils::PathToUtf8(resolved);
+    if (resolvedUtf8 == m_lastAnalyzedAudioPath && (m_tempoAnalyzing || !m_tempoCandidates.empty()))
+        return;
+
+    m_lastAnalyzedAudioPath  = resolvedUtf8;
+    m_tempoAnalyzing         = true;
+    m_tempoCandidates.clear();
+    m_selectedTempoCandidate = -1;
+    m_tempoStatusText.clear();
+    RebuildTempoCandidateButtons();
+
+    std::uint64_t reqId = 0;
+    {
+        std::scoped_lock lock(m_tempoMailbox->mutex);
+        reqId                     = ++m_tempoMailbox->latestRequestId;
+        m_tempoMailbox->hasResult = false;
+    }
+
+    auto mailbox = m_tempoMailbox;
+    std::thread([mailbox, reqId, resolvedUtf8]()
+    {
+        auto det = sakura::audio::TempoDetector::AnalyzeAudioFile(std::string_view(resolvedUtf8));
+        std::scoped_lock lock(mailbox->mutex);
+        if (reqId != mailbox->latestRequestId)
+            return;
+        mailbox->result          = std::move(det);
+        mailbox->resultRequestId = reqId;
+        mailbox->hasResult       = true;
+    }).detach();
+}
+
+void SceneChartWizard::PollTempoAnalysisResult()
+{
+    if (!m_tempoMailbox) return;
+
+    sakura::audio::TempoDetectionResult det;
+    {
+        std::scoped_lock lock(m_tempoMailbox->mutex);
+        if (!m_tempoMailbox->hasResult || m_tempoMailbox->resultRequestId != m_tempoMailbox->latestRequestId)
+            return;
+        det                       = std::move(m_tempoMailbox->result);
+        m_tempoMailbox->hasResult = false;
+    }
+
+    m_tempoAnalyzing = false;
+    m_tempoCandidates.clear();
+    m_selectedTempoCandidate = -1;
+
+    if (!det.ok)
+    {
+        m_tempoStatusText = det.error.empty() ? "未能自动识别节拍，请手动输入 BPM" : det.error;
+        RebuildTempoCandidateButtons();
+        return;
+    }
+
+    const std::size_t count = std::min<std::size_t>(MAX_TEMPO_CANDIDATES, det.candidates.size());
+    for (std::size_t i = 0; i < count; ++i)
+        m_tempoCandidates.push_back(det.candidates[i]);
+    if (m_tempoCandidates.empty())
+        m_tempoCandidates.push_back(sakura::audio::TempoCandidate{ det.bpm, det.offsetMs, det.confidence });
+
+    m_tempoStatusText.clear();
+    RebuildTempoCandidateButtons();
+    ApplyTempoCandidate(0);
+}
+
+void SceneChartWizard::ApplyTempoCandidate(int index)
+{
+    if (index < 0 || index >= static_cast<int>(m_tempoCandidates.size()))
+        return;
+    const auto& cand = m_tempoCandidates[static_cast<std::size_t>(index)];
+    m_selectedTempoCandidate = index;
+    if (m_fields[FIELD_BPM])
+        m_fields[FIELD_BPM]->SetText(FormatCandidateBpm(cand.bpm));
+    if (m_fields[FIELD_OFFSET])
+        m_fields[FIELD_OFFSET]->SetText(std::to_string(std::clamp(cand.offsetMs, -60000, 60000)));
+
+    for (int i = 0; i < MAX_TEMPO_CANDIDATES; ++i)
+    {
+        if (m_btnTempoCandidates[static_cast<std::size_t>(i)])
+        {
+            sakura::ui::VisualStyle::ApplyButton(
+                m_btnTempoCandidates[static_cast<std::size_t>(i)].get(),
+                i == m_selectedTempoCandidate ? sakura::ui::ButtonVariant::Primary : sakura::ui::ButtonVariant::Secondary);
+        }
+    }
+}
+
+void SceneChartWizard::RebuildTempoCandidateButtons()
+{
+    for (auto& pill : m_btnTempoCandidates)
+        pill.reset();
+
+    const int count = std::min<int>(MAX_TEMPO_CANDIDATES, static_cast<int>(m_tempoCandidates.size()));
+    for (int i = 0; i < count; ++i)
+    {
+        const auto& cand = m_tempoCandidates[static_cast<std::size_t>(i)];
+        const int clampedOffset = std::clamp(cand.offsetMs, -60000, 60000);
+        const int confPct = static_cast<int>(std::lround(std::clamp(cand.confidence, 0.0f, 1.0f) * 100.0f));
+        const std::string sign = (clampedOffset >= 0) ? "+" : "";
+        const std::string label = "#" + std::to_string(i + 1) + "  " + FormatCandidateBpm(cand.bpm) + " BPM  ·  "
+                                + sign + std::to_string(clampedOffset) + "ms  (" + std::to_string(confPct) + "%)";
+
+        const float pillY = 0.311f + static_cast<float>(i) * 0.038f;
+        auto btn = std::make_unique<sakura::ui::Button>(
+            sakura::core::NormRect{ 0.542f, pillY, 0.265f, 0.034f },
+            label, m_fontLabel, 0.0145f, 0.015f);
+        btn->SetTextAlign(sakura::core::TextAlign::Center);
+        sakura::ui::VisualStyle::ApplyButton(
+            btn.get(),
+            i == m_selectedTempoCandidate ? sakura::ui::ButtonVariant::Primary : sakura::ui::ButtonVariant::Secondary);
+        btn->SetOnClick([this, i]() { ApplyTempoCandidate(i); });
+        m_btnTempoCandidates[static_cast<std::size_t>(i)] = std::move(btn);
+    }
 }
 
 } // namespace sakura::scene

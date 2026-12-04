@@ -83,7 +83,8 @@ private:
     std::unique_ptr<sakura::ui::Button> m_btnSave;
     std::unique_ptr<sakura::ui::Button> m_btnBack;
 
-    // BeatSnap 按钮（↓ ↑）
+    // 智能测速与 BeatSnap 按钮（↓ ↑）
+    std::unique_ptr<sakura::ui::Button> m_btnDetectTempo;
     std::unique_ptr<sakura::ui::Button> m_btnSnapInc;
     std::unique_ptr<sakura::ui::Button> m_btnSnapDec;
 
@@ -96,6 +97,7 @@ private:
     // ── 按键辅助与弹窗/检视面板组件 ───────────────────────────────────────────
     bool m_ctrlHeld  = false;
     bool m_shiftHeld = false;
+    bool m_altHeld   = false;
     bool m_exitDialog=false,m_closeWindow=false,m_allowClose=false;
     float m_recoveryTimer=0;
     std::vector<std::unique_ptr<sakura::ui::Button>> m_exitButtons;
@@ -144,6 +146,8 @@ private:
     // ── 内部方法 ──────────────────────────────────────────────────────────────
     void SetupToolbar();
     void ApplyToolbarLayout(int w, int h);
+    bool IsTextInputFocused() const;
+    void RunSmartTempoDetection();
     void UpdateToolButtons();       // 刷新工具按钮的选中状态颜色
     void UpdateUndoRedoButtons();   // 刷新撤销/重做按钮状态
     void TogglePlayback();          // 从当前光标播放/暂停

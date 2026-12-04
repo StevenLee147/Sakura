@@ -3280,6 +3280,116 @@ std::string CopyAssetIntoOutDir(const std::optional<fs::path>& srcFile,
     return destName;
 }
 
+std::string NormalizeTextCountingRepairs(std::string_view rawBytes, int& ioRepairedCount)
+{
+    sakura::utils::DetectedEncoding detected = sakura::utils::DetectedEncoding::Utf8;
+    std::string utf8 = sakura::utils::NormalizeToUtf8(rawBytes, &detected);
+    if (detected != sakura::utils::DetectedEncoding::Utf8 &&
+        detected != sakura::utils::DetectedEncoding::Utf8Bom)
+    {
+        ++ioRepairedCount;
+    }
+    return utf8;
+}
+
+int CountZipEncodingRepairs(const fs::path& zipPath)
+{
+    std::string bytes;
+    if (!ReadWholeFileBinary(zipPath, bytes, 128ULL * 1024ULL * 1024ULL) || bytes.size() < 30)
+        return 0;
+    int repaired = 0;
+    std::size_t pos = 0;
+    while (pos + 30 <= bytes.size())
+    {
+        const auto* p = reinterpret_cast<const std::uint8_t*>(bytes.data() + pos);
+        const std::uint32_t sig = static_cast<std::uint32_t>(p[0]) |
+                                  (static_cast<std::uint32_t>(p[1]) << 8U) |
+                                  (static_cast<std::uint32_t>(p[2]) << 16U) |
+                                  (static_cast<std::uint32_t>(p[3]) << 24U);
+        if (sig != 0x04034b50U)
+        {
+            ++pos;
+            continue;
+        }
+        const std::uint16_t lFlags   = static_cast<std::uint16_t>(p[6]) | (static_cast<std::uint16_t>(p[7]) << 8U);
+        const std::uint16_t nameLen  = static_cast<std::uint16_t>(p[26]) | (static_cast<std::uint16_t>(p[27]) << 8U);
+        const std::uint16_t extraLen = static_cast<std::uint16_t>(p[28]) | (static_cast<std::uint16_t>(p[29]) << 8U);
+        const std::uint32_t compSz   = static_cast<std::uint32_t>(p[18]) |
+                                       (static_cast<std::uint32_t>(p[19]) << 8U) |
+                                       (static_cast<std::uint32_t>(p[20]) << 16U) |
+                                       (static_cast<std::uint32_t>(p[21]) << 24U);
+        if (pos + 30 + nameLen > bytes.size())
+            break;
+        const std::string_view rawName(bytes.data() + pos + 30, nameLen);
+        if ((lFlags & 0x0800U) == 0U && !sakura::utils::IsValidUtf8(rawName))
+            ++repaired;
+        pos += 30 + static_cast<std::size_t>(nameLen) + static_cast<std::size_t>(extraLen) +
+               static_cast<std::size_t>(compSz);
+    }
+    return repaired;
+}
+
+bool IsValidCoverImageFile(const fs::path& coverPath)
+{
+    if (coverPath.empty())
+        return false;
+    std::error_code ec;
+    if (!fs::is_regular_file(coverPath, ec) || ec)
+        return false;
+    const auto sz = fs::file_size(coverPath, ec);
+    if (ec || sz < 8U)
+        return false;
+
+    std::array<unsigned char, 16> hdr{};
+    std::ifstream in(coverPath, std::ios::binary);
+    if (!in)
+        return false;
+    in.read(reinterpret_cast<char*>(hdr.data()), static_cast<std::streamsize>(hdr.size()));
+    const auto n = static_cast<std::size_t>(in.gcount());
+    if (n >= 8U && hdr[0] == 0x89U && hdr[1] == 0x50U && hdr[2] == 0x4EU && hdr[3] == 0x47U &&
+        hdr[4] == 0x0DU && hdr[5] == 0x0AU && hdr[6] == 0x1AU && hdr[7] == 0x0AU)
+        return true; // PNG
+    if (n >= 3U && hdr[0] == 0xFFU && hdr[1] == 0xD8U && hdr[2] == 0xFFU)
+        return true; // JPEG
+    if (n >= 12U && hdr[0] == 'R' && hdr[1] == 'I' && hdr[2] == 'F' && hdr[3] == 'F' &&
+        hdr[8] == 'W' && hdr[9] == 'E' && hdr[10] == 'B' && hdr[11] == 'P')
+        return true; // WebP
+    if (n >= 2U && sz >= 14U && hdr[0] == 'B' && hdr[1] == 'M')
+        return true; // BMP
+    if (n >= 6U && hdr[0] == 'G' && hdr[1] == 'I' && hdr[2] == 'F' && hdr[3] == '8' &&
+        (hdr[4] == '7' || hdr[4] == '9') && hdr[5] == 'a')
+        return true; // GIF
+    return false;
+}
+
+std::optional<fs::file_time_type> GetLatestPathWriteTime(const fs::path& p)
+{
+    std::error_code ec;
+    if (!fs::exists(p, ec) || ec)
+        return std::nullopt;
+    std::optional<fs::file_time_type> best;
+    const auto rootTime = fs::last_write_time(p, ec);
+    if (!ec)
+        best = rootTime;
+    if (fs::is_directory(p, ec) && !ec)
+    {
+        fs::recursive_directory_iterator it(p, fs::directory_options::skip_permission_denied, ec), end;
+        while (it != end && !ec)
+        {
+            if (it.depth() > 3) it.disable_recursion_pending();
+            std::error_code itemEc;
+            if (it->is_regular_file(itemEc) && !itemEc)
+            {
+                const auto ft = fs::last_write_time(it->path(), itemEc);
+                if (!itemEc && (!best.has_value() || ft > *best))
+                    best = ft;
+            }
+            it.increment(ec);
+        }
+    }
+    return best;
+}
+
 } // namespace
 
 ExternalChartFormat ChartConverter::DetectFormat(const std::filesystem::path& sourcePath)
@@ -3310,11 +3420,287 @@ ExternalChartFormat ChartConverter::DetectFormat(const std::filesystem::path& so
     return ExternalChartFormat::Unknown;
 }
 
-ConversionResult ChartConverter::ImportExternalPackage(const std::filesystem::path& sourcePath,
-                                                       const std::filesystem::path& destChartsRoot)
+namespace
 {
+
+constexpr std::array<std::uint32_t, 256> BuildPngCrc32Table() noexcept
+{
+    std::array<std::uint32_t, 256> t{};
+    for (std::uint32_t i = 0; i < 256U; ++i)
+    {
+        std::uint32_t c = i;
+        for (int k = 0; k < 8; ++k)
+            c = (c & 1U) != 0U ? (0xEDB88320U ^ (c >> 1U)) : (c >> 1U);
+        t[i] = c;
+    }
+    return t;
+}
+
+constexpr auto kPngCrc32Table = BuildPngCrc32Table();
+
+std::uint32_t ComputePngIeeeCrc32(const std::uint8_t* data, std::size_t len) noexcept
+{
+    std::uint32_t crc = 0xFFFFFFFFU;
+    for (std::size_t i = 0; i < len; ++i)
+        crc = kPngCrc32Table[(crc ^ data[i]) & 0xFFU] ^ (crc >> 8U);
+    return crc ^ 0xFFFFFFFFU;
+}
+
+std::uint32_t ComputeZlibAdler32(const std::uint8_t* data, std::size_t len) noexcept
+{
+    std::uint32_t s1 = 1U;
+    std::uint32_t s2 = 0U;
+    std::size_t i    = 0;
+    while (i < len)
+    {
+        const std::size_t limit = std::min<std::size_t>(len, i + 5552U);
+        while (i < limit)
+        {
+            s1 += data[i++];
+            s2 += s1;
+        }
+        s1 %= 65521U;
+        s2 %= 65521U;
+    }
+    return (s2 << 16U) | s1;
+}
+
+void AppendBeU32(std::string& out, std::uint32_t v)
+{
+    out.push_back(static_cast<char>((v >> 24U) & 0xFFU));
+    out.push_back(static_cast<char>((v >> 16U) & 0xFFU));
+    out.push_back(static_cast<char>((v >> 8U) & 0xFFU));
+    out.push_back(static_cast<char>(v & 0xFFU));
+}
+
+void AppendPngChunk(std::string& png, const char (&type)[5], const std::uint8_t* payload, std::size_t len)
+{
+    AppendBeU32(png, static_cast<std::uint32_t>(len));
+    const std::size_t crcOffset = png.size();
+    png.append(type, 4U);
+    if (len > 0U && payload != nullptr)
+        png.append(reinterpret_cast<const char*>(payload), len);
+    const std::uint32_t crc = ComputePngIeeeCrc32(
+        reinterpret_cast<const std::uint8_t*>(png.data() + crcOffset), 4U + len);
+    AppendBeU32(png, crc);
+}
+
+std::uint64_t HashCoverText64(std::string_view sv, std::uint64_t seed) noexcept
+{
+    std::uint64_t h = seed ^ (static_cast<std::uint64_t>(sv.size()) * 0x9E3779B97F4A7C15ULL);
+    for (unsigned char c : sv)
+    {
+        h ^= static_cast<std::uint64_t>(c);
+        h *= 1099511628211ULL;
+    }
+    h ^= (h >> 30U);
+    h *= 0xBF58476D1CE4E5B9ULL;
+    h ^= (h >> 27U);
+    return h;
+}
+
+} // namespace
+
+bool ChartConverter::GenerateDefaultCoverPng(const std::filesystem::path& outPngPath,
+                                             std::string_view title,
+                                             std::string_view artist)
+{
+    if (outPngPath.empty())
+        return false;
+
+    constexpr std::uint32_t kW = 256U;
+    constexpr std::uint32_t kH = 256U;
+    const std::uint64_t hTitle  = HashCoverText64(title, 0xCBF29CE484222325ULL);
+    const std::uint64_t hArtist = HashCoverText64(artist, 0x84222325CBF29CE4ULL);
+    const float tintShift       = static_cast<float>(static_cast<int>((hTitle ^ hArtist) & 0x0FU) - 8) * 0.65f;
+
+    const int titleSegCount  = 3 + static_cast<int>((hTitle >> 8U) % 4ULL);
+    const int titleTotalW    = 88 + static_cast<int>(hTitle % 78ULL);
+    const int artistSegCount = 2 + static_cast<int>((hArtist >> 8U) % 4ULL);
+    const int artistTotalW   = 56 + static_cast<int>(hArtist % 74ULL);
+
+    std::vector<std::uint8_t> rawScanlines;
+    rawScanlines.reserve(static_cast<std::size_t>(kH) * (1U + static_cast<std::size_t>(kW) * 4U));
+
+    auto blendRgb = [](float& r, float& g, float& b, float sr, float sg, float sb, float a) noexcept {
+        const float ca = std::clamp(a, 0.0f, 1.0f);
+        r = r * (1.0f - ca) + sr * ca;
+        g = g * (1.0f - ca) + sg * ca;
+        b = b * (1.0f - ca) + sb * ca;
+    };
+
+    constexpr float kPi     = std::numbers::pi_v<float>;
+    constexpr float kSector = 2.0f * kPi / 5.0f;
+
+    for (std::uint32_t y = 0; y < kH; ++y)
+    {
+        rawScanlines.push_back(0x00U); // Filter 0 (None)
+        const float fy = static_cast<float>(y) / 255.0f;
+        for (std::uint32_t x = 0; x < kW; ++x)
+        {
+            const float fx = static_cast<float>(x) / 255.0f;
+            const float gt = std::clamp(fy * 0.88f + fx * 0.12f, 0.0f, 1.0f);
+
+            float r = 0.0f, g = 0.0f, b = 0.0f;
+            if (gt < 0.52f)
+            {
+                const float u = gt / 0.52f;
+                r = (14.0f + tintShift) * (1.0f - u) + 74.0f * u;
+                g = 18.0f * (1.0f - u) + 42.0f * u;
+                b = (46.0f - tintShift) * (1.0f - u) + 104.0f * u;
+            }
+            else
+            {
+                const float u = (gt - 0.52f) / 0.48f;
+                r = 74.0f * (1.0f - u) + 238.0f * u;
+                g = 42.0f * (1.0f - u) + 138.0f * u;
+                b = 104.0f * (1.0f - u) + 182.0f * u;
+            }
+
+            // Emblem: 5-petal sakura blossom centered at (128, 112)
+            const float dx   = (static_cast<float>(x) + 0.5f) - 128.0f;
+            const float dy   = (static_cast<float>(y) + 0.5f) - 112.0f;
+            const float dist = std::hypot(dx, dy);
+            const float aura = std::exp(-(dist * dist) / (74.0f * 74.0f));
+            blendRgb(r, g, b, 255.0f, 196.0f, 220.0f, 0.18f * aura);
+
+            const float halo = std::clamp(1.3f - std::abs(dist - 55.5f), 0.0f, 1.0f);
+            if (halo > 0.0f)
+                blendRgb(r, g, b, 250.0f, 216.0f, 157.0f, 0.55f * halo);
+
+            const float ang     = std::atan2(dy, dx) + kPi * 0.5f;
+            const float wrapped = std::remainder(ang, kSector);
+            const float absAng  = std::abs(wrapped);
+            const float lobe    = std::pow(std::max(0.0f, std::cos(absAng * 2.5f)), 0.62f);
+            const float cleft   = 0.16f * std::exp(-(absAng * absAng) / 0.012f);
+            const float petalR  = 11.0f + 41.0f * lobe * (1.0f - cleft);
+            const float pCov    = std::clamp((petalR - dist) * 0.75f + 0.5f, 0.0f, 1.0f);
+            if (pCov > 0.0f)
+            {
+                const float radialT = std::clamp(dist / 50.0f, 0.0f, 1.0f);
+                blendRgb(r, g, b,
+                         248.0f + 7.0f * radialT,
+                         148.0f + 86.0f * radialT,
+                         188.0f + 54.0f * radialT,
+                         0.94f * pCov);
+            }
+            if (dist <= 8.2f)
+            {
+                const float cCov = std::clamp(8.2f - dist, 0.0f, 1.0f);
+                blendRgb(r, g, b, 250.0f, 214.0f, 148.0f, cCov);
+            }
+
+            // Lower frosted plate + deterministic title/artist accent bars
+            if (x >= 24U && x <= 231U && y >= 184U && y <= 238U)
+            {
+                const bool border = (x == 24U || x == 231U || y == 184U || y == 238U);
+                if (border)
+                    blendRgb(r, g, b, 250.0f, 216.0f, 157.0f, 0.48f);
+                else
+                    blendRgb(r, g, b, 16.0f, 20.0f, 42.0f, 0.66f);
+
+                const int ix = static_cast<int>(x);
+                if (y >= 195U && y <= 206U && ix >= 38 && ix < 38 + titleTotalW)
+                {
+                    const int relX = ix - 38;
+                    const int segW = std::max(8, titleTotalW / titleSegCount);
+                    const int segIdx = std::min(titleSegCount - 1, relX / segW);
+                    const int inSeg  = relX - segIdx * segW;
+                    const int gapW   = (segIdx + 1 < titleSegCount) ? 4 : 0;
+                    if (inSeg < segW - gapW)
+                    {
+                        const float tr = 248.0f - static_cast<float>((hTitle >> (segIdx * 5)) & 0x0FU);
+                        const float tg = 192.0f + static_cast<float>((hTitle >> (12 + segIdx * 4)) & 0x1FU);
+                        const float tb = 212.0f - static_cast<float>((hTitle >> (24 + segIdx * 4)) & 0x17U);
+                        blendRgb(r, g, b, tr, tg, tb, 0.92f);
+                    }
+                }
+                if (y >= 216U && y <= 224U && ix >= 38 && ix < 38 + artistTotalW)
+                {
+                    const int relX = ix - 38;
+                    const int segW = std::max(8, artistTotalW / artistSegCount);
+                    const int segIdx = std::min(artistSegCount - 1, relX / segW);
+                    const int inSeg  = relX - segIdx * segW;
+                    const int gapW   = (segIdx + 1 < artistSegCount) ? 4 : 0;
+                    if (inSeg < segW - gapW)
+                    {
+                        const float ar = 186.0f + static_cast<float>((hArtist >> (segIdx * 5)) & 0x2FU);
+                        const float ag = 180.0f + static_cast<float>((hArtist >> (12 + segIdx * 4)) & 0x27U);
+                        const float ab = 228.0f - static_cast<float>((hArtist >> (24 + segIdx * 4)) & 0x0FU);
+                        blendRgb(r, g, b, ar, ag, ab, 0.85f);
+                    }
+                }
+            }
+
+            rawScanlines.push_back(static_cast<std::uint8_t>(std::clamp(std::lround(r), 0L, 255L)));
+            rawScanlines.push_back(static_cast<std::uint8_t>(std::clamp(std::lround(g), 0L, 255L)));
+            rawScanlines.push_back(static_cast<std::uint8_t>(std::clamp(std::lround(b), 0L, 255L)));
+            rawScanlines.push_back(255U);
+        }
+    }
+
+    // Stored-zlib stream (RFC 1950 header 0x78 0x01 + RFC 1951 BTYPE=00 blocks + BE Adler-32)
+    std::vector<std::uint8_t> zlibBytes;
+    zlibBytes.reserve(rawScanlines.size() + 64U);
+    zlibBytes.push_back(0x78U);
+    zlibBytes.push_back(0x01U);
+
+    std::size_t pos = 0;
+    while (pos < rawScanlines.size())
+    {
+        const std::size_t rem      = rawScanlines.size() - pos;
+        const auto        blkLen   = static_cast<std::uint16_t>(std::min<std::size_t>(rem, 65535U));
+        const bool        isFinal  = (pos + blkLen >= rawScanlines.size());
+        const auto        nlen     = static_cast<std::uint16_t>(~blkLen);
+        zlibBytes.push_back(isFinal ? 0x01U : 0x00U);
+        zlibBytes.push_back(static_cast<std::uint8_t>(blkLen & 0xFFU));
+        zlibBytes.push_back(static_cast<std::uint8_t>((blkLen >> 8U) & 0xFFU));
+        zlibBytes.push_back(static_cast<std::uint8_t>(nlen & 0xFFU));
+        zlibBytes.push_back(static_cast<std::uint8_t>((nlen >> 8U) & 0xFFU));
+        zlibBytes.insert(zlibBytes.end(),
+                         rawScanlines.begin() + static_cast<std::ptrdiff_t>(pos),
+                         rawScanlines.begin() + static_cast<std::ptrdiff_t>(pos + blkLen));
+        pos += blkLen;
+    }
+
+    const std::uint32_t adler = ComputeZlibAdler32(rawScanlines.data(), rawScanlines.size());
+    zlibBytes.push_back(static_cast<std::uint8_t>((adler >> 24U) & 0xFFU));
+    zlibBytes.push_back(static_cast<std::uint8_t>((adler >> 16U) & 0xFFU));
+    zlibBytes.push_back(static_cast<std::uint8_t>((adler >> 8U) & 0xFFU));
+    zlibBytes.push_back(static_cast<std::uint8_t>(adler & 0xFFU));
+
+    std::string png;
+    png.reserve(zlibBytes.size() + 64U);
+    constexpr std::array<std::uint8_t, 8> kPngSig = { 0x89U, 0x50U, 0x4EU, 0x47U, 0x0DU, 0x0AU, 0x1AU, 0x0AU };
+    png.append(reinterpret_cast<const char*>(kPngSig.data()), kPngSig.size());
+
+    const std::array<std::uint8_t, 13> ihdr = {
+        0x00U, 0x00U, 0x01U, 0x00U, // width = 256
+        0x00U, 0x00U, 0x01U, 0x00U, // height = 256
+        0x08U,                      // bit depth = 8
+        0x06U,                      // color type = 6 (RGBA)
+        0x00U, 0x00U, 0x00U         // deflate, adaptive filter, no interlace
+    };
+    AppendPngChunk(png, "IHDR", ihdr.data(), ihdr.size());
+    AppendPngChunk(png, "IDAT", zlibBytes.data(), zlibBytes.size());
+    AppendPngChunk(png, "IEND", nullptr, 0U);
+
+    return sakura::utils::AtomicWrite(outPngPath, png);
+}
+
+namespace
+{
+
+ConversionResult ImportExternalPackageWithPolicy(const fs::path& sourcePath,
+                                                 const fs::path& destChartsRoot,
+                                                 DuplicatePolicy policy,
+                                                 bool* outSkippedDuplicate)
+{
+    if (outSkippedDuplicate != nullptr)
+        *outSkippedDuplicate = false;
+
     ConversionResult result;
-    result.format = DetectFormat(sourcePath);
+    result.format = ChartConverter::DetectFormat(sourcePath);
 
     std::error_code ec;
     if (!fs::exists(sourcePath, ec) || ec)
@@ -3370,8 +3756,9 @@ ConversionResult ChartConverter::ImportExternalPackage(const std::filesystem::pa
     {
         workDir = UnwrapSingleSubdirectory(sourcePath);
     }
-    else if (srcExt == ".pez" || srcExt == ".osz" || srcExt == ".zip")
+    else if (srcExt == ".pez" || srcExt == ".osz" || srcExt == ".zip" || srcExt == ".sakura")
     {
+        result.repairedEncodings += CountZipEncodingRepairs(sourcePath);
         fs::create_directories(extractDir, ec);
         if (!sakura::utils::ExtractZipArchive(sourcePath, extractDir))
         {
@@ -3379,13 +3766,23 @@ ConversionResult ChartConverter::ImportExternalPackage(const std::filesystem::pa
             return result;
         }
         workDir = UnwrapSingleSubdirectory(extractDir);
-        if (result.format == ExternalChartFormat::Unknown || result.format == ExternalChartFormat::SakuraNative)
-            result.format = InspectDirectoryFormat(workDir);
+        const ExternalChartFormat inspected = InspectDirectoryFormat(workDir);
+        if (srcExt == ".sakura" || inspected != ExternalChartFormat::Unknown)
+            result.format = (inspected != ExternalChartFormat::Unknown) ? inspected : ExternalChartFormat::SakuraNative;
     }
     else if (fs::is_regular_file(sourcePath, ec) && !ec)
     {
-        singleSourceFile = sourcePath;
-        workDir          = sourcePath.has_parent_path() ? sourcePath.parent_path() : destChartsRoot;
+        if (ToLowerAscii(sakura::utils::PathToUtf8(sourcePath.filename())) == "info.json" &&
+            sourcePath.has_parent_path())
+        {
+            workDir       = sourcePath.parent_path();
+            result.format = ExternalChartFormat::SakuraNative;
+        }
+        else
+        {
+            singleSourceFile = sourcePath;
+            workDir          = sourcePath.has_parent_path() ? sourcePath.parent_path() : destChartsRoot;
+        }
     }
     else
     {
@@ -3396,8 +3793,158 @@ ConversionResult ChartConverter::ImportExternalPackage(const std::filesystem::pa
     if (result.format == ExternalChartFormat::Unknown)
     {
         result.format = singleSourceFile.has_value()
-                            ? DetectFormat(*singleSourceFile)
+                            ? ChartConverter::DetectFormat(*singleSourceFile)
                             : InspectDirectoryFormat(workDir);
+    }
+
+    // ── Branch S: Native Sakura (.sakura / folder with info.json) ───────────
+    if (result.format == ExternalChartFormat::SakuraNative && !singleSourceFile.has_value())
+    {
+        const fs::path srcInfoPath = workDir / sakura::utils::Utf8ToPath("info.json");
+        std::string rawInfoBytes;
+        if (!ReadWholeFileBinary(srcInfoPath, rawInfoBytes))
+        {
+            result.error = "谱面包缺少有效的 info.json";
+            return result;
+        }
+        const std::string infoUtf8 = NormalizeTextCountingRepairs(rawInfoBytes, result.repairedEncodings);
+        ChartLoader nativeLoader;
+        auto nativeInfo = nativeLoader.LoadChartInfo(sakura::utils::PathToGenericUtf8(srcInfoPath));
+        if (!nativeInfo.has_value())
+        {
+            result.error = "谱面包 info.json 校验失败";
+            return result;
+        }
+
+        for (const auto& entry : fs::recursive_directory_iterator(workDir, fs::directory_options::skip_permission_denied, ec))
+        {
+            if (ec) break;
+            std::error_code symEc;
+            if (entry.is_symlink(symEc)) continue;
+            const fs::path rel = fs::relative(entry.path(), workDir, symEc);
+            if (symEc || rel.empty()) continue;
+            const fs::path dst = outBuildDir / rel;
+            if (entry.is_directory(symEc))
+                fs::create_directories(dst, symEc);
+            else if (entry.is_regular_file(symEc))
+            {
+                if (dst.has_parent_path()) fs::create_directories(dst.parent_path(), symEc);
+                fs::copy_file(entry.path(), dst, fs::copy_options::overwrite_existing, symEc);
+            }
+        }
+
+        const std::string stemFb = sakura::utils::PathToUtf8(sourcePath.stem());
+        const std::string safeSlug = MakeSafeSlug(
+            !nativeInfo->id.empty() ? nativeInfo->id : (!stemFb.empty() ? stemFb : nativeInfo->title),
+            "imported_chart");
+        nativeInfo->id = safeSlug;
+
+        json infoJsonObj = json::parse(StripUtf8Bom(infoUtf8), nullptr, false);
+        if (!infoJsonObj.is_object())
+        {
+            result.error = "谱面包 info.json 解析失败";
+            return result;
+        }
+        infoJsonObj["id"] = safeSlug;
+
+        const fs::path curCoverPath = nativeInfo->coverFile.empty()
+            ? fs::path{}
+            : (outBuildDir / sakura::utils::Utf8ToPath(nativeInfo->coverFile));
+        if (!IsValidCoverImageFile(curCoverPath))
+        {
+            const fs::path genCoverPath = outBuildDir / sakura::utils::Utf8ToPath("cover.png");
+            if (!ChartConverter::GenerateDefaultCoverPng(genCoverPath, nativeInfo->title, nativeInfo->artist))
+            {
+                result.error = "自动生成默认封面 cover.png 失败";
+                return result;
+            }
+            nativeInfo->coverFile      = "cover.png";
+            infoJsonObj["cover_file"]  = "cover.png";
+            result.generatedDefaultCover = true;
+            const fs::path curBgPath = nativeInfo->backgroundFile.empty()
+                ? fs::path{}
+                : (outBuildDir / sakura::utils::Utf8ToPath(nativeInfo->backgroundFile));
+            if (!IsValidCoverImageFile(curBgPath))
+            {
+                nativeInfo->backgroundFile      = "cover.png";
+                infoJsonObj["background_file"] = "cover.png";
+            }
+        }
+
+        const fs::path stagedInfoPath = outBuildDir / sakura::utils::Utf8ToPath("info.json");
+        if (!sakura::utils::AtomicWrite(stagedInfoPath, infoJsonObj.dump(2)))
+        {
+            result.error = "写入 info.json 失败";
+            return result;
+        }
+        for (const auto& d : nativeInfo->difficulties)
+        {
+            const fs::path diffPath = outBuildDir / sakura::utils::Utf8ToPath(d.chartFile);
+            std::string rawDiff;
+            if (ReadWholeFileBinary(diffPath, rawDiff))
+                (void)NormalizeTextCountingRepairs(rawDiff, result.repairedEncodings);
+            if (!nativeLoader.LoadChartData(sakura::utils::PathToGenericUtf8(diffPath)).has_value())
+            {
+                result.error = "谱面数据无效: " + d.chartFile;
+                return result;
+            }
+        }
+
+        const fs::path finalDir        = destChartsRoot / sakura::utils::Utf8ToPath(safeSlug);
+        const fs::path existingInfoFile = finalDir / sakura::utils::Utf8ToPath("info.json");
+        ec.clear();
+        if (fs::is_regular_file(existingInfoFile, ec) && !ec)
+        {
+            const bool skipExisting = (policy == DuplicatePolicy::SkipExisting) ||
+                (policy == DuplicatePolicy::OverwriteIfNewer && [&]() {
+                    const auto srcTime = GetLatestPathWriteTime(sourcePath);
+                    const auto dstTime = GetLatestPathWriteTime(finalDir);
+                    return srcTime.has_value() && dstTime.has_value() && *srcTime <= *dstTime;
+                }());
+            if (skipExisting)
+            {
+                if (outSkippedDuplicate != nullptr) *outSkippedDuplicate = true;
+                if (auto ex = nativeLoader.LoadChartInfo(sakura::utils::PathToGenericUtf8(existingInfoFile)))
+                    result.chartInfo = std::move(*ex);
+                result.outputChartDir = sakura::utils::PathToGenericUtf8(finalDir);
+                result.error          = "已跳过重复谱面";
+                return result;
+            }
+        }
+
+        const auto srcMtime = GetLatestPathWriteTime(sourcePath);
+        fs::remove_all(finalDir, ec);
+        ec.clear();
+        fs::rename(outBuildDir, finalDir, ec);
+        if (ec)
+        {
+            ec.clear();
+            fs::create_directories(finalDir, ec);
+            fs::copy(outBuildDir, finalDir, fs::copy_options::recursive | fs::copy_options::overwrite_existing, ec);
+            if (ec)
+            {
+                result.error = "移动谱面目录失败: " + ec.message();
+                return result;
+            }
+        }
+        if (srcMtime.has_value())
+        {
+            std::error_code tsEc;
+            const auto curT = fs::last_write_time(existingInfoFile, tsEc);
+            if (!tsEc && curT < *srcMtime)
+                fs::last_write_time(existingInfoFile, *srcMtime, tsEc);
+        }
+        auto finalInfo = nativeLoader.LoadChartInfo(sakura::utils::PathToGenericUtf8(existingInfoFile));
+        if (!finalInfo.has_value())
+        {
+            result.error = "最终谱面目录读取校验失败";
+            return result;
+        }
+        result.ok                    = true;
+        result.outputChartDir        = finalInfo->folderPath;
+        result.chartInfo             = std::move(*finalInfo);
+        result.convertedDifficulties = static_cast<int>(result.chartInfo.difficulties.size());
+        return result;
     }
 
     ChartInfo chartInfo;
@@ -3431,10 +3978,10 @@ ConversionResult ChartConverter::ImportExternalPackage(const std::filesystem::pa
             std::string rawOsuBytes;
             if (!ReadWholeFileBinary(osuPath, rawOsuBytes))
                 continue;
-            const std::string osuText = sakura::utils::NormalizeToUtf8(rawOsuBytes);
+            const std::string osuText = NormalizeTextCountingRepairs(rawOsuBytes, result.repairedEncodings);
             ChartInfo      curMeta;
             DifficultyInfo curDiff;
-            auto dataOpt = ConvertOsuBeatmapText(osuText, &curMeta, &curDiff);
+            auto dataOpt = ChartConverter::ConvertOsuBeatmapText(osuText, &curMeta, &curDiff);
             if (!dataOpt.has_value())
                 continue;
             if (!gotMeta)
@@ -3481,10 +4028,10 @@ ConversionResult ChartConverter::ImportExternalPackage(const std::filesystem::pa
             std::string rawSmBytes;
             if (!ReadWholeFileBinary(smPath, rawSmBytes))
                 continue;
-            const std::string smText = sakura::utils::NormalizeToUtf8(rawSmBytes);
+            const std::string smText = NormalizeTextCountingRepairs(rawSmBytes, result.repairedEncodings);
             ChartInfo curMeta;
             std::vector<std::pair<DifficultyInfo, ChartData>> curDiffs;
-            if (!ConvertStepManiaSmText(smText, curMeta, curDiffs))
+            if (!ChartConverter::ConvertStepManiaSmText(smText, curMeta, curDiffs))
                 continue;
             if (convertedDiffs.empty())
                 chartInfo = std::move(curMeta);
@@ -3506,19 +4053,19 @@ ConversionResult ChartConverter::ImportExternalPackage(const std::filesystem::pa
                 std::string rawBytes;
                 const fs::path ymlPath = workDir / sakura::utils::Utf8ToPath(ymlName);
                 if (fs::is_regular_file(ymlPath, ec) && !ec && ReadWholeFileBinary(ymlPath, rawBytes))
-                    ParsePhiraInfoYml(sakura::utils::NormalizeToUtf8(rawBytes), pkgEntries);
+                    ParsePhiraInfoYml(NormalizeTextCountingRepairs(rawBytes, result.repairedEncodings), pkgEntries);
             }
             {
                 std::string rawBytes;
                 const fs::path txtPath = workDir / sakura::utils::Utf8ToPath("info.txt");
                 if (fs::is_regular_file(txtPath, ec) && !ec && ReadWholeFileBinary(txtPath, rawBytes))
-                    ParsePhiraInfoTxt(sakura::utils::NormalizeToUtf8(rawBytes), pkgEntries);
+                    ParsePhiraInfoTxt(NormalizeTextCountingRepairs(rawBytes, result.repairedEncodings), pkgEntries);
             }
             {
                 std::string rawBytes;
                 const fs::path csvPath = workDir / sakura::utils::Utf8ToPath("info.csv");
                 if (fs::is_regular_file(csvPath, ec) && !ec && ReadWholeFileBinary(csvPath, rawBytes))
-                    ParsePhiraInfoCsv(sakura::utils::NormalizeToUtf8(rawBytes), pkgEntries);
+                    ParsePhiraInfoCsv(NormalizeTextCountingRepairs(rawBytes, result.repairedEncodings), pkgEntries);
             }
         }
 
@@ -3549,11 +4096,11 @@ ConversionResult ChartConverter::ImportExternalPackage(const std::filesystem::pa
             std::string rawJsonBytes;
             if (!ReadWholeFileBinary(jPath, rawJsonBytes))
                 continue;
-            const std::string jsonText = sakura::utils::NormalizeToUtf8(rawJsonBytes);
+            const std::string jsonText = NormalizeTextCountingRepairs(rawJsonBytes, result.repairedEncodings);
 
             ChartInfo   rpeMeta;
             std::string rpeLevelText;
-            auto dataOpt = ConvertAnyPhiraJson(jsonText, 120.0f, &rpeMeta, &rpeLevelText);
+            auto dataOpt = ChartConverter::ConvertAnyPhiraJson(jsonText, 120.0f, &rpeMeta, &rpeLevelText);
             if (!dataOpt.has_value())
                 continue;
 
@@ -3643,19 +4190,61 @@ ConversionResult ChartConverter::ImportExternalPackage(const std::filesystem::pa
 
     // Discover and copy audio, cover, background, and optional video assets
     const auto audioSrc = FindAssetFile(workDir, chartInfo.musicFile, { ".ogg", ".mp3", ".wav", ".flac" });
-    const auto coverSrc = FindAssetFile(workDir, chartInfo.coverFile, { ".png", ".jpg", ".jpeg", ".webp" });
-    const auto bgSrc    = (!chartInfo.backgroundFile.empty() && chartInfo.backgroundFile != chartInfo.coverFile)
-                              ? FindAssetFile(workDir, chartInfo.backgroundFile, { ".png", ".jpg", ".jpeg", ".webp" })
-                              : coverSrc;
+    std::optional<fs::path> coverSrc;
+    if (!singleSourceFile.has_value())
+    {
+        coverSrc = FindAssetFile(workDir, chartInfo.coverFile, { ".png", ".jpg", ".jpeg", ".webp", ".bmp" });
+    }
+    else if (!chartInfo.coverFile.empty())
+    {
+        const fs::path namedCover = workDir / sakura::utils::Utf8ToPath(NormalizeRelAssetName(chartInfo.coverFile));
+        if (fs::is_regular_file(namedCover, ec) && !ec)
+            coverSrc = namedCover;
+    }
+    if (coverSrc.has_value() && !IsValidCoverImageFile(*coverSrc))
+        coverSrc.reset();
+
+    std::optional<fs::path> bgSrc = (!chartInfo.backgroundFile.empty() && chartInfo.backgroundFile != chartInfo.coverFile)
+        ? (singleSourceFile.has_value()
+               ? [&]() -> std::optional<fs::path> {
+                     const fs::path p = workDir / sakura::utils::Utf8ToPath(NormalizeRelAssetName(chartInfo.backgroundFile));
+                     std::error_code bgEc;
+                     return (fs::is_regular_file(p, bgEc) && !bgEc) ? std::optional<fs::path>(p) : std::nullopt;
+                 }()
+               : FindAssetFile(workDir, chartInfo.backgroundFile, { ".png", ".jpg", ".jpeg", ".webp", ".bmp" }))
+        : coverSrc;
+    if (bgSrc.has_value() && !IsValidCoverImageFile(*bgSrc))
+        bgSrc.reset();
+
     const auto videoSrc = !chartInfo.videoFile.empty()
                               ? FindAssetFile(workDir, chartInfo.videoFile, { ".mp4", ".webm" })
                               : std::nullopt;
 
-    chartInfo.musicFile      = CopyAssetIntoOutDir(audioSrc, outBuildDir, "music", "music.ogg");
-    chartInfo.coverFile      = CopyAssetIntoOutDir(coverSrc, outBuildDir, "cover", "cover.png");
+    chartInfo.musicFile = CopyAssetIntoOutDir(audioSrc, outBuildDir, "music", "music.ogg");
+    chartInfo.coverFile = coverSrc.has_value()
+                              ? CopyAssetIntoOutDir(coverSrc, outBuildDir, "cover", "cover.png")
+                              : std::string{};
+    if (chartInfo.coverFile.empty() ||
+        !IsValidCoverImageFile(outBuildDir / sakura::utils::Utf8ToPath(chartInfo.coverFile)))
+    {
+        const fs::path genCoverPath = outBuildDir / sakura::utils::Utf8ToPath("cover.png");
+        if (!ChartConverter::GenerateDefaultCoverPng(genCoverPath, chartInfo.title, chartInfo.artist))
+        {
+            result.error = "自动生成默认封面 cover.png 失败";
+            return result;
+        }
+        chartInfo.coverFile          = "cover.png";
+        result.generatedDefaultCover = true;
+    }
+
     chartInfo.backgroundFile = (bgSrc.has_value() && coverSrc.has_value() && *bgSrc == *coverSrc)
                                    ? chartInfo.coverFile
                                    : CopyAssetIntoOutDir(bgSrc, outBuildDir, "bg", chartInfo.coverFile);
+    if (chartInfo.backgroundFile.empty() ||
+        !IsValidCoverImageFile(outBuildDir / sakura::utils::Utf8ToPath(chartInfo.backgroundFile)))
+    {
+        chartInfo.backgroundFile = chartInfo.coverFile;
+    }
     chartInfo.videoFile      = videoSrc.has_value()
                                    ? CopyAssetIntoOutDir(videoSrc, outBuildDir, "video", "")
                                    : "";
@@ -3749,7 +4338,29 @@ ConversionResult ChartConverter::ImportExternalPackage(const std::filesystem::pa
         }
     }
 
-    const fs::path finalDir = destChartsRoot / sakura::utils::Utf8ToPath(safeSlug);
+    const fs::path finalDir        = destChartsRoot / sakura::utils::Utf8ToPath(safeSlug);
+    const fs::path existingInfoFile = finalDir / sakura::utils::Utf8ToPath("info.json");
+    ec.clear();
+    if (fs::is_regular_file(existingInfoFile, ec) && !ec)
+    {
+        const bool skipExisting = (policy == DuplicatePolicy::SkipExisting) ||
+            (policy == DuplicatePolicy::OverwriteIfNewer && [&]() {
+                const auto srcTime = GetLatestPathWriteTime(sourcePath);
+                const auto dstTime = GetLatestPathWriteTime(finalDir);
+                return srcTime.has_value() && dstTime.has_value() && *srcTime <= *dstTime;
+            }());
+        if (skipExisting)
+        {
+            if (outSkippedDuplicate != nullptr) *outSkippedDuplicate = true;
+            if (auto ex = verifier.LoadChartInfo(sakura::utils::PathToGenericUtf8(existingInfoFile)))
+                result.chartInfo = std::move(*ex);
+            result.outputChartDir = sakura::utils::PathToGenericUtf8(finalDir);
+            result.error          = "已跳过重复谱面";
+            return result;
+        }
+    }
+
+    const auto srcMtime = GetLatestPathWriteTime(sourcePath);
     fs::remove_all(finalDir, ec);
     ec.clear();
     fs::rename(outBuildDir, finalDir, ec);
@@ -3764,9 +4375,15 @@ ConversionResult ChartConverter::ImportExternalPackage(const std::filesystem::pa
             return result;
         }
     }
+    if (srcMtime.has_value())
+    {
+        std::error_code tsEc;
+        const auto curT = fs::last_write_time(existingInfoFile, tsEc);
+        if (!tsEc && curT < *srcMtime)
+            fs::last_write_time(existingInfoFile, *srcMtime, tsEc);
+    }
 
-    auto finalInfo = verifier.LoadChartInfo(
-        sakura::utils::PathToGenericUtf8(finalDir / sakura::utils::Utf8ToPath("info.json")));
+    auto finalInfo = verifier.LoadChartInfo(sakura::utils::PathToGenericUtf8(existingInfoFile));
     if (!finalInfo.has_value())
     {
         result.error = "最终谱面目录读取校验失败";
@@ -3781,6 +4398,155 @@ ConversionResult ChartConverter::ImportExternalPackage(const std::filesystem::pa
     LOG_INFO("[ChartConverter] 外部谱面转换成功: '{}' -> {} ({} 难度)",
              result.chartInfo.title, result.outputChartDir, result.convertedDifficulties);
     return result;
+}
+
+void CollectBatchCandidateUnits(const fs::path& currentPath, std::vector<fs::path>& outUnits, int depth)
+{
+    std::error_code ec;
+    if (!fs::exists(currentPath, ec) || ec)
+    {
+        outUnits.push_back(currentPath);
+        return;
+    }
+    if (fs::is_regular_file(currentPath, ec) && !ec)
+    {
+        outUnits.push_back(currentPath);
+        return;
+    }
+    if (!fs::is_directory(currentPath, ec) || ec)
+    {
+        outUnits.push_back(currentPath);
+        return;
+    }
+
+    const std::size_t beforeCount = outUnits.size();
+    std::vector<fs::path> directFiles;
+    std::vector<fs::path> subDirs;
+    for (const auto& entry : fs::directory_iterator(currentPath, fs::directory_options::skip_permission_denied, ec))
+    {
+        if (ec) break;
+        std::error_code symEc;
+        if (entry.is_symlink(symEc)) continue;
+        const std::string nameUtf8 = sakura::utils::PathToUtf8(entry.path().filename());
+        if (!nameUtf8.empty() && nameUtf8.front() == '.') continue;
+        if (entry.is_regular_file(symEc) && !symEc)
+            directFiles.push_back(entry.path());
+        else if (entry.is_directory(symEc) && !symEc)
+            subDirs.push_back(entry.path());
+    }
+    std::sort(directFiles.begin(), directFiles.end());
+    std::sort(subDirs.begin(), subDirs.end());
+
+    bool hasNativeInfo = false;
+    bool hasPhiraMeta  = false;
+    std::vector<fs::path> osuFiles;
+    std::vector<fs::path> smFiles;
+    std::vector<fs::path> phiraJsons;
+    std::vector<fs::path> archiveFiles;
+
+    for (const auto& f : directFiles)
+    {
+        const std::string fname = ToLowerAscii(sakura::utils::PathToUtf8(f.filename()));
+        const std::string ext   = PathExtLower(f);
+        if (fname == "info.json")
+        {
+            ChartLoader loader;
+            if (loader.LoadChartInfo(sakura::utils::PathToGenericUtf8(f)).has_value())
+                hasNativeInfo = true;
+        }
+        else if (fname == "info.yml" || fname == "info.yaml" || fname == "info.txt" || fname == "info.csv")
+            hasPhiraMeta = true;
+        else if (ext == ".osu")
+            osuFiles.push_back(f);
+        else if (ext == ".sm")
+            smFiles.push_back(f);
+        else if (ext == ".sakura" || ext == ".pez" || ext == ".osz" ||
+                 (ext == ".zip" && PeekZipFormat(f) != ExternalChartFormat::Unknown))
+            archiveFiles.push_back(f);
+        else if (ext == ".json" && ClassifyJsonFileFormat(f) == ExternalChartFormat::PhiraJson)
+            phiraJsons.push_back(f);
+    }
+
+    if (hasNativeInfo || hasPhiraMeta)
+    {
+        outUnits.push_back(currentPath);
+        return;
+    }
+    if (!osuFiles.empty() && smFiles.empty() && archiveFiles.empty() && phiraJsons.empty() && subDirs.empty())
+    {
+        outUnits.push_back(currentPath);
+        return;
+    }
+    if (smFiles.size() == 1U && osuFiles.empty() && archiveFiles.empty() && phiraJsons.empty() && subDirs.empty())
+    {
+        outUnits.push_back(currentPath);
+        return;
+    }
+    if (!phiraJsons.empty() && osuFiles.empty() && smFiles.empty() && archiveFiles.empty() && subDirs.empty())
+    {
+        outUnits.push_back(currentPath);
+        return;
+    }
+
+    outUnits.insert(outUnits.end(), archiveFiles.begin(), archiveFiles.end());
+    outUnits.insert(outUnits.end(), osuFiles.begin(), osuFiles.end());
+    outUnits.insert(outUnits.end(), smFiles.begin(), smFiles.end());
+    outUnits.insert(outUnits.end(), phiraJsons.begin(), phiraJsons.end());
+    if (depth < 12)
+    {
+        for (const auto& sub : subDirs)
+            CollectBatchCandidateUnits(sub, outUnits, depth + 1);
+    }
+    if (depth == 0 && outUnits.size() == beforeCount)
+        outUnits.push_back(currentPath);
+}
+
+} // namespace
+
+ConversionResult ChartConverter::ImportExternalPackage(const std::filesystem::path& sourcePath,
+                                                       const std::filesystem::path& destChartsRoot)
+{
+    return ImportExternalPackageWithPolicy(sourcePath, destChartsRoot, DuplicatePolicy::OverwriteAlways, nullptr);
+}
+
+BatchConversionResult ChartConverter::ImportExternalBatch(const std::vector<std::filesystem::path>& sources,
+                                                          const std::filesystem::path& destChartsRoot,
+                                                          DuplicatePolicy policy)
+{
+    BatchConversionResult batch;
+    if (sources.empty())
+        return batch;
+
+    std::vector<fs::path> units;
+    for (const auto& src : sources)
+        CollectBatchCandidateUnits(src, units, 0);
+
+    batch.totalSources = static_cast<int>(units.size());
+    batch.items.reserve(units.size());
+
+    for (const auto& unit : units)
+    {
+        bool skippedDup = false;
+        ConversionResult res = ImportExternalPackageWithPolicy(unit, destChartsRoot, policy, &skippedDup);
+        if (res.ok)
+        {
+            ++batch.importedCharts;
+            batch.convertedDifficulties += res.convertedDifficulties;
+            if (res.generatedDefaultCover)
+                ++batch.generatedCovers;
+            batch.repairedEncodings += res.repairedEncodings;
+        }
+        else if (skippedDup)
+        {
+            ++batch.skippedDuplicates;
+        }
+        else
+        {
+            ++batch.failedCount;
+        }
+        batch.items.push_back(std::move(res));
+    }
+    return batch;
 }
 
 } // namespace sakura::game

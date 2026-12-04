@@ -10,6 +10,7 @@
 #include "game/chart_loader.h"
 #include "core/resource_manager.h"
 #include "audio/audio_manager.h"
+#include "audio/tempo_detector.h"
 #include "net/api_client.h"
 #include "ui/toast.h"
 #include "ui/ui_icon.h"
@@ -81,6 +82,7 @@ void SceneEditor::OnEnter()
 
     m_ctrlHeld    = false;
     m_shiftHeld   = false;
+    m_altHeld     = false;
 
     if(!m_initFolderPath.empty()) {
         try {
@@ -438,6 +440,9 @@ void SceneEditor::SetupToolbar()
             });
     }
 
+    m_btnDetectTempo = initBtn("智能测速", sakura::ui::IconId::None, 0.42f, sakura::ui::ButtonVariant::Accent,
+        [this]() { RunSmartTempoDetection(); });
+
     m_btnSnapDec = initBtn("", sakura::ui::IconId::ChevronDown, 0.44f, sakura::ui::ButtonVariant::Secondary,
         [this]()
         {
@@ -488,6 +493,45 @@ void SceneEditor::ApplyToolbarLayout(int w, int h)
     m_lastToolbarW  = safeW;
     m_lastToolbarH  = safeH;
 
+    const float aspect = static_cast<float>(safeW) / static_cast<float>(safeH);
+    constexpr float kRefAspect = 16.0f / 9.0f;
+    const float widthScale = std::clamp(kRefAspect / aspect, 0.72f, 1.25f);
+    const std::array<sakura::ui::ToolbarSlotSpec, 14> row2Specs{{
+        {  0, sakura::ui::ToolbarAnchor::Left,   0.072f * widthScale, 0.052f,              0.7f },
+        {  1, sakura::ui::ToolbarAnchor::Left,   0.074f * widthScale, 0.054f,              0.7f },
+        {  2, sakura::ui::ToolbarAnchor::Left,   0.064f * widthScale, 0.048f,              0.8f },
+        {  3, sakura::ui::ToolbarAnchor::Left,   0.064f * widthScale, 0.048f,              0.8f },
+        {  4, sakura::ui::ToolbarAnchor::Center, 0.062f * widthScale, 0.046f,              0.8f },
+        {  5, sakura::ui::ToolbarAnchor::Center, 0.062f * widthScale, 0.046f,              0.8f },
+        {  6, sakura::ui::ToolbarAnchor::Center, 0.062f * widthScale, 0.046f,              0.8f },
+        {  7, sakura::ui::ToolbarAnchor::Center, 0.062f * widthScale, 0.046f,              0.8f },
+        {  8, sakura::ui::ToolbarAnchor::Right,  0.080f * widthScale, 0.058f,              1.0f },
+        {  9, sakura::ui::ToolbarAnchor::Right,  0.078f * widthScale, 0.058f,              0.9f },
+        { 10, sakura::ui::ToolbarAnchor::Right,  0.025f * widthScale, 0.021f * widthScale, 0.0f },
+        { 11, sakura::ui::ToolbarAnchor::Right,  0.050f * widthScale, 0.038f,              0.6f },
+        { 12, sakura::ui::ToolbarAnchor::Right,  0.025f * widthScale, 0.021f * widthScale, 0.0f },
+        { 13, sakura::ui::ToolbarAnchor::Right,  0.114f * widthScale, 0.082f,              1.3f }
+    }};
+    sakura::ui::LayoutRect detectTempoSlot{};
+    const auto row2 = sakura::ui::SolveHorizontalToolbar(m_toolbarLayout.row2Rect, row2Specs, 0.0045f, 0.008f);
+    if (row2.size() == row2Specs.size())
+    {
+        m_toolbarLayout.btnPlay     = row2[0];
+        m_toolbarLayout.btnPreview  = row2[1];
+        m_toolbarLayout.btnUndo     = row2[2];
+        m_toolbarLayout.btnRedo     = row2[3];
+        m_toolbarLayout.toolBtns[0] = row2[4];
+        m_toolbarLayout.toolBtns[1] = row2[5];
+        m_toolbarLayout.toolBtns[2] = row2[6];
+        m_toolbarLayout.toolBtns[3] = row2[7];
+        m_toolbarLayout.bpmBadge    = row2[8];
+        detectTempoSlot             = row2[9];
+        m_toolbarLayout.btnSnapDec  = row2[10];
+        m_toolbarLayout.snapBadge   = row2[11];
+        m_toolbarLayout.btnSnapInc  = row2[12];
+        m_toolbarLayout.btnDoctor   = row2[13];
+    }
+
     auto bindSlot = [](std::unique_ptr<sakura::ui::Button>& btn, const sakura::ui::LayoutRect& slot)
     {
         if (!btn || slot.IsEmpty()) return;
@@ -511,9 +555,65 @@ void SceneEditor::ApplyToolbarLayout(int w, int h)
     bindSlot(m_btnRedo,        m_toolbarLayout.btnRedo);
     for (int i = 0; i < TOOL_COUNT; ++i)
         bindSlot(m_toolBtns[static_cast<std::size_t>(i)], m_toolbarLayout.toolBtns[static_cast<std::size_t>(i)]);
+    bindSlot(m_btnDetectTempo, detectTempoSlot);
     bindSlot(m_btnSnapDec,     m_toolbarLayout.btnSnapDec);
     bindSlot(m_btnSnapInc,     m_toolbarLayout.btnSnapInc);
     bindSlot(m_btnDoctor,      m_toolbarLayout.btnDoctor);
+}
+
+bool SceneEditor::IsTextInputFocused() const
+{
+    if (m_propertyEditing)
+        return true;
+    return std::any_of(m_propertyInputs.begin(), m_propertyInputs.end(),
+        [](const std::unique_ptr<sakura::ui::TextInput>& input) {
+            return input != nullptr && input->IsFocused();
+        });
+}
+
+void SceneEditor::RunSmartTempoDetection()
+{
+    const auto& info = m_core.GetChartInfo();
+    if (info.folderPath.empty() || info.musicFile.empty())
+    {
+        sakura::ui::ToastManager::Instance().Show(
+            "当前谱面未配置音频文件，无法执行智能测速",
+            sakura::ui::ToastType::Warning);
+        return;
+    }
+
+    const std::filesystem::path audioPath =
+        sakura::utils::Utf8ToPath(info.folderPath) / sakura::utils::Utf8ToPath(info.musicFile);
+    const auto result = sakura::audio::TempoDetector::AnalyzeAudioFile(audioPath);
+    if (!result.ok)
+    {
+        sakura::ui::ToastManager::Instance().Show(
+            "智能测速失败: " + (result.error.empty() ? std::string("无法解析音频节拍") : result.error),
+            sakura::ui::ToastType::Warning);
+        return;
+    }
+
+    const sakura::audio::TempoCandidate top = result.candidates.empty()
+        ? sakura::audio::TempoCandidate{ result.bpm, result.offsetMs, result.confidence }
+        : result.candidates.front();
+
+    const bool changed = m_core.ApplyDetectedTempoWithUndo(top.bpm, top.offsetMs);
+    UpdateUndoRedoButtons();
+    RefreshPlayabilityDoctor(false);
+
+    std::ostringstream ss;
+    ss << (changed ? "智能测速已应用: BPM " : "智能测速与当前一致: BPM ");
+    if (std::abs(top.bpm - std::round(top.bpm)) < 0.05f)
+        ss << static_cast<int>(std::round(top.bpm));
+    else
+        ss << std::fixed << std::setprecision(1) << top.bpm;
+    ss << " · Offset " << (top.offsetMs >= 0 ? "+" : "") << top.offsetMs << "ms";
+    if (changed)
+        ss << "（Ctrl+Z 可撤销）";
+
+    sakura::ui::ToastManager::Instance().Show(
+        ss.str(),
+        changed ? sakura::ui::ToastType::Success : sakura::ui::ToastType::Info);
 }
 
 // ── UpdateToolButtons ─────────────────────────────────────────────────────────
@@ -1084,6 +1184,7 @@ void SceneEditor::OnUpdate(float dt)
     if (m_btnUndo)        m_btnUndo->Update(dt);
     if (m_btnRedo)        m_btnRedo->Update(dt);
     for (auto& btn : m_toolBtns) if (btn) btn->Update(dt);
+    if (m_btnDetectTempo) m_btnDetectTempo->Update(dt);
     if (m_btnSnapDec)     m_btnSnapDec->Update(dt);
     if (m_btnSnapInc)     m_btnSnapInc->Update(dt);
     if (m_btnDoctor)      m_btnDoctor->Update(dt);
@@ -1374,9 +1475,10 @@ void SceneEditor::RenderToolbar(sakura::core::Renderer& renderer)
         }
     }
 
-    if (m_btnSnapDec) m_btnSnapDec->Render(renderer);
-    if (m_btnSnapInc) m_btnSnapInc->Render(renderer);
-    if (m_btnDoctor)  m_btnDoctor->Render(renderer);
+    if (m_btnDetectTempo) m_btnDetectTempo->Render(renderer);
+    if (m_btnSnapDec)     m_btnSnapDec->Render(renderer);
+    if (m_btnSnapInc)     m_btnSnapInc->Render(renderer);
+    if (m_btnDoctor)      m_btnDoctor->Render(renderer);
 }
 
 // ── RenderMouseArea ───────────────────────────────────────────────────────────
@@ -2025,6 +2127,69 @@ void SceneEditor::RenderOverviewAxis(sakura::core::Renderer& renderer)
             palette.accent, palette.primary, 0.0013f);
     }
 
+    // 段落书签彩色旗标 (v4.8.0: Intro / Verse / Build / Drop / Finale)
+    static constexpr std::array<sakura::core::Color, 5> kBookmarkColors = {{
+        { 116, 214, 255, 242 },
+        { 126, 236, 188, 242 },
+        { 250, 206, 112, 242 },
+        { 255, 132, 178, 246 },
+        { 198, 152, 255, 242 }
+    }};
+    const auto& bookmarks = m_core.GetChartData().bookmarks;
+    for (std::size_t bi = 0; bi < bookmarks.size(); ++bi)
+    {
+        const auto& bm = bookmarks[bi];
+        const float progress = std::clamp(static_cast<float>(bm.timeMs) / static_cast<float>(totalMs), 0.0f, 1.0f);
+        const float bmX      = trackX + progress * trackW;
+        const sakura::core::Color flagCol =
+            kBookmarkColors[static_cast<std::size_t>(bm.colorIndex) % kBookmarkColors.size()];
+
+        renderer.DrawLine(bmX, OVERVIEW_Y + 0.0025f, bmX, OVERVIEW_Y + OVERVIEW_H - 0.0025f,
+            flagCol, 0.0016f);
+
+        float maxFlagW = std::min(0.044f, (trackX + trackW) - bmX);
+        if (bi + 1 < bookmarks.size())
+        {
+            const float nextProg = std::clamp(
+                static_cast<float>(bookmarks[bi + 1].timeMs) / static_cast<float>(totalMs), 0.0f, 1.0f);
+            const float nextX = trackX + nextProg * trackW;
+            maxFlagW = std::min(maxFlagW, std::max(0.006f, nextX - bmX - 0.002f));
+        }
+        if (maxFlagW >= 0.006f)
+        {
+            const float desiredW = bm.label.empty() ? 0.010f : 0.036f;
+            const float flagW    = std::min(desiredW, maxFlagW);
+            const sakura::core::NormRect flagRect{
+                bmX,
+                OVERVIEW_Y + 0.0025f,
+                flagW,
+                0.0132f
+            };
+            const sakura::core::Color flagShade{
+                static_cast<std::uint8_t>((static_cast<int>(flagCol.r) * 4) / 5),
+                static_cast<std::uint8_t>((static_cast<int>(flagCol.g) * 4) / 5),
+                static_cast<std::uint8_t>((static_cast<int>(flagCol.b) * 4) / 5),
+                236
+            };
+            renderer.DrawRoundedGradientRect(flagRect, 0.003f,
+                flagCol, flagShade, flagCol, flagShade);
+
+            if (!bm.label.empty() && flagW >= 0.018f && m_fontSmall != sakura::core::INVALID_HANDLE)
+            {
+                renderer.PushClipRect(flagRect);
+                sakura::ui::VisualStyle::DrawTextEllipsis(
+                    renderer, m_fontSmall, bm.label,
+                    flagRect.x + flagRect.width * 0.5f,
+                    flagRect.y + 0.0012f,
+                    0.0096f,
+                    std::max(0.006f, flagRect.width - 0.004f),
+                    { 14, 18, 32, 248 },
+                    sakura::core::TextAlign::Center);
+                renderer.PopClipRect();
+            }
+        }
+    }
+
     // 播放头鎏金发光竖线
     const int curMs = m_core.GetCurrentTimeMs();
     if (curMs >= 0)
@@ -2060,7 +2225,7 @@ void SceneEditor::OnEvent(const SDL_Event& event)
         else for(auto& button:m_exitButtons)if(button->HandleEvent(event))break;
         return;
     }
-    // 追踪 Ctrl/Shift 键状态
+    // 追踪 Ctrl/Shift/Alt 键状态
     if (event.type == SDL_EVENT_KEY_DOWN || event.type == SDL_EVENT_KEY_UP)
     {
         bool pressed = (event.type == SDL_EVENT_KEY_DOWN);
@@ -2073,6 +2238,11 @@ void SceneEditor::OnEvent(const SDL_Event& event)
          || event.key.scancode == SDL_SCANCODE_RSHIFT)
         {
             m_shiftHeld = pressed;
+        }
+        if (event.key.scancode == SDL_SCANCODE_LALT
+         || event.key.scancode == SDL_SCANCODE_RALT)
+        {
+            m_altHeld = pressed;
         }
     }
 
@@ -2205,8 +2375,57 @@ void SceneEditor::OnEvent(const SDL_Event& event)
             return;
         }
 
+        const bool ctrlDown    = m_ctrlHeld || ((event.key.mod & SDL_KMOD_CTRL) != 0);
+        const bool altDown     = m_altHeld  || ((event.key.mod & SDL_KMOD_ALT)  != 0);
+        const bool textFocused = IsTextInputFocused();
+
+        // Alt+Left / Alt+Right → 在相邻段落书签间闪电跳转游标
+        if (altDown && !ctrlDown && !textFocused &&
+            (sc == SDL_SCANCODE_LEFT || sc == SDL_SCANCODE_RIGHT))
+        {
+            const auto& bookmarks = m_core.GetBookmarks();
+            if (bookmarks.empty())
+            {
+                sakura::ui::ToastManager::Instance().Show(
+                    "当前谱面暂无段落书签（按 M 添加）",
+                    sakura::ui::ToastType::Info);
+                return;
+            }
+            const int curMs = m_core.GetCurrentTimeMs();
+            const int targetIdx = (sc == SDL_SCANCODE_LEFT)
+                ? m_core.FindPreviousBookmarkIndex(curMs)
+                : m_core.FindNextBookmarkIndex(curMs);
+            if (targetIdx >= 0 && targetIdx < static_cast<int>(bookmarks.size()))
+            {
+                const auto& bm = bookmarks[static_cast<std::size_t>(targetIdx)];
+                m_core.SetCurrentTimeMs(bm.timeMs);
+                m_timeline.CenterOnTime(bm.timeMs);
+                const std::string label = bm.label.empty() ? std::string("Bookmark") : bm.label;
+                sakura::ui::ToastManager::Instance().Show(
+                    "跳转书签: " + label + " (" + std::to_string(bm.timeMs) + " ms)",
+                    sakura::ui::ToastType::Info);
+            }
+            else
+            {
+                sakura::ui::ToastManager::Instance().Show(
+                    (sc == SDL_SCANCODE_LEFT) ? "已到达首个段落书签" : "已到达末尾段落书签",
+                    sakura::ui::ToastType::Info);
+            }
+            return;
+        }
+
+        // M（无输入框焦点且未按修饰键）→ 添加/循环切换/移除段落书签 (Intro / Verse / Build / Drop / Finale)
+        if (!ctrlDown && !altDown && !textFocused && sc == SDL_SCANCODE_M)
+        {
+            const std::string msg = m_core.CycleSectionBookmarkAt(std::max(0, m_core.GetCurrentTimeMs()));
+            UpdateUndoRedoButtons();
+            if (!msg.empty())
+                sakura::ui::ToastManager::Instance().Show(msg, sakura::ui::ToastType::Success);
+            return;
+        }
+
         // Ctrl+M / Ctrl+Shift+M → 选区（或全谱）水平 / 垂直镜像
-        if (m_ctrlHeld && sc == SDL_SCANCODE_M)
+        if (ctrlDown && sc == SDL_SCANCODE_M)
         {
             if (!m_core.HasAnySelection())
                 m_core.SelectAllNotes();
@@ -2390,6 +2609,7 @@ void SceneEditor::OnEvent(const SDL_Event& event)
     {
         if (btn && btn->HandleEvent(event)) return;
     }
+    if (m_btnDetectTempo && m_btnDetectTempo->HandleEvent(event)) return;
     if (m_btnSnapDec     && m_btnSnapDec->HandleEvent(event))     return;
     if (m_btnSnapInc     && m_btnSnapInc->HandleEvent(event))     return;
     if (m_btnDoctor      && m_btnDoctor->HandleEvent(event))      return;

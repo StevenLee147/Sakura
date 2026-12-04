@@ -95,6 +95,28 @@ std::string PathExtLower(const std::filesystem::path& p) {
     return Lower(sakura::utils::PathToUtf8(p.extension()));
 }
 
+struct SelectPendingDropBatch {
+    bool active = false;
+    std::vector<std::string> paths;
+};
+std::unordered_map<const SceneSelect*, SelectPendingDropBatch> g_selectDropBatches;
+
+std::vector<std::string> SplitPackedImportPaths(const std::string& packed) {
+    std::vector<std::string> out;
+    std::size_t start = 0;
+    while (start <= packed.size()) {
+        const std::size_t nl = packed.find('\n', start);
+        std::string item = (nl == std::string::npos) ? packed.substr(start) : packed.substr(start, nl - start);
+        while (!item.empty() && (item.back() == '\r' || item.back() == ' ' || item.back() == '\t'))
+            item.pop_back();
+        if (!item.empty())
+            out.push_back(std::move(item));
+        if (nl == std::string::npos) break;
+        start = nl + 1;
+    }
+    return out;
+}
+
 std::string Duration(int ms) {
     const int sec = std::max(0, ms) / 1000;
     return std::to_string(sec / 60) + ":" + (sec % 60 < 10 ? "0" : "") + std::to_string(sec % 60);
@@ -2270,107 +2292,95 @@ void SceneSelect::ImportFolder() {
     static const SDL_DialogFileFilter kFilters[] = {
         { "谱面包 (.sakura / Phira .pez / osu! .osz / .sm)", "sakura;pez;osz;sm;osu;zip" }
     };
-    auto* context=new std::shared_ptr<DialogState>(m_dialog);
-    SDL_ShowOpenFileDialog([](void* raw,const char* const* files,int){
+    auto* context = new std::shared_ptr<DialogState>(m_dialog);
+    SDL_ShowOpenFileDialog([](void* raw, const char* const* files, int) {
         std::unique_ptr<std::shared_ptr<DialogState>> state(static_cast<std::shared_ptr<DialogState>*>(raw));
-        std::lock_guard lock((*state)->mutex);(*state)->path=files&&files[0]?files[0]:"";(*state)->ready=true;
-    },context,SDL_GetKeyboardFocus(),kFilters,1,nullptr,false);
+        std::string joined;
+        if (files) {
+            for (int i = 0; files[i] != nullptr; ++i) {
+                if (!joined.empty()) joined.push_back('\n');
+                joined += files[i];
+            }
+        }
+        std::lock_guard lock((*state)->mutex);
+        (*state)->path  = std::move(joined);
+        (*state)->ready = true;
+    }, context, SDL_GetKeyboardFocus(), kFilters, 1, nullptr, true);
 }
 void SceneSelect::AcceptImport(const std::string& path) {
-    if(path.empty())return;
-    const auto target=sakura::utils::Utf8ToPath(Paths::User("imports"))/sakura::utils::Utf8ToPath("import-"+std::to_string(SDL_GetTicksNS()));
-    auto finishConvertedImport=[=, this](const sakura::game::ConversionResult& convRes){
-        Scan();
-        if(!SelectChart(convRes.chartInfo.id,0)) {
-            if(m_search) m_search->SetText("");
-            m_sourceFilter=0;
-            m_collectionFilter=0;
-            Filter();
-            SelectChart(convRes.chartInfo.id,0);
-        }
-        ToastManager::Instance().Show(
-            "已智能转换并导入双区谱面："+convRes.chartInfo.title+" ("+std::to_string(convRes.convertedDifficulties)+" 难度)",
-            ToastType::Success,4.0f);
-    };
-    try {
-        const std::filesystem::path srcPath=ResolveInputPath(path);
-        std::error_code fsEc;
-        if(!std::filesystem::exists(srcPath,fsEc) || fsEc)
-            throw std::runtime_error("未找到要导入的谱面路径");
+    const auto rawPaths = SplitPackedImportPaths(path);
+    if (rawPaths.empty()) return;
 
-        const std::filesystem::path destChartsRoot=sakura::utils::Utf8ToPath(Paths::User("charts"));
-        const auto detectedFmt=sakura::game::ChartConverter::DetectFormat(srcPath);
-        if(detectedFmt==sakura::game::ExternalChartFormat::PhiraPez ||
-           detectedFmt==sakura::game::ExternalChartFormat::PhiraJson ||
-           detectedFmt==sakura::game::ExternalChartFormat::OsuArchive ||
-           detectedFmt==sakura::game::ExternalChartFormat::OsuFile ||
-           detectedFmt==sakura::game::ExternalChartFormat::StepManiaSm) {
-            std::error_code mkEc;
-            std::filesystem::create_directories(destChartsRoot,mkEc);
-            const auto convRes=sakura::game::ChartConverter::ImportExternalPackage(srcPath,destChartsRoot);
-            if(!convRes.ok)
-                throw std::runtime_error(convRes.error.empty()?"外部谱面包转换导入失败":convRes.error);
-            finishConvertedImport(convRes);
-            return;
+    std::vector<std::filesystem::path> srcPaths;
+    srcPaths.reserve(rawPaths.size());
+    for (const auto& raw : rawPaths) {
+        std::filesystem::path resolved = ResolveInputPath(raw);
+        if (!resolved.empty()) {
+            (void)PathExtLower(resolved);
+            srcPaths.push_back(std::move(resolved));
         }
+    }
+    if (srcPaths.empty()) return;
 
-        if(std::filesystem::is_regular_file(srcPath,fsEc) && !fsEc) {
-            const auto ext = PathExtLower(srcPath);
-            if(ext != ".sakura" && ext != ".zip")
-                throw std::runtime_error("仅支持导入谱面文件夹或 .sakura / .pez / .osz / .sm / .osu / .zip 谱面包");
-            if(!sakura::utils::ExtractZipArchive(srcPath, target))
-                throw std::runtime_error(".sakura 谱面包校验或解压失败");
-            if(ext == ".zip") {
-                std::error_code infoEc;
-                ChartLoader zipCheckLoader;
-                const bool hasNativeRootInfo = std::filesystem::is_regular_file(target / "info.json", infoEc) &&
-                                               !infoEc &&
-                                               zipCheckLoader.LoadChartInfo(sakura::utils::PathToUtf8(target / "info.json")).has_value();
-                if(!hasNativeRootInfo) {
-                    std::error_code mkEc;
-                    std::filesystem::create_directories(destChartsRoot,mkEc);
-                    const auto convRes = sakura::game::ChartConverter::ImportExternalPackage(srcPath, destChartsRoot);
-                    if(convRes.ok) {
-                        std::error_code rmEc;
-                        std::filesystem::remove_all(target, rmEc);
-                        finishConvertedImport(convRes);
-                        return;
-                    }
-                }
-            }
-        } else if(std::filesystem::is_directory(srcPath,fsEc) && !fsEc) {
-            std::filesystem::create_directories(target);
-            for(const auto& entry:std::filesystem::recursive_directory_iterator(srcPath)) {
-                if(entry.is_symlink())throw std::runtime_error("谱面目录不能包含符号链接");
-                const auto dest=target/std::filesystem::relative(entry.path(),srcPath);
-                if(entry.is_directory())std::filesystem::create_directories(dest);
-                else if(entry.is_regular_file())std::filesystem::copy_file(entry.path(),dest);
-            }
-            std::error_code infoEc;
-            if(!std::filesystem::is_regular_file(target / "info.json", infoEc) || infoEc) {
-                std::error_code mkEc;
-                std::filesystem::create_directories(destChartsRoot,mkEc);
-                const auto convRes = sakura::game::ChartConverter::ImportExternalPackage(srcPath, destChartsRoot);
-                if(convRes.ok) {
-                    std::error_code rmEc;
-                    std::filesystem::remove_all(target, rmEc);
-                    finishConvertedImport(convRes);
-                    return;
-                }
-            }
-        } else {
-            throw std::runtime_error("未找到要导入的谱面路径");
-        }
-        ChartLoader loader;auto info=loader.LoadChartInfo(sakura::utils::PathToUtf8(target/"info.json"));
-        if(!info)throw std::runtime_error("谱面包缺少有效的 info.json");
-        for(const auto& diff:info->difficulties)if(!loader.LoadChartData(sakura::utils::PathToUtf8(sakura::utils::Utf8ToPath(info->folderPath)/sakura::utils::Utf8ToPath(diff.chartFile))))throw std::runtime_error("谱面数据无效："+diff.name);
-        if(!std::filesystem::is_regular_file(target/sakura::utils::Utf8ToPath(info->musicFile)))throw std::runtime_error("没有找到音乐文件");
-        const auto destination=destChartsRoot/target.filename();
-        std::filesystem::create_directories(destination.parent_path());
-        std::filesystem::rename(target,destination);
+    const std::filesystem::path destChartsRoot = sakura::utils::Utf8ToPath(Paths::User("charts"));
+    std::error_code mkEc;
+    std::filesystem::create_directories(destChartsRoot, mkEc);
+
+    const auto batchRes = sakura::game::ChartConverter::ImportExternalBatch(
+        srcPaths, destChartsRoot, sakura::game::DuplicatePolicy::OverwriteIfNewer);
+
+    if (batchRes.importedCharts > 0) {
         if (m_sourceFilter == 1) m_sourceFilter = 0;
-        Scan();ToastManager::Instance().Show("谱面已导入曲库："+info->title,ToastType::Success);
-    }catch(const std::exception& e){std::error_code ec;std::filesystem::remove_all(target,ec);ToastManager::Instance().Show(e.what(),ToastType::Error,5);}
+        Scan();
+        for (const auto& item : batchRes.items) {
+            if (item.ok && !item.chartInfo.id.empty()) {
+                if (!SelectChart(item.chartInfo.id, 0)) {
+                    if (m_search) m_search->SetText("");
+                    m_sourceFilter     = 0;
+                    m_collectionFilter = 0;
+                    Filter();
+                    SelectChart(item.chartInfo.id, 0);
+                }
+                break;
+            }
+        }
+        std::string summary = "导入完成：" + std::to_string(batchRes.importedCharts) + " 张谱面 · "
+                            + std::to_string(batchRes.convertedDifficulties) + " 难度 · 自动封面 "
+                            + std::to_string(batchRes.generatedCovers) + " · 跳过 "
+                            + std::to_string(batchRes.skippedDuplicates);
+        if (batchRes.failedCount > 0)
+            summary += " · 失败 " + std::to_string(batchRes.failedCount);
+        ToastManager::Instance().Show(
+            summary,
+            batchRes.failedCount > 0 ? ToastType::Warning : ToastType::Success,
+            4.5f);
+        return;
+    }
+
+    if (batchRes.skippedDuplicates > 0 && batchRes.failedCount == 0) {
+        ToastManager::Instance().Show(
+            "导入完成：0 张谱面 · 0 难度 · 自动封面 0 · 跳过 " + std::to_string(batchRes.skippedDuplicates),
+            ToastType::Info,
+            4.0f);
+        return;
+    }
+
+    std::string firstErr;
+    for (const auto& item : batchRes.items) {
+        if (!item.ok && !item.error.empty()) {
+            firstErr = item.error;
+            break;
+        }
+    }
+    if (batchRes.totalSources <= 1 && batchRes.skippedDuplicates == 0 && !firstErr.empty()) {
+        ToastManager::Instance().Show(firstErr, ToastType::Error, 5.0f);
+    } else {
+        std::string failMsg = "导入失败：0 张谱面 · 0 难度 · 自动封面 0 · 跳过 "
+                            + std::to_string(batchRes.skippedDuplicates)
+                            + " · 失败 " + std::to_string(batchRes.failedCount);
+        if (!firstErr.empty()) failMsg += " (" + firstErr + ")";
+        ToastManager::Instance().Show(failMsg, ToastType::Error, 5.0f);
+    }
 }
 void SceneSelect::Back() {
     PersistSelectContext(true);
@@ -2378,6 +2388,7 @@ void SceneSelect::Back() {
 }
 
 void SceneSelect::OnExit() {
+    g_selectDropBatches.erase(this);
     PersistSelectContext(true);
     *m_alive = false;
     if (m_petalEmitter >= 0) m_particles.StopEmitter(m_petalEmitter);
@@ -2471,6 +2482,17 @@ void SceneSelect::OnUpdate(float dt) {
         }
     }
     if (!imported.empty()) AcceptImport(imported);
+
+    if (auto dropIt = g_selectDropBatches.find(this);
+        dropIt != g_selectDropBatches.end() && !dropIt->second.active && !dropIt->second.paths.empty()) {
+        std::string packed;
+        for (const auto& p : dropIt->second.paths) {
+            if (!packed.empty()) packed.push_back('\n');
+            packed += p;
+        }
+        dropIt->second.paths.clear();
+        AcceptImport(packed);
+    }
 
     if (m_search) m_search->Update(dt);
     if (m_startInput && m_rightTab == 2) m_startInput->Update(dt);
@@ -3308,7 +3330,35 @@ void SceneSelect::RenderModDrawer(Renderer& r) {
 void SceneSelect::OnEvent(const SDL_Event& e) {
     if (m_topBar && m_topBar->HandleEvent(e)) return;
     if (m_profileModal && m_profileModal->HandleEvent(e)) return;
-    if (e.type == SDL_EVENT_DROP_FILE && e.drop.data) { AcceptImport(e.drop.data); return; }
+    if (e.type == SDL_EVENT_DROP_BEGIN) {
+        auto& batch  = g_selectDropBatches[this];
+        batch.active = true;
+        batch.paths.clear();
+        return;
+    }
+    if (e.type == SDL_EVENT_DROP_FILE && e.drop.data) {
+        auto& batch = g_selectDropBatches[this];
+        if (batch.active)
+            batch.paths.emplace_back(e.drop.data);
+        else
+            AcceptImport(e.drop.data);
+        return;
+    }
+    if (e.type == SDL_EVENT_DROP_COMPLETE) {
+        if (auto it = g_selectDropBatches.find(this); it != g_selectDropBatches.end()) {
+            it->second.active = false;
+            if (!it->second.paths.empty()) {
+                std::string packed;
+                for (const auto& p : it->second.paths) {
+                    if (!packed.empty()) packed.push_back('\n');
+                    packed += p;
+                }
+                it->second.paths.clear();
+                AcceptImport(packed);
+            }
+        }
+        return;
+    }
 
     const auto mouse = Input::GetMousePosition();
 

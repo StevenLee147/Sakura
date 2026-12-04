@@ -13,7 +13,9 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <limits>
@@ -284,12 +286,30 @@ bool EditorCore::SaveChartTo(const std::string& fullPath, bool activate)
             j["lyrics"] = std::move(lyArr);
         }
 
+        auto sortedBookmarks = m_chartData.bookmarks;
+        if (!sortedBookmarks.empty())
+        {
+            std::stable_sort(sortedBookmarks.begin(), sortedBookmarks.end(),
+                             [](const auto& a, const auto& b) { return a.timeMs < b.timeMs; });
+            json bmArr = json::array();
+            for (const auto& bm : sortedBookmarks)
+            {
+                json item;
+                item["timeMs"]     = bm.timeMs;
+                item["label"]      = bm.label;
+                item["colorIndex"] = static_cast<int>(bm.colorIndex);
+                bmArr.push_back(std::move(item));
+            }
+            j["bookmarks"] = std::move(bmArr);
+        }
+
         auto checked = m_chartData;
         checked.version = j["version"].get<int>();
         checked.keyboardNotes = sortedKb;
         checked.mouseNotes = sortedMs;
         checked.stageEvents = std::move(sortedStageEvents);
         checked.lyrics = std::move(sortedLyrics);
+        checked.bookmarks = std::move(sortedBookmarks);
         sakura::game::ChartLoader loader;
         if(!loader.ValidateChartData(checked)) return false;
 
@@ -547,6 +567,8 @@ int EditorCore::GetTotalDurationMs() const
         maxTime = std::max(maxTime, ev.time + std::max(0, ev.duration));
     for (const auto& line : m_chartData.lyrics)
         maxTime = std::max(maxTime, std::max(line.time, line.endTime));
+    for (const auto& bm : m_chartData.bookmarks)
+        maxTime = std::max(maxTime, bm.timeMs);
     return maxTime + 2000;
 }
 
@@ -1493,10 +1515,247 @@ void EditorCore::SetChartOffsetWithUndo(int newOffsetMs)
     m_dirty = true;
 }
 
+bool EditorCore::ApplyDetectedTempoWithUndo(float newBpm, int newOffsetMs)
+{
+    if (!std::isfinite(newBpm) || newBpm <= 0.0f)
+        return false;
+
+    const float clampedBpm    = std::clamp(newBpm, 20.0f, 1000.0f);
+    const int   clampedOffset = std::clamp(newOffsetMs, -60000, 60000);
+
+    const bool hadTp = !m_chartData.timingPoints.empty();
+    const sakura::game::TimingPoint oldTp = hadTp
+        ? m_chartData.timingPoints.front()
+        : sakura::game::TimingPoint{ 0, m_chartInfo.bpm, 4, 4 };
+
+    if (hadTp &&
+        std::abs(m_chartInfo.bpm - clampedBpm) < 1e-4f &&
+        std::abs(oldTp.bpm - clampedBpm) < 1e-4f &&
+        m_chartInfo.offset == clampedOffset)
+    {
+        return false;
+    }
+
+    m_history.Execute(std::make_unique<ApplyDetectedTempoCommand>(
+        m_chartInfo.bpm, m_chartInfo.offset, hadTp, oldTp, clampedBpm, clampedOffset), *this);
+    m_dirty = true;
+    return true;
+}
+
 void EditorCore::RawSetOffsetMs(int offsetMs)
 {
     m_chartInfo.offset = std::clamp(offsetMs, -60000, 60000);
     m_dirty            = true;
+}
+
+void EditorCore::RawApplyInitialTempo(float bpm, int offsetMs)
+{
+    const float clampedBpm = std::clamp(bpm, 20.0f, 1000.0f);
+    m_chartInfo.bpm        = clampedBpm;
+    m_chartInfo.offset     = std::clamp(offsetMs, -60000, 60000);
+    if (m_chartData.timingPoints.empty())
+    {
+        m_chartData.timingPoints.push_back({ 0, clampedBpm, 4, 4 });
+    }
+    else
+    {
+        m_chartData.timingPoints.front().bpm = clampedBpm;
+    }
+    m_dirty = true;
+}
+
+void EditorCore::RawRestoreInitialTempo(float oldInfoBpm,
+                                        int oldOffsetMs,
+                                        bool hadTimingPoint,
+                                        const sakura::game::TimingPoint& oldTimingPoint)
+{
+    m_chartInfo.bpm    = oldInfoBpm;
+    m_chartInfo.offset = oldOffsetMs;
+    if (!hadTimingPoint)
+    {
+        if (!m_chartData.timingPoints.empty())
+            m_chartData.timingPoints.erase(m_chartData.timingPoints.begin());
+    }
+    else if (m_chartData.timingPoints.empty())
+    {
+        m_chartData.timingPoints.push_back(oldTimingPoint);
+    }
+    else
+    {
+        m_chartData.timingPoints.front() = oldTimingPoint;
+    }
+    m_dirty = true;
+}
+
+int EditorCore::RawAddBookmark(const sakura::game::ChartBookmark& bookmark)
+{
+    sakura::game::ChartBookmark clamped = bookmark;
+    clamped.timeMs = std::clamp(clamped.timeMs, 0, 3600000);
+    auto& bms = m_chartData.bookmarks;
+    auto it = std::upper_bound(bms.begin(), bms.end(), clamped,
+        [](const sakura::game::ChartBookmark& a, const sakura::game::ChartBookmark& b) {
+            return a.timeMs < b.timeMs;
+        });
+    const int idx = static_cast<int>(it - bms.begin());
+    bms.insert(bms.begin() + idx, std::move(clamped));
+    m_dirty = true;
+    return idx;
+}
+
+void EditorCore::RawInsertBookmarkAt(int index, const sakura::game::ChartBookmark& bookmark)
+{
+    sakura::game::ChartBookmark clamped = bookmark;
+    clamped.timeMs = std::clamp(clamped.timeMs, 0, 3600000);
+    auto& bms = m_chartData.bookmarks;
+    const int safeIdx = std::clamp(index, 0, static_cast<int>(bms.size()));
+    bms.insert(bms.begin() + safeIdx, std::move(clamped));
+    m_dirty = true;
+}
+
+void EditorCore::RawRemoveBookmark(int index)
+{
+    auto& bms = m_chartData.bookmarks;
+    if (index < 0 || index >= static_cast<int>(bms.size())) return;
+    bms.erase(bms.begin() + index);
+    m_dirty = true;
+}
+
+void EditorCore::RawModifyBookmark(int index, const sakura::game::ChartBookmark& bookmark)
+{
+    auto& bms = m_chartData.bookmarks;
+    if (index < 0 || index >= static_cast<int>(bms.size())) return;
+    sakura::game::ChartBookmark clamped = bookmark;
+    clamped.timeMs = std::clamp(clamped.timeMs, 0, 3600000);
+    bms[static_cast<std::size_t>(index)] = std::move(clamped);
+    m_dirty = true;
+}
+
+int EditorCore::FindBookmarkNear(int timeMs, int toleranceMs) const
+{
+    const int safeTol = std::max(0, toleranceMs);
+    int bestIdx  = -1;
+    int bestDist = safeTol + 1;
+    const auto& bms = m_chartData.bookmarks;
+    for (int i = 0; i < static_cast<int>(bms.size()); ++i)
+    {
+        const int dist = std::abs(bms[static_cast<std::size_t>(i)].timeMs - timeMs);
+        if (dist <= safeTol && dist < bestDist)
+        {
+            bestDist = dist;
+            bestIdx  = i;
+        }
+    }
+    return bestIdx;
+}
+
+int EditorCore::FindPreviousBookmarkIndex(int timeMs) const
+{
+    const auto& bms = m_chartData.bookmarks;
+    int bestIdx = -1;
+    for (int i = 0; i < static_cast<int>(bms.size()); ++i)
+    {
+        if (bms[static_cast<std::size_t>(i)].timeMs < timeMs)
+            bestIdx = i;
+        else
+            break;
+    }
+    return bestIdx;
+}
+
+int EditorCore::FindNextBookmarkIndex(int timeMs) const
+{
+    const auto& bms = m_chartData.bookmarks;
+    for (int i = 0; i < static_cast<int>(bms.size()); ++i)
+    {
+        if (bms[static_cast<std::size_t>(i)].timeMs > timeMs)
+            return i;
+    }
+    return -1;
+}
+
+bool EditorCore::AddBookmark(int timeMs, const std::string& label, std::uint8_t colorIndex)
+{
+    if (m_chartData.bookmarks.size() >= 5000)
+        return false;
+    sakura::game::ChartBookmark bm;
+    bm.timeMs     = std::clamp(timeMs, 0, 3600000);
+    bm.label      = label;
+    bm.colorIndex = colorIndex;
+    m_history.Execute(std::make_unique<AddBookmarkCommand>(bm), *this);
+    m_dirty = true;
+    return true;
+}
+
+bool EditorCore::UpdateBookmark(int index, const sakura::game::ChartBookmark& bookmark)
+{
+    if (index < 0 || index >= static_cast<int>(m_chartData.bookmarks.size()))
+        return false;
+    const auto oldBm = m_chartData.bookmarks[static_cast<std::size_t>(index)];
+    sakura::game::ChartBookmark newBm = bookmark;
+    newBm.timeMs = std::clamp(newBm.timeMs, 0, 3600000);
+    m_history.Execute(std::make_unique<ModifyBookmarkCommand>(index, oldBm, newBm), *this);
+    m_dirty = true;
+    return true;
+}
+
+bool EditorCore::RemoveBookmark(int index)
+{
+    if (index < 0 || index >= static_cast<int>(m_chartData.bookmarks.size()))
+        return false;
+    const auto savedBm = m_chartData.bookmarks[static_cast<std::size_t>(index)];
+    m_history.Execute(std::make_unique<RemoveBookmarkCommand>(index, savedBm), *this);
+    m_dirty = true;
+    return true;
+}
+
+std::string EditorCore::CycleSectionBookmarkAt(int timeMs, int toleranceMs)
+{
+    struct SectionPreset
+    {
+        const char*  label;
+        std::uint8_t colorIndex;
+    };
+    static constexpr std::array<SectionPreset, 5> kPresets = {{
+        { "Intro",  0 },
+        { "Verse",  1 },
+        { "Build",  2 },
+        { "Drop",   3 },
+        { "Finale", 4 }
+    }};
+
+    const int safeTime = std::clamp(timeMs, 0, 3600000);
+    const int existingIdx = FindBookmarkNear(safeTime, toleranceMs);
+    if (existingIdx < 0)
+    {
+        if (!AddBookmark(safeTime, kPresets[0].label, kPresets[0].colorIndex))
+            return {};
+        return std::string("已添加段落书签: ") + kPresets[0].label
+             + " (" + std::to_string(safeTime) + " ms)";
+    }
+
+    const auto existing = m_chartData.bookmarks[static_cast<std::size_t>(existingIdx)];
+    int stage = -1;
+    for (int i = 0; i < static_cast<int>(kPresets.size()); ++i)
+    {
+        if (existing.label == kPresets[static_cast<std::size_t>(i)].label)
+        {
+            stage = i;
+            break;
+        }
+    }
+
+    if (stage == static_cast<int>(kPresets.size()) - 1)
+    {
+        RemoveBookmark(existingIdx);
+        return "已移除段落书签: " + existing.label;
+    }
+
+    const int nextStage = (stage < 0) ? 0 : (stage + 1);
+    sakura::game::ChartBookmark updated = existing;
+    updated.label      = kPresets[static_cast<std::size_t>(nextStage)].label;
+    updated.colorIndex = kPresets[static_cast<std::size_t>(nextStage)].colorIndex;
+    UpdateBookmark(existingIdx, updated);
+    return "段落书签切换为: " + updated.label;
 }
 
 void EditorCore::RawReplaceNotes(std::vector<sakura::game::KeyboardNote> kb,

@@ -180,9 +180,25 @@ public:
     bool ScaleSelectionTime(float factor);
     bool BindSelectionLinkChord();
     void SetChartOffsetWithUndo(int newOffsetMs);
+    bool ApplyDetectedTempoWithUndo(float newBpm, int newOffsetMs);
     void RawSetOffsetMs(int offsetMs);
+    void RawApplyInitialTempo(float bpm, int offsetMs);
+    void RawRestoreInitialTempo(float oldInfoBpm,
+                                int oldOffsetMs,
+                                bool hadTimingPoint,
+                                const sakura::game::TimingPoint& oldTimingPoint);
     void RawReplaceNotes(std::vector<sakura::game::KeyboardNote> kb,
                          std::vector<sakura::game::MouseNote> ms);
+
+    // ── 段落书签 CRUD 与导航 (v4.8.0，支持撤销/重做) ─────────────────────────
+    const std::vector<sakura::game::ChartBookmark>& GetBookmarks() const noexcept { return m_chartData.bookmarks; }
+    int  FindBookmarkNear(int timeMs, int toleranceMs = 25) const;
+    int  FindPreviousBookmarkIndex(int timeMs) const;
+    int  FindNextBookmarkIndex(int timeMs) const;
+    bool AddBookmark(int timeMs, const std::string& label, std::uint8_t colorIndex = 0);
+    bool UpdateBookmark(int index, const sakura::game::ChartBookmark& bookmark);
+    bool RemoveBookmark(int index);
+    std::string CycleSectionBookmarkAt(int timeMs, int toleranceMs = 25);
 
     // ── 可玩性体检便捷入口 ───────────────────────────────────────────────────
     std::vector<PlayabilityIssue> DiagnosePlayability() const;
@@ -249,6 +265,12 @@ public:
     void RawInsertMouseNoteAt(int index, const sakura::game::MouseNote& note);
     void RawRemoveMouseNote(int index);
     void RawModifyMouseNote(int index, const sakura::game::MouseNote& note);
+
+    // 段落书签 raw 操作（供 EditorCommand 子类专用）
+    int  RawAddBookmark(const sakura::game::ChartBookmark& bookmark);
+    void RawInsertBookmarkAt(int index, const sakura::game::ChartBookmark& bookmark);
+    void RawRemoveBookmark(int index);
+    void RawModifyBookmark(int index, const sakura::game::ChartBookmark& bookmark);
 
     // Chart v4 舞台演出事件与双语歌词操作
     void AddStageEvent(const sakura::game::StageEvent& ev);

@@ -389,6 +389,147 @@ std::string ModifyOffsetCommand::GetDescription() const
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
+// AddBookmarkCommand
+// ═════════════════════════════════════════════════════════════════════════════
+
+AddBookmarkCommand::AddBookmarkCommand(const sakura::game::ChartBookmark& bookmark)
+    : m_bookmark(bookmark)
+{
+}
+
+void AddBookmarkCommand::Execute(EditorCore& core)
+{
+    m_insertedIndex = core.RawAddBookmark(m_bookmark);
+}
+
+void AddBookmarkCommand::Undo(EditorCore& core)
+{
+    if (m_insertedIndex >= 0)
+    {
+        core.RawRemoveBookmark(m_insertedIndex);
+        m_insertedIndex = -1;
+    }
+}
+
+std::string AddBookmarkCommand::GetDescription() const
+{
+    return "添加段落书签 " + m_bookmark.label + " (" + std::to_string(m_bookmark.timeMs) + "ms)";
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
+// ModifyBookmarkCommand
+// ═════════════════════════════════════════════════════════════════════════════
+
+ModifyBookmarkCommand::ModifyBookmarkCommand(int index,
+                                             const sakura::game::ChartBookmark& oldBookmark,
+                                             const sakura::game::ChartBookmark& newBookmark)
+    : m_index(index)
+    , m_oldBookmark(oldBookmark)
+    , m_newBookmark(newBookmark)
+{
+}
+
+void ModifyBookmarkCommand::Execute(EditorCore& core)
+{
+    if (m_oldBookmark.timeMs == m_newBookmark.timeMs)
+    {
+        core.RawModifyBookmark(m_index, m_newBookmark);
+        m_appliedIndex = m_index;
+    }
+    else
+    {
+        core.RawRemoveBookmark(m_index);
+        m_appliedIndex = core.RawAddBookmark(m_newBookmark);
+    }
+}
+
+void ModifyBookmarkCommand::Undo(EditorCore& core)
+{
+    if (m_oldBookmark.timeMs == m_newBookmark.timeMs)
+    {
+        core.RawModifyBookmark(m_index, m_oldBookmark);
+        m_appliedIndex = -1;
+    }
+    else
+    {
+        if (m_appliedIndex >= 0)
+        {
+            core.RawRemoveBookmark(m_appliedIndex);
+            m_appliedIndex = -1;
+        }
+        core.RawInsertBookmarkAt(m_index, m_oldBookmark);
+    }
+}
+
+std::string ModifyBookmarkCommand::GetDescription() const
+{
+    return "更新段落书签 " + m_newBookmark.label + " (" + std::to_string(m_newBookmark.timeMs) + "ms)";
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
+// RemoveBookmarkCommand
+// ═════════════════════════════════════════════════════════════════════════════
+
+RemoveBookmarkCommand::RemoveBookmarkCommand(int index,
+                                             const sakura::game::ChartBookmark& savedBookmark)
+    : m_originalIndex(index)
+    , m_savedBookmark(savedBookmark)
+{
+}
+
+void RemoveBookmarkCommand::Execute(EditorCore& core)
+{
+    core.RawRemoveBookmark(m_originalIndex);
+}
+
+void RemoveBookmarkCommand::Undo(EditorCore& core)
+{
+    core.RawInsertBookmarkAt(m_originalIndex, m_savedBookmark);
+}
+
+std::string RemoveBookmarkCommand::GetDescription() const
+{
+    return "删除段落书签 " + m_savedBookmark.label + " (" + std::to_string(m_savedBookmark.timeMs) + "ms)";
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
+// ApplyDetectedTempoCommand
+// ═════════════════════════════════════════════════════════════════════════════
+
+ApplyDetectedTempoCommand::ApplyDetectedTempoCommand(
+    float oldInfoBpm,
+    int   oldOffsetMs,
+    bool  hadInitialTimingPoint,
+    const sakura::game::TimingPoint& oldInitialTimingPoint,
+    float newBpm,
+    int   newOffsetMs)
+    : m_oldInfoBpm(oldInfoBpm)
+    , m_oldOffsetMs(oldOffsetMs)
+    , m_hadInitialTimingPoint(hadInitialTimingPoint)
+    , m_oldInitialTimingPoint(oldInitialTimingPoint)
+    , m_newBpm(newBpm)
+    , m_newOffsetMs(newOffsetMs)
+{
+}
+
+void ApplyDetectedTempoCommand::Execute(EditorCore& core)
+{
+    core.RawApplyInitialTempo(m_newBpm, m_newOffsetMs);
+}
+
+void ApplyDetectedTempoCommand::Undo(EditorCore& core)
+{
+    core.RawRestoreInitialTempo(m_oldInfoBpm, m_oldOffsetMs,
+                                m_hadInitialTimingPoint, m_oldInitialTimingPoint);
+}
+
+std::string ApplyDetectedTempoCommand::GetDescription() const
+{
+    return "智能测速应用 (BPM " + std::to_string(static_cast<int>(m_newBpm + 0.5f))
+         + ", Offset " + std::to_string(m_newOffsetMs) + "ms)";
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
 // CommandHistory
 // ═════════════════════════════════════════════════════════════════════════════
 

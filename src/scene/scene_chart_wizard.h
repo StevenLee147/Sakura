@@ -5,12 +5,14 @@
 
 #include "scene.h"
 #include "scene_manager.h"
+#include "audio/tempo_detector.h"
 #include "core/renderer.h"
 #include "core/resource_manager.h"
 #include "ui/button.h"
 #include "ui/input_field.h"
 
 #include <array>
+#include <cstdint>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -67,6 +69,14 @@ private:
     std::unique_ptr<sakura::ui::Button> m_btnCancel;         // 取消
     std::array<std::unique_ptr<sakura::ui::Button>, 3> m_btnPickResource; // 选择音乐/封面/背景
 
+    static constexpr int MAX_TEMPO_CANDIDATES = 3;
+    std::array<std::unique_ptr<sakura::ui::Button>, MAX_TEMPO_CANDIDATES> m_btnTempoCandidates;
+    std::vector<sakura::audio::TempoCandidate> m_tempoCandidates;
+    int         m_selectedTempoCandidate = -1;
+    bool        m_tempoAnalyzing         = false;
+    std::string m_tempoStatusText;
+    std::string m_lastAnalyzedAudioPath;
+
     // ── 状态 ──────────────────────────────────────────────────────────────────
     std::string m_errorMsg;    // 显示验证错误
     float       m_errorTimer = 0.0f;
@@ -105,6 +115,10 @@ private:
     void QueueResourceFileError(const std::string& errorMsg);
     void ApplyPendingDialogResults();
     bool ImportExternalChartFile(const std::string& filePath);
+    void StartAsyncTempoAnalysis(const std::string& audioPath);
+    void PollTempoAnalysisResult();
+    void ApplyTempoCandidate(int index);
+    void RebuildTempoCandidateButtons();
 
     struct PendingDialogResult
     {
@@ -115,6 +129,16 @@ private:
     };
     struct DialogMailbox { std::mutex mutex; std::vector<PendingDialogResult> results; };
     std::shared_ptr<DialogMailbox> m_mailbox = std::make_shared<DialogMailbox>();
+
+    struct TempoAnalysisMailbox
+    {
+        std::mutex                          mutex;
+        std::uint64_t                       latestRequestId = 0;
+        bool                                hasResult       = false;
+        std::uint64_t                       resultRequestId = 0;
+        sakura::audio::TempoDetectionResult result;
+    };
+    std::shared_ptr<TempoAnalysisMailbox> m_tempoMailbox = std::make_shared<TempoAnalysisMailbox>();
 };
 
 } // namespace sakura::scene

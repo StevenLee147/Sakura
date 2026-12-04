@@ -16,7 +16,7 @@
 //
 //   CommandHistory            管理 undo/redo 双端队列，最大保留 200 步
 
-#include "game/note.h"
+#include "game/chart.h"
 
 #include <string>
 #include <vector>
@@ -236,6 +236,87 @@ public:
 private:
     int m_oldOffsetMs = 0;
     int m_newOffsetMs = 0;
+};
+
+// ─────────────────────────────────────────────────────────────────────────────
+// AddBookmarkCommand — 添加段落书签旗标 (v4.8.0)
+// ─────────────────────────────────────────────────────────────────────────────
+class AddBookmarkCommand final : public EditorCommand
+{
+public:
+    explicit AddBookmarkCommand(const sakura::game::ChartBookmark& bookmark);
+
+    void Execute(EditorCore& core) override;
+    void Undo   (EditorCore& core) override;
+    std::string GetDescription() const override;
+
+private:
+    sakura::game::ChartBookmark m_bookmark;
+    int m_insertedIndex = -1;
+};
+
+// ─────────────────────────────────────────────────────────────────────────────
+// ModifyBookmarkCommand — 修改段落书签旗标 (v4.8.0)
+// ─────────────────────────────────────────────────────────────────────────────
+class ModifyBookmarkCommand final : public EditorCommand
+{
+public:
+    ModifyBookmarkCommand(int index,
+                          const sakura::game::ChartBookmark& oldBookmark,
+                          const sakura::game::ChartBookmark& newBookmark);
+
+    void Execute(EditorCore& core) override;
+    void Undo   (EditorCore& core) override;
+    std::string GetDescription() const override;
+
+private:
+    int                         m_index        = 0;
+    int                         m_appliedIndex = -1;
+    sakura::game::ChartBookmark m_oldBookmark;
+    sakura::game::ChartBookmark m_newBookmark;
+};
+
+// ─────────────────────────────────────────────────────────────────────────────
+// RemoveBookmarkCommand — 删除段落书签旗标 (v4.8.0)
+// ─────────────────────────────────────────────────────────────────────────────
+class RemoveBookmarkCommand final : public EditorCommand
+{
+public:
+    RemoveBookmarkCommand(int index, const sakura::game::ChartBookmark& savedBookmark);
+
+    void Execute(EditorCore& core) override;
+    void Undo   (EditorCore& core) override;
+    std::string GetDescription() const override;
+
+private:
+    int                         m_originalIndex = 0;
+    sakura::game::ChartBookmark m_savedBookmark;
+};
+
+// ─────────────────────────────────────────────────────────────────────────────
+// ApplyDetectedTempoCommand — 智能测速结果更新初始 TimingPoint 与 ChartInfo (v4.8.0)
+// ─────────────────────────────────────────────────────────────────────────────
+class ApplyDetectedTempoCommand final : public EditorCommand
+{
+public:
+    ApplyDetectedTempoCommand(float oldInfoBpm,
+                              int   oldOffsetMs,
+                              bool  hadInitialTimingPoint,
+                              const sakura::game::TimingPoint& oldInitialTimingPoint,
+                              float newBpm,
+                              int   newOffsetMs);
+
+    void Execute(EditorCore& core) override;
+    void Undo   (EditorCore& core) override;
+    std::string GetDescription() const override;
+
+private:
+    float                     m_oldInfoBpm            = 120.0f;
+    int                       m_oldOffsetMs           = 0;
+    bool                      m_hadInitialTimingPoint = true;
+    sakura::game::TimingPoint m_oldInitialTimingPoint{};
+    float                     m_newBpm                = 120.0f;
+    int                       m_newOffsetMs           = 0;
 };
 
 // ─────────────────────────────────────────────────────────────────────────────

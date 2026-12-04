@@ -51,6 +51,14 @@ struct LyricLine
     std::string subText;       // 副行译文/注音（可选）
 };
 
+// ChartBookmark — 制谱工坊段落书签旗标 (v4.8.0，不影响谱面竞技哈希)
+struct ChartBookmark
+{
+    int          timeMs     = 0;
+    std::string  label;
+    std::uint8_t colorIndex = 0;
+};
+
 // ── 难度信息 ──────────────────────────────────────────────────────────────────
 
 struct DifficultyInfo
@@ -99,8 +107,9 @@ struct ChartData
     std::vector<SVPoint>      svPoints;       // SV 变化点列表（按 time 升序）
     std::vector<KeyboardNote> keyboardNotes;  // 键盘端音符（按 time 升序）
     std::vector<MouseNote>    mouseNotes;     // 鼠标端音符（按 time 升序）
-    std::vector<StageEvent>   stageEvents;    // 舞台演出事件列表 (Chart v4)
-    std::vector<LyricLine>    lyrics;         // 时间轴双语歌词列表 (Chart v4)
+    std::vector<StageEvent>    stageEvents;    // 舞台演出事件列表 (Chart v4)
+    std::vector<LyricLine>     lyrics;         // 时间轴双语歌词列表 (Chart v4)
+    std::vector<ChartBookmark> bookmarks;      // 编辑器段落书签列表 (v4.8.0)
 };
 
 // ── 游戏结果 ──────────────────────────────────────────────────────────────────

@@ -229,6 +229,8 @@ std::optional<ChartData> ChartLoader::LoadChartData(const std::string& chartJson
         return std::nullopt;
     if (j.contains("lyrics") && (!j["lyrics"].is_array() || j["lyrics"].size() > 5000))
         return std::nullopt;
+    if (j.contains("bookmarks") && (!j["bookmarks"].is_array() || j["bookmarks"].size() > 5000))
+        return std::nullopt;
     ChartData data;
     int version = SafeGet<int>(j, "version", 1);
     if (version < 1 || version > 4)
@@ -377,6 +379,36 @@ std::optional<ChartData> ChartLoader::LoadChartData(const std::string& chartJson
         }
     }
 
+    // ── 段落书签 (v4.8.0，可选，不影响竞技哈希) ───────────────────────────────
+
+    if (j.contains("bookmarks") && j["bookmarks"].is_array())
+    {
+        for (const auto& bm : j["bookmarks"])
+        {
+            if (!bm.is_object()) return std::nullopt;
+            ChartBookmark bookmark;
+            if (bm.contains("timeMs") && !bm["timeMs"].is_null())
+                bookmark.timeMs = SafeGet<int>(bm, "timeMs", 0);
+            else if (bm.contains("time_ms") && !bm["time_ms"].is_null())
+                bookmark.timeMs = SafeGet<int>(bm, "time_ms", 0);
+            else
+                bookmark.timeMs = SafeGet<int>(bm, "time", 0);
+
+            bookmark.label = SafeGet<std::string>(bm, "label", "");
+
+            int rawColor = 0;
+            if (bm.contains("colorIndex") && !bm["colorIndex"].is_null())
+                rawColor = SafeGet<int>(bm, "colorIndex", 0);
+            else if (bm.contains("color_index") && !bm["color_index"].is_null())
+                rawColor = SafeGet<int>(bm, "color_index", 0);
+            else
+                rawColor = SafeGet<int>(bm, "color", 0);
+            bookmark.colorIndex = static_cast<std::uint8_t>(std::clamp(rawColor, 0, 255));
+
+            data.bookmarks.push_back(std::move(bookmark));
+        }
+    }
+
     // ── 按时间排序 ────────────────────────────────────────────────────────────
 
     std::stable_sort(data.timingPoints.begin(), data.timingPoints.end(),
@@ -396,6 +428,9 @@ std::optional<ChartData> ChartLoader::LoadChartData(const std::string& chartJson
 
     std::stable_sort(data.lyrics.begin(), data.lyrics.end(),
               [](const LyricLine& a, const LyricLine& b) { return a.time < b.time; });
+
+    std::stable_sort(data.bookmarks.begin(), data.bookmarks.end(),
+              [](const ChartBookmark& a, const ChartBookmark& b) { return a.timeMs < b.timeMs; });
 
     LOG_INFO("加载谱面数据成功: 键盘音符={}, 鼠标音符={}, 时间点={}, SV点={}, 舞台事件={}, 歌词={}",
              data.keyboardNotes.size(),
@@ -506,6 +541,13 @@ bool ChartLoader::ValidateChartData(const ChartData& data) const
         if (line.time < previous || line.time < 0 || line.time > maxTime ||
             line.endTime < line.time || line.endTime > maxTime + 60000) return false;
         previous = line.time;
+    }
+    if (data.bookmarks.size() > 5000) return false;
+    previous = -1;
+    for (const auto& bm : data.bookmarks)
+    {
+        if (bm.timeMs < previous || bm.timeMs < 0 || bm.timeMs > maxTime) return false;
+        previous = bm.timeMs;
     }
     return true;
 }
