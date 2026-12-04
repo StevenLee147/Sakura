@@ -340,16 +340,15 @@ void SceneEditor::OnExit()
 
 void SceneEditor::SetupToolbar()
 {
-    constexpr sakura::core::NormRect kPlaceholder{ 0.0f, 0.005f, 0.06f, 0.038f };
-    constexpr float kFont  = 0.0145f;
-    constexpr float kRadii = 0.007f;
-
     auto initBtn = [this](const char* text,
                           sakura::ui::IconId icon,
                           float iconRatio,
                           sakura::ui::ButtonVariant variant,
                           std::function<void()> onClick)
     {
+        constexpr sakura::core::NormRect kPlaceholder{ 0.0f, 0.005f, 0.06f, 0.038f };
+        constexpr float kFont  = 0.0145f;
+        constexpr float kRadii = 0.007f;
         auto btn = std::make_unique<sakura::ui::Button>(kPlaceholder, text, m_fontUI, kFont, kRadii);
         if (icon != sakura::ui::IconId::None)
             btn->SetIcon(icon, iconRatio);
@@ -1409,7 +1408,6 @@ void SceneEditor::RenderPropertyPanel(sakura::core::Renderer& renderer)
     renderer.PushClipRect(lowerCenterCard);
     {
         constexpr float centerX = 0.585f;
-        constexpr float innerX  = 0.434f;
         constexpr float innerW  = 0.302f;
 
         sakura::ui::VisualStyle::DrawTextEllipsis(renderer, m_fontSmall,
