@@ -5,6 +5,7 @@
 #include "utils/easing.h"
 
 #include "audio/audio_manager.h"
+#include "ui/ui_icon.h"
 #include "ui/visual_style.h"
 
 #include <algorithm>
@@ -348,15 +349,33 @@ void TextInput::Render(sakura::core::Renderer& renderer)
         : m_text.substr(safeCursorByte);
 
     const float padX = m_bounds.width * 0.03f;
+    float leadingReserve = 0.0f;
+    if (m_leadingIcon != IconId::None)
+    {
+        const auto iconSq = UIIcon::ComputeSquareDestRect(renderer, m_bounds, 0.50f);
+        const sakura::core::NormRect iconSlot{
+            m_bounds.x + padX,
+            iconSq.y,
+            iconSq.width,
+            iconSq.height
+        };
+        const sakura::core::Color iconTint = m_isFocused
+            ? m_focusBorderColor
+            : sakura::core::Color{ m_placeholderColor.r, m_placeholderColor.g, m_placeholderColor.b, 215 };
+        UIIcon::Draw(renderer, m_leadingIcon, iconSlot, iconTint, 1.0f);
+        leadingReserve = iconSq.width + std::max(0.005f, m_bounds.height * 0.16f);
+    }
+
+    const float textStartPad = padX + leadingReserve;
     const float toggleReserve = m_passwordMode ? (std::min(0.042f, m_bounds.width * 0.18f) + 0.006f) : 0.0f;
-    float textX = m_bounds.x + padX;
+    float textX = m_bounds.x + textStartPad;
     float textY = m_bounds.y + (m_bounds.height - renderer.MeasureText(m_fontHandle, "Ag", m_normFontSize).height) * 0.5f;
     const float beforeW = (m_fontHandle != 0) ? renderer.MeasureTextWidth(m_fontHandle, displayBefore, m_normFontSize) : 0.0f;
     const float compW   = (!m_compositionText.empty() && m_fontHandle != 0)
         ? renderer.MeasureTextWidth(m_fontHandle, m_compositionText, m_normFontSize)
         : 0.0f;
     const float cursorWidth = beforeW + compW;
-    const float available = std::max(0.01f, m_bounds.width - padX * 2.0f - toggleReserve);
+    const float available = std::max(0.01f, m_bounds.width - textStartPad - padX - toggleReserve);
     m_scrollOffset = std::clamp(m_scrollOffset, std::max(0.0f, cursorWidth - available + 0.003f), cursorWidth);
 
     const int screenW = std::max(1, renderer.GetScreenWidth());
@@ -371,7 +390,7 @@ void TextInput::Render(sakura::core::Renderer& renderer)
                 std::max(1, static_cast<int>(std::lround(m_bounds.width * static_cast<float>(screenW)))),
                 std::max(1, static_cast<int>(std::lround(m_bounds.height * static_cast<float>(screenH))))
             };
-            const float caretNormInBox = std::clamp(padX - m_scrollOffset + cursorWidth, 0.0f, m_bounds.width);
+            const float caretNormInBox = std::clamp(textStartPad - m_scrollOffset + cursorWidth, 0.0f, m_bounds.width);
             const int cursorPx = static_cast<int>(std::lround(caretNormInBox * static_cast<float>(screenW)));
             SDL_SetTextInputArea(win, &imeRect, cursorPx);
         }
@@ -440,12 +459,13 @@ void TextInput::Render(sakura::core::Renderer& renderer)
         VisualStyle::DrawBadgePill(
             renderer,
             toggleRect,
-            m_passwordRevealed ? "隐" : "显",
+            "",
             m_fontHandle,
             m_normFontSize * 0.68f,
             m_passwordRevealed ? sakura::core::Color{ 72, 46, 84, 215 } : sakura::core::Color{ 26, 32, 56, 200 },
             m_passwordRevealed ? sakura::core::Color{ 250, 216, 157, 185 } : sakura::core::Color{ 166, 176, 214, 95 },
-            m_passwordRevealed ? sakura::core::Color{ 250, 216, 157, 255 } : sakura::core::Color{ 208, 214, 236, 235 });
+            m_passwordRevealed ? sakura::core::Color{ 250, 216, 157, 255 } : sakura::core::Color{ 208, 214, 236, 235 },
+            m_passwordRevealed ? IconId::EyeOff : IconId::Eye);
     }
 }
 

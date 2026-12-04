@@ -1,6 +1,7 @@
 // toast.cpp — Toast 通知 UI 组件实现
 
 #include "toast.h"
+#include "ui/ui_icon.h"
 #include "utils/easing.h"
 
 #include <algorithm>
@@ -67,17 +68,17 @@ sakura::core::Color ToastManager::GetIconColor(ToastType type)
     return { 200, 200, 200, 255 };
 }
 
-const char* ToastManager::GetTypeIcon(ToastType type)
+IconId ToastManager::GetTypeIconId(ToastType type)
 {
     switch (type)
     {
-        case ToastType::Info:    return "i";
-        case ToastType::Success: return "✓";
-        case ToastType::Achievement: return "★";
-        case ToastType::Warning: return "!";
-        case ToastType::Error:   return "✕";
+        case ToastType::Info:        return IconId::Info;
+        case ToastType::Success:     return IconId::Check;
+        case ToastType::Achievement: return IconId::Trophy;
+        case ToastType::Warning:     return IconId::Warning;
+        case ToastType::Error:       return IconId::Close;
     }
-    return "i";
+    return IconId::Info;
 }
 
 // ── Update ────────────────────────────────────────────────────────────────────
@@ -180,16 +181,17 @@ void ToastManager::Render(sakura::core::Renderer& renderer,
         const float badgeCY = toastY + TOAST_H * 0.5f;
         renderer.DrawCircleFilled(badgeCX, badgeCY, 0.013f, { iconColor.r, iconColor.g, iconColor.b, static_cast<uint8_t>(38 * slideX) }, 24);
 
-        // 图标与消息文字垂直居中
+        const sakura::core::NormRect badgeSlot{
+            badgeCX - 0.013f,
+            badgeCY - 0.013f,
+            0.026f,
+            0.026f
+        };
+        UIIcon::Draw(renderer, GetTypeIconId(t.data.type), badgeSlot, iconColor, 0.64f);
+
+        // 消息文字垂直居中
         if (fontHandle != 0)
         {
-            const char* icon = GetTypeIcon(t.data.type);
-            const float iconH = renderer.MeasureText(fontHandle, icon, normFontSize * 1.05f).height;
-            renderer.DrawText(fontHandle, icon,
-                              badgeCX, badgeCY - iconH * 0.5f, normFontSize * 1.05f,
-                              iconColor,
-                              sakura::core::TextAlign::Center);
-
             sakura::core::Color textColor = { 246, 243, 252,
                 static_cast<uint8_t>(245 * slideX) };
             const float msgH = renderer.MeasureText(fontHandle, t.data.message, normFontSize).height;

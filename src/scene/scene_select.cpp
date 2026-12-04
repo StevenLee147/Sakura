@@ -19,6 +19,7 @@
 #include "game/pp_calculator.h"
 #include "game/replay.h"
 #include "data/database.h"
+#include "ui/ui_icon.h"
 #include "ui/visual_style.h"
 #include "ui/toast.h"
 #include "utils/archive.h"
@@ -497,12 +498,15 @@ void SceneSelect::RefreshFilterButtons() {
 
     if (m_collectionFilter == 0) {
         m_buttons[0]->SetText("曲单:全部");
+        m_buttons[0]->SetIcon(IconId::None);
         m_buttons[0]->SetFontSize(0.0155f);
     } else if (m_collectionFilter == 1) {
-        m_buttons[0]->SetText("收藏夹 ♥");
+        m_buttons[0]->SetText("收藏夹");
+        m_buttons[0]->SetIcon(IconId::StarFilled);
         m_buttons[0]->SetFontSize(0.0155f);
     } else {
         m_buttons[0]->SetText(m_collections[static_cast<size_t>(m_collectionFilter - 2)].name);
+        m_buttons[0]->SetIcon(IconId::None);
         m_buttons[0]->SetFontSize(0.0145f);
     }
     VisualStyle::ApplyButton(m_buttons[0].get(),
@@ -528,8 +532,9 @@ void SceneSelect::RefreshFilterButtons() {
         : ("Lv." + FormatDifficultyLevel(m_filterMinLevel) + "~" + FormatDifficultyLevel(m_filterMaxLevel)));
     VisualStyle::ApplyButton(m_buttons[3].get(), !fullRange ? ButtonVariant::Primary : ButtonVariant::Secondary);
 
-    static constexpr const char* kLampLabels[5] = { "通关灯", "未游", "CLR+", "FC+", "✦ AP" };
+    static constexpr const char* kLampLabels[5] = { "通关灯", "未游", "CLR+", "FC+", "AP" };
     m_buttons[4]->SetText(kLampLabels[static_cast<int>(m_lampFilter)]);
+    m_buttons[4]->SetIcon(m_lampFilter == SelectLampFilter::AllPerfectOnly ? IconId::Sparkle : IconId::None);
     VisualStyle::ApplyButton(m_buttons[4].get(),
                              m_lampFilter != SelectLampFilter::All ? ButtonVariant::Accent : ButtonVariant::Secondary);
 
@@ -573,6 +578,7 @@ void SceneSelect::RefreshModsButtonLabel() {
     if (!m_modsButton) return;
     if (m_options.modFlags == 0u) {
         m_modsButton->SetText("模组 Mods [F4]");
+        m_modsButton->SetIcon(IconId::Controls);
         m_modsButton->SetFontSize(0.0158f);
         VisualStyle::ApplyButton(m_modsButton.get(),
                                  m_modDrawerOpen ? ButtonVariant::Primary : ButtonVariant::Secondary);
@@ -582,13 +588,14 @@ void SceneSelect::RefreshModsButtonLabel() {
     const bool assisted     = (m_options.mode != PlayMode::Standard);
     const float effRate     = (m_options.mode == PlayMode::Standard) ? 1.0f : m_options.rate;
     const auto elig         = QueryModEligibility(m_options.modFlags, effRate, assisted, false);
-    std::string rankTag     = " · ★Ranked";
+    std::string rankTag     = " · Ranked";
     if (!IsRankedEligibleVal(elig)) {
         rankTag = " · 练习";
     } else if (HasRandomBadgeVal(elig) || HasMod(m_options.modFlags, ModFlags::Random)) {
         rankTag = " · Ranked[RD]";
     }
     m_modsButton->SetText("Mods: " + badge + rankTag);
+    m_modsButton->SetIcon(IconId::Sparkle);
     m_modsButton->SetFontSize(0.0142f);
     VisualStyle::ApplyButton(m_modsButton.get(), ButtonVariant::Accent);
 }
@@ -662,7 +669,7 @@ void SceneSelect::BuildModDrawerControls() {
     // Column 1: 谱面变换 (Mirror vs Random mutually exclusive)
     auto mrBtn = Button(
         { 0.212f, 0.354f, 0.168f, 0.062f },
-        hasMR ? "✓ Mirror 镜像 [MR]" : "Mirror 镜像 [MR]",
+        "Mirror 镜像 [MR]",
         [this] {
             if (HasMod(m_options.modFlags, ModFlags::Mirror)) {
                 m_options.modFlags &= ~ModBit(ModFlags::Mirror);
@@ -674,12 +681,13 @@ void SceneSelect::BuildModDrawerControls() {
             RefreshStartButtonLabel();
         },
         hasMR, 0.0150f);
+    mrBtn->SetIcon(hasMR ? IconId::Check : IconId::None);
     if (hasMR) VisualStyle::ApplyButton(mrBtn.get(), ButtonVariant::Accent);
     m_modDrawerButtons.push_back(std::move(mrBtn));
 
     auto rdBtn = Button(
         { 0.212f, 0.448f, 0.168f, 0.062f },
-        fixedLanes ? "Random 随机 4K [锁定]" : (hasRD ? "✓ Random 随机 4K [RD]" : "Random 随机 4K [RD]"),
+        fixedLanes ? "Random 随机 4K [锁定]" : "Random 随机 4K [RD]",
         [this] {
             if (IsFixedLaneModContext()) {
                 ToastManager::Instance().Show("今日课题与赛季排位锁定固定 4K 轨序，不可启用 Random [RD]", ToastType::Warning, 2.8f);
@@ -699,6 +707,7 @@ void SceneSelect::BuildModDrawerControls() {
             RefreshStartButtonLabel();
         },
         hasRD, 0.0145f);
+    rdBtn->SetIcon(fixedLanes ? IconId::Lock : (hasRD ? IconId::Check : IconId::None));
     if (hasRD) VisualStyle::ApplyButton(rdBtn.get(), ButtonVariant::Accent);
     m_modDrawerButtons.push_back(std::move(rdBtn));
 
@@ -721,32 +730,34 @@ void SceneSelect::BuildModDrawerControls() {
     // Column 2: 视觉读谱 (Hidden & FadeIn independent)
     auto hdBtn = Button(
         { 0.416f, 0.354f, 0.168f, 0.062f },
-        hasHD ? "✓ Hidden 下隐 [HD]" : "Hidden 下隐 [HD]",
+        "Hidden 下隐 [HD]",
         [this] {
             m_options.modFlags ^= ModBit(ModFlags::Hidden);
             SyncModFlags(true);
             RefreshStartButtonLabel();
         },
         hasHD, 0.0150f);
+    hdBtn->SetIcon(hasHD ? IconId::Check : IconId::None);
     if (hasHD) VisualStyle::ApplyButton(hdBtn.get(), ButtonVariant::Accent);
     m_modDrawerButtons.push_back(std::move(hdBtn));
 
     auto fiBtn = Button(
         { 0.416f, 0.448f, 0.168f, 0.062f },
-        hasFI ? "✓ FadeIn 上隐 [FI]" : "FadeIn 上隐 [FI]",
+        "FadeIn 上隐 [FI]",
         [this] {
             m_options.modFlags ^= ModBit(ModFlags::FadeIn);
             SyncModFlags(true);
             RefreshStartButtonLabel();
         },
         hasFI, 0.0150f);
+    fiBtn->SetIcon(hasFI ? IconId::Check : IconId::None);
     if (hasFI) VisualStyle::ApplyButton(fiBtn.get(), ButtonVariant::Accent);
     m_modDrawerButtons.push_back(std::move(fiBtn));
 
     // Column 3: 严苛试炼 (SuddenDeath vs AllPerfectTrial mutually exclusive + AP auto retry)
     auto sdBtn = Button(
         { 0.620f, 0.354f, 0.168f, 0.062f },
-        hasSD ? "✓ Sudden Death 暴死 [SD]" : "Sudden Death 暴死 [SD]",
+        "Sudden Death 暴死 [SD]",
         [this] {
             if (HasMod(m_options.modFlags, ModFlags::SuddenDeath)) {
                 m_options.modFlags &= ~ModBit(ModFlags::SuddenDeath);
@@ -758,12 +769,13 @@ void SceneSelect::BuildModDrawerControls() {
             RefreshStartButtonLabel();
         },
         hasSD, 0.0142f);
+    sdBtn->SetIcon(hasSD ? IconId::Check : IconId::None);
     if (hasSD) VisualStyle::ApplyButton(sdBtn.get(), ButtonVariant::Accent);
     m_modDrawerButtons.push_back(std::move(sdBtn));
 
     auto apBtn = Button(
         { 0.620f, 0.448f, 0.168f, 0.062f },
-        hasAP ? "✓ All Perfect 试炼 [AP]" : "All Perfect 试炼 [AP]",
+        "All Perfect 试炼 [AP]",
         [this] {
             if (HasMod(m_options.modFlags, ModFlags::AllPerfectTrial)) {
                 m_options.modFlags &= ~ModBit(ModFlags::AllPerfectTrial);
@@ -775,6 +787,7 @@ void SceneSelect::BuildModDrawerControls() {
             RefreshStartButtonLabel();
         },
         hasAP, 0.0142f);
+    apBtn->SetIcon(hasAP ? IconId::Check : IconId::None);
     if (hasAP) VisualStyle::ApplyButton(apBtn.get(), ButtonVariant::Accent);
     m_modDrawerButtons.push_back(std::move(apBtn));
 
@@ -801,20 +814,21 @@ void SceneSelect::BuildModDrawerControls() {
 void SceneSelect::RefreshStartButtonLabel() {
     RefreshModsButtonLabel();
     if (!m_startButton) return;
+    m_startButton->SetIcon(IconId::Play);
     m_startButton->SetEnabled(m_selected >= 0);
     if (m_selected < 0) {
-        m_startButton->SetText("开始演奏   →");
+        m_startButton->SetText("开始演奏");
         return;
     }
     const bool asDaily = (m_options.mode == PlayMode::Standard && m_playAsDaily && IsSelectedMatchingDaily());
     if (asDaily) {
-        m_startButton->SetText("开始今日课题挑战   →");
+        m_startButton->SetText("开始今日课题挑战");
     } else if (m_options.mode == PlayMode::Practice) {
-        m_startButton->SetText("开始区间练习 (" + Number(m_options.rate, 2) + "x)   →");
+        m_startButton->SetText("开始区间练习 (" + Number(m_options.rate, 2) + "x)");
     } else if (m_options.mode == PlayMode::AutoPlay) {
-        m_startButton->SetText("开始自动演示 (" + Number(m_options.rate, 2) + "x)   →");
+        m_startButton->SetText("开始自动演示 (" + Number(m_options.rate, 2) + "x)");
     } else {
-        m_startButton->SetText("开始演奏   →");
+        m_startButton->SetText("开始演奏");
     }
 }
 
@@ -902,7 +916,7 @@ void SceneSelect::RefreshLocalReplays() {
             sub = std::string(GradeLabel(m_best->grade)) + "  " + std::to_string(m_best->score)
                 + "  ·  " + Number(m_best->accuracy, 2) + "%  ·  " + std::to_string(m_best->maxCombo) + "x";
         }
-        m_localReplays.push_back({ "★ 个人最佳 PB 回放", sub, pbPath, true });
+        m_localReplays.push_back({ "个人最佳 PB 回放", sub, pbPath, true });
     }
 
     for (size_t idx = 0; idx < m_localScores.size(); ++idx) {
@@ -1003,6 +1017,7 @@ void SceneSelect::OnEnter() {
     const auto& tc = m_layout.rightTabContent;
 
     m_search = std::make_unique<TextInput>(SubRect(fb, 0.008f, 0.08f, 0.214f, 0.84f), m_font, 0.0175f);
+    m_search->SetLeadingIcon(IconId::Search);
     m_search->SetPlaceholder("搜索曲名/曲师/标签 (Ctrl+F)");
     m_search->SetOnChange([this](const std::string&) { Filter(); PersistSelectContext(false); });
 
@@ -1108,8 +1123,10 @@ void SceneSelect::OnEnter() {
 
     m_modsButton = Button(SubRect(m_layout.startButtonArea, 0.0f, 0.06f, 0.395f, 0.88f),
                           "模组 Mods [F4]", [this] { ToggleModDrawer(); }, false, 0.0158f);
+    m_modsButton->SetIcon(IconId::Controls);
     m_startButton = Button(SubRect(m_layout.startButtonArea, 0.415f, 0.06f, 0.585f, 0.88f),
-                           "开始演奏   →", [this] { Start(m_options.mode); }, true, 0.020f);
+                           "开始演奏", [this] { Start(m_options.mode); }, true, 0.020f);
+    m_startButton->SetIcon(IconId::Play);
     RefreshModsButtonLabel();
 
     m_particles.Clear();
@@ -1639,7 +1656,8 @@ void SceneSelect::BuildDetail() {
     }
     const bool isFav = m_favorites.contains(c.id);
     auto favBtn = Button(SubRect(ds, 0.815f, 0.08f, 0.185f, 0.84f),
-                         isFav ? "★ 已收藏" : "☆ 收藏", [this] { Favorite(); }, isFav, 0.0155f);
+                         isFav ? "已收藏" : "收藏", [this] { Favorite(); }, isFav, 0.0155f);
+    favBtn->SetIcon(isFav ? IconId::StarFilled : IconId::StarOutline);
     if (isFav) VisualStyle::ApplyButton(favBtn.get(), ButtonVariant::Accent);
     m_detailButtons.push_back(std::move(favBtn));
 
@@ -1827,6 +1845,16 @@ void SceneSelect::FavoriteById(const std::string& chartId) {
     if (m_favorites.contains(chartId)) m_favorites.erase(chartId);
     else m_favorites.insert(chartId);
     Config::GetInstance().Set("library.favorites", std::vector<std::string>(m_favorites.begin(), m_favorites.end()));
+    if (m_selected >= 0 && m_selected < static_cast<int>(m_charts.size()) && m_charts[m_selected].id == chartId) {
+        const bool nowFav = m_favorites.contains(chartId);
+        for (auto& b : m_detailButtons) {
+            if (b && (b->GetIcon() == IconId::StarFilled || b->GetIcon() == IconId::StarOutline)) {
+                b->SetIcon(nowFav ? IconId::StarFilled : IconId::StarOutline);
+                b->SetText(nowFav ? "已收藏" : "收藏");
+                VisualStyle::ApplyButton(b.get(), nowFav ? ButtonVariant::Accent : ButtonVariant::Secondary);
+            }
+        }
+    }
     m_rebuild = true;
     Filter();
 }
@@ -2291,17 +2319,16 @@ void SceneSelect::OnRender(Renderer& r) {
                 r.DrawRoundedGradientRect(thumbRect, 0.007f,
                                           selected ? Color{ 98, 58, 86, 235 } : Color{ 32, 38, 66, 220 },
                                           { 24, 30, 54, 220 }, { 18, 22, 42, 230 }, { 48, 38, 68, 225 }, 6, true);
-                r.DrawText(m_font, selected ? "▶" : "♪",
-                           thumbRect.x + thumbRect.width * 0.5f, thumbRect.y + thumbRect.height * 0.24f,
-                           0.020f, selected ? gold : dim, TextAlign::Center);
+                UIIcon::Draw(r, selected ? IconId::Play : IconId::MusicNote,
+                             thumbRect, selected ? gold : dim, 0.48f);
             }
 
             // Favorite star toggle
             const bool fav = m_favorites.contains(c.id);
             const NormRect starRect{ thumbRect.x + thumbRect.width + 0.006f, y + 0.011f, 0.022f, 0.026f };
             const bool starHover = hovered && HitNormRect(starRect, mx, my);
-            r.DrawText(m_font, fav ? "★" : "☆", starRect.x + starRect.width * 0.5f, starRect.y + 0.002f,
-                       0.0185f, starHover ? gold : (fav ? pink : dim), TextAlign::Center);
+            UIIcon::Draw(r, fav ? IconId::StarFilled : IconId::StarOutline,
+                         starRect, starHover ? gold : (fav ? pink : dim), 0.80f);
 
             int dispDiffIdx = static_cast<int>(c.difficulties.size()) - 1;
             if (selected) {
@@ -2323,13 +2350,15 @@ void SceneSelect::OnRender(Renderer& r) {
             const auto lampIt     = m_chartLamps.find(c.id);
             const SelectLamp lamp = (lampIt != m_chartLamps.end()) ? lampIt->second : SelectLamp::Unplayed;
             if (lamp != SelectLamp::Unplayed) {
-                const char* lampTxt = (lamp == SelectLamp::AllPerfect ? "✦ AP"
-                                     : (lamp == SelectLamp::FullCombo ? "★ FC" : "● CLR"));
+                const char* lampTxt = (lamp == SelectLamp::AllPerfect ? "AP"
+                                     : (lamp == SelectLamp::FullCombo ? "FC" : "CLR"));
+                const IconId lampIcon = (lamp == SelectLamp::AllPerfect ? IconId::Sparkle
+                                       : (lamp == SelectLamp::FullCombo ? IconId::StarFilled : IconId::OnlineDot));
                 const Color lampCol = (lamp == SelectLamp::AllPerfect ? cyan
                                      : (lamp == SelectLamp::FullCombo ? gold : mint));
                 VisualStyle::DrawBadgePill(
                     r, { cardRect.x + cardRect.width - 0.064f, y + 0.047f, 0.056f, 0.023f },
-                    lampTxt, m_font, 0.0118f, { 28, 34, 58, 218 }, lampCol, lampCol);
+                    lampTxt, m_font, 0.0118f, { 28, 34, 58, 218 }, lampCol, lampCol, lampIcon);
             } else {
                 r.DrawText(m_font, std::to_string(c.difficulties.size()) + " 谱面",
                            cardRect.x + cardRect.width - 0.010f, y + 0.050f, 0.0138f, dim, TextAlign::Right);
@@ -2422,8 +2451,16 @@ void SceneSelect::OnRender(Renderer& r) {
             const std::string dGoal = !m_dailyActiveSpec->goalText.empty()
                 ? m_dailyActiveSpec->goalText
                 : ("目标 " + std::to_string(m_dailyActiveSpec->targetScore));
-            VisualStyle::DrawTextFit(r, m_font, "✦ 今日课题 [" + m_dailyActiveSpec->dateUtc8 + "] · " + dGoal,
-                                     metaX, sb.y + sb.height * 0.84f, 0.0135f, metaW, gold);
+            const std::string dLine = "今日课题 [" + m_dailyActiveSpec->dateUtc8 + "] · " + dGoal;
+            const float dY     = sb.y + sb.height * 0.84f;
+            const float dSz    = 0.0135f;
+            const float dLineH = std::max(dSz, r.MeasureText(m_font, dLine, dSz).height);
+            const float dIconH = dSz * 1.15f;
+            const float dIconW = dIconH * invAspect;
+            UIIcon::Draw(r, IconId::Sparkle, { metaX, dY + (dLineH - dIconH) * 0.5f, dIconW, dIconH }, gold);
+            const float dAdv = dIconW + 0.004f;
+            VisualStyle::DrawTextFit(r, m_font, dLine,
+                                     metaX + dAdv, dY, dSz, std::max(0.04f, metaW - dAdv), gold);
         }
         PopRendererClip(r);
         r.DrawRoundedRectOutlineGradient(sbNorm, 0.013f, { 250, 216, 157, 140 }, { 164, 174, 214, 52 }, 0.0014f, 10);
@@ -2524,8 +2561,8 @@ void SceneSelect::OnRender(Renderer& r) {
                 const float infoX = gradeBox.x + gradeBox.width + pbCard.width * 0.030f;
                 r.DrawText(m_font, "个人最佳  " + std::to_string(m_best->score),
                            infoX, pbCard.y + pbCard.height * 0.14f, 0.0205f, white);
-                const std::string lampTag = m_best->isAllPerfect ? " · ✦ AP"
-                    : (m_best->isFullCombo ? " · ★ FC" : " · ● CLR");
+                const std::string lampTag = m_best->isAllPerfect ? " · AP"
+                    : (m_best->isFullCombo ? " · FC" : " · CLR");
                 VisualStyle::DrawTextFit(
                     r, m_font,
                     "准确率 " + Number(m_best->accuracy, 2) + "%   ·   连击 " + std::to_string(m_best->maxCombo) + "x" + lampTag,
@@ -2534,9 +2571,18 @@ void SceneSelect::OnRender(Renderer& r) {
                 r.DrawText(m_font, Number(static_cast<float>(ppVal), 1) + " PP",
                            pbCard.x + pbCard.width - 0.014f, pbCard.y + pbCard.height * 0.15f,
                            0.0195f, gold, TextAlign::Right);
-                r.DrawText(m_font, "Rating ★ " + PPCalculator::FormatRating(rtVal),
-                           pbCard.x + pbCard.width - 0.014f, pbCard.y + pbCard.height * 0.56f,
-                           0.0142f, pink, TextAlign::Right);
+                const std::string rtDisplay = "Rating " + PPCalculator::FormatRating(rtVal);
+                const float rtFontSz = 0.0142f;
+                const float rtRightX = pbCard.x + pbCard.width - 0.014f;
+                const float rtTextY  = pbCard.y + pbCard.height * 0.56f;
+                const auto  rtMeas   = r.MeasureText(m_font, rtDisplay, rtFontSz);
+                const float rtLineH  = std::max(rtFontSz, rtMeas.height);
+                const float rtIconH  = rtFontSz * 1.18f;
+                const float rtIconW  = rtIconH * invAspect;
+                r.DrawText(m_font, rtDisplay, rtRightX, rtTextY, rtFontSz, pink, TextAlign::Right);
+                UIIcon::Draw(r, IconId::StarFilled,
+                             { rtRightX - rtMeas.width - rtIconW - 0.004f, rtTextY + (rtLineH - rtIconH) * 0.5f, rtIconW, rtIconH },
+                             gold);
             } else {
                 r.DrawText(m_font, "个人最佳记录  —  尚未游玩该难度",
                            pbCard.x + 0.018f, pbCard.y + pbCard.height * 0.20f, 0.0190f, pink);
@@ -2736,9 +2782,20 @@ void SceneSelect::OnRender(Renderer& r) {
                                       item.isPersonalBest ? Color{ 58, 40, 74, 212 }
                                                           : (rHover ? Color{ 34, 42, 72, 208 } : Color{ 22, 28, 50, 188 }),
                                       true, 6);
+                    float itemTextX = rr.x + 0.010f;
+                    float itemTextW = std::max(0.04f, rr.width - 0.078f);
+                    if (item.isPersonalBest) {
+                        const float iconH = 0.018f;
+                        const float iconW = iconH * invAspect;
+                        UIIcon::Draw(r, IconId::StarFilled,
+                                     { itemTextX, ry + (kReplayRowHeight - iconH) * 0.5f, iconW, iconH }, gold);
+                        const float adv = iconW + 0.005f;
+                        itemTextX += adv;
+                        itemTextW = std::max(0.04f, itemTextW - adv);
+                    }
                     VisualStyle::DrawTextFit(r, m_font, item.title + "   " + item.subtitle,
-                                             rr.x + 0.010f, ry + 0.010f, 0.0142f,
-                                             std::max(0.04f, rr.width - 0.078f), item.isPersonalBest ? gold : white);
+                                             itemTextX, ry + 0.010f, 0.0142f,
+                                             itemTextW, item.isPersonalBest ? gold : white);
                     VisualStyle::DrawBadgePill(
                         r, { rr.x + rr.width - 0.060f, ry + 0.007f, 0.054f, kReplayRowHeight - 0.014f },
                         "播放", m_font, 0.0118f, { 44, 52, 84, 228 }, pink, white);
@@ -2778,24 +2835,28 @@ void SceneSelect::RenderModDrawer(Renderer& r) {
     const bool assisted = (m_options.mode != PlayMode::Standard);
     const float effRate = (m_options.mode == PlayMode::Standard) ? 1.0f : m_options.rate;
     const auto elig     = QueryModEligibility(m_options.modFlags, effRate, assisted, false);
-    std::string eligTxt = "原谱标准 · ★ Ranked";
+    std::string eligTxt = "原谱标准 · Ranked";
     Color eligCol       = mint;
+    IconId eligIcon     = IconId::StarFilled;
     if (m_options.modFlags != 0u) {
         if (!IsRankedEligibleVal(elig)) {
-            eligTxt = "练习/演示 · 不计排行";
-            eligCol = dim;
+            eligTxt  = "练习/演示 · 不计排行";
+            eligCol  = dim;
+            eligIcon = IconId::Info;
         } else if (HasRandomBadgeVal(elig) || HasMod(m_options.modFlags, ModFlags::Random)) {
-            eligTxt = "★ Ranked · 附 [RD] 铭牌";
-            eligCol = cyan;
+            eligTxt  = "Ranked · 附 [RD] 铭牌";
+            eligCol  = cyan;
+            eligIcon = IconId::StarFilled;
         } else {
-            eligTxt = "★ 100% Ranked 有效";
-            eligCol = mint;
+            eligTxt  = "100% Ranked 有效";
+            eligCol  = mint;
+            eligIcon = IconId::StarFilled;
         }
     }
     VisualStyle::DrawBadgePill(
         r, { 0.566f, 0.217f, 0.188f, 0.036f },
         eligTxt, m_font, 0.0132f,
-        { 26, 36, 56, 226 }, eligCol, eligCol);
+        { 26, 36, 56, 226 }, eligCol, eligCol, eligIcon);
 
     VisualStyle::DrawGildedDivider(r, 0.202f, 0.798f, 0.274f, 0.76f);
 
@@ -2867,10 +2928,22 @@ void SceneSelect::RenderModDrawer(Renderer& r) {
             { visX0, barY, visX1 - visX0, 0.016f },
             0.004f, cyan, gold, cyan, pink, 4, true);
     }
+    float visLblX = barX;
+    float visLblW = barW;
+    if (narrowWindow) {
+        const float invAspect = static_cast<float>(std::max(1, r.GetScreenHeight())) /
+                                static_cast<float>(std::max(1, r.GetScreenWidth()));
+        const float iconH = 0.0145f;
+        const float iconW = iconH * invAspect;
+        UIIcon::Draw(r, IconId::Sparkle, { barX, visPreview.y + 0.0135f, iconW, iconH }, gold);
+        const float adv = iconW + 0.0035f;
+        visLblX += adv;
+        visLblW = std::max(0.03f, barW - adv);
+    }
     VisualStyle::DrawTextFit(
         r, m_font,
-        narrowWindow ? "✦ 中段窄窗读谱已激活" : (hasHD ? "视野：上半程可见 → 下隐" : (hasFI ? "视野：上隐 → 下半程可见" : "视野：全轨道完整可见")),
-        barX, visPreview.y + 0.014f, 0.0122f, barW, narrowWindow ? gold : white);
+        narrowWindow ? "中段窄窗读谱已激活" : (hasHD ? "视野：上半程可见 → 下隐" : (hasFI ? "视野：上隐 → 下半程可见" : "视野：全轨道完整可见")),
+        visLblX, visPreview.y + 0.014f, 0.0122f, visLblW, narrowWindow ? gold : white);
 
     // Column 3 labels
     r.DrawText(m_font, "严苛试炼", col3.x + 0.012f, 0.299f, 0.0185f, pink);

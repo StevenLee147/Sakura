@@ -13,14 +13,18 @@ IMPORTANT: Does NOT touch chart *.json or music.* files so replay/chart hashes r
 
 from __future__ import annotations
 
+import io
 import math
+import struct
 from pathlib import Path
 import numpy as np
 from PIL import Image, ImageChops, ImageDraw, ImageEnhance, ImageFilter, ImageFont
 
 ROOT = Path(__file__).resolve().parents[1]
 PARTICLES_DIR = ROOT / "resources" / "images" / "particles"
-UI_DIR = ROOT / "resources" / "images" / "ui"
+IMAGES_DIR = ROOT / "resources" / "images"
+UI_DIR = IMAGES_DIR / "ui"
+UI_ICONS_DIR = UI_DIR / "icons"
 BG_DIR = ROOT / "resources" / "images" / "backgrounds"
 COVERS_DIR = ROOT / "resources" / "images" / "covers"
 CHARTS_DIR = ROOT / "resources" / "charts"
@@ -29,7 +33,7 @@ FONT_BOLD = ROOT / "resources" / "fonts" / "NotoSansSC-Bold.ttf"
 
 
 def ensure_dirs() -> None:
-    for d in (PARTICLES_DIR, UI_DIR, BG_DIR, COVERS_DIR):
+    for d in (IMAGES_DIR, PARTICLES_DIR, UI_DIR, UI_ICONS_DIR, BG_DIR, COVERS_DIR):
         d.mkdir(parents=True, exist_ok=True)
 
 
@@ -624,6 +628,1017 @@ def build_backgrounds_and_covers() -> None:
         art.convert("RGB").save(chart_folder / "cover.png", optimize=True)
 
 
+# ============================================================================
+# 4. Luminous Glass Desktop / Chart Icons & Multi-Frame ICO Pipeline (v4.2.0)
+# ============================================================================
+
+ICO_FRAME_SIZES: list[int] = [16, 20, 24, 32, 40, 48, 64, 128, 256]
+
+UI_ICON_SLUGS: list[str] = [
+    # Media & Transport
+    "play",
+    "pause",
+    "stop",
+    "replay",
+    "volume",
+    "music_note",
+    # Direction & Navigation
+    "back",
+    "forward",
+    "chevron_left",
+    "chevron_right",
+    "chevron_up",
+    "chevron_down",
+    "home",
+    "external",
+    # Status & Feedback
+    "check",
+    "close",
+    "warning",
+    "info",
+    "online_dot",
+    "offline_ring",
+    "sync_spin",
+    "doctor",
+    # Collection & Competitive
+    "star_filled",
+    "star_outline",
+    "sparkle",
+    "trophy",
+    "crown",
+    "rival_swords",
+    "dan_crest",
+    # Tools & System
+    "search",
+    "filter",
+    "sort",
+    "folder",
+    "download",
+    "upload",
+    "settings",
+    "display",
+    "controls",
+    "palette",
+    "data",
+    "eye",
+    "eye_off",
+    "lock",
+    "edit_pen",
+]
+
+
+def _alpha_over(dst: np.ndarray, src_rgb: np.ndarray, src_a: np.ndarray) -> np.ndarray:
+    """Straight-alpha Porter-Duff source-over composite in float32 [0..255] RGB & [0..1] A."""
+    sa = np.clip(src_a, 0.0, 1.0)[..., None]
+    da = dst[..., 3:4]
+    out_a = sa + da * (1.0 - sa)
+    safe_a = np.maximum(out_a, 1e-6)
+    out_rgb = (src_rgb * sa + dst[..., :3] * da * (1.0 - sa)) / safe_a
+    out_rgb = np.where(out_a > 1e-5, out_rgb, 0.0)
+    return np.concatenate([np.clip(out_rgb, 0.0, 255.0), out_a], axis=-1)
+
+
+def _encode_ico_dib_bgra(img: Image.Image) -> bytes:
+    """Encode < 256x256 RGBA frame as 32-bit BGRA BITMAPINFOHEADER + XOR + 1-bpp AND mask."""
+    rgba = np.asarray(img.convert("RGBA"), dtype=np.uint8)
+    h, w, _ = rgba.shape
+    if w != h or w >= 256:
+        raise ValueError(f"DIB ICO frame requires square size < 256, got {w}x{h}")
+
+    rgb_clean = np.where(rgba[..., 3:4] == 0, 0, rgba[..., :3])
+    bgra_bu = np.empty((h, w, 4), dtype=np.uint8)
+    bgra_bu[..., 0] = rgb_clean[::-1, :, 2]
+    bgra_bu[..., 1] = rgb_clean[::-1, :, 1]
+    bgra_bu[..., 2] = rgb_clean[::-1, :, 0]
+    bgra_bu[..., 3] = rgba[::-1, :, 3]
+    xor_bytes = bgra_bu.tobytes()
+
+    and_stride = ((w + 31) // 32) * 4
+    and_buf = np.zeros((h, and_stride), dtype=np.uint8)
+    trans_bu = rgba[::-1, :, 3] == 0
+    for x_idx in range(w):
+        byte_col = x_idx >> 3
+        bit_mask = 1 << (7 - (x_idx & 7))
+        and_buf[:, byte_col] |= np.where(trans_bu[:, x_idx], bit_mask, 0).astype(np.uint8)
+    and_bytes = and_buf.tobytes()
+
+    bmi_header = struct.pack(
+        "<IiiHHIIiiII",
+        40,
+        w,
+        h * 2,
+        1,
+        32,
+        0,
+        len(xor_bytes) + len(and_bytes),
+        0,
+        0,
+        0,
+        0,
+    )
+    return bmi_header + xor_bytes + and_bytes
+
+
+def _pack_multi_frame_ico(frames: list[tuple[int, Image.Image]], out_path: Path) -> None:
+    """Deterministically pack ICONDIR (0, 1, N) + ICONDIRENTRY + DIB (<256) / PNG (256) payloads."""
+    payloads: list[tuple[int, bytes]] = []
+    for sz, frame_img in frames:
+        if sz == 256:
+            buf = io.BytesIO()
+            frame_img.convert("RGBA").save(buf, format="PNG", optimize=True)
+            payloads.append((sz, buf.getvalue()))
+        else:
+            payloads.append((sz, _encode_ico_dib_bgra(frame_img)))
+
+    header = struct.pack("<HHH", 0, 1, len(payloads))
+    offset = 6 + 16 * len(payloads)
+    entries: list[bytes] = []
+    blobs: list[bytes] = []
+    for sz, data in payloads:
+        w_byte = 0 if sz >= 256 else sz
+        h_byte = 0 if sz >= 256 else sz
+        entries.append(
+            struct.pack(
+                "<BBBBHHII",
+                w_byte,
+                h_byte,
+                0,
+                0,
+                1,
+                32,
+                len(data),
+                offset,
+            )
+        )
+        blobs.append(data)
+        offset += len(data)
+
+    out_path.write_bytes(header + b"".join(entries) + b"".join(blobs))
+
+
+def _downsample_rgba_premul(
+    master_large: Image.Image,
+    master_small: Image.Image,
+    sz: int,
+    sharpen_small: bool = True,
+) -> Image.Image:
+    src = master_small if sz <= 32 else master_large
+    arr = np.asarray(src.convert("RGBA"), dtype=np.float32)
+    alpha = arr[..., 3:4] / 255.0
+    premul = np.concatenate([arr[..., :3] * alpha, arr[..., 3:4]], axis=-1)
+    premul_img = Image.fromarray(np.clip(np.rint(premul), 0, 255).astype(np.uint8), mode="RGBA")
+    resized_pre = np.asarray(premul_img.resize((sz, sz), Image.Resampling.LANCZOS), dtype=np.float32)
+    a_out = resized_pre[..., 3:4] / 255.0
+    rgb_out = np.where(a_out > 1e-3, resized_pre[..., :3] / np.maximum(a_out, 1e-3), 0.0)
+    rgba_out = np.concatenate([np.clip(rgb_out, 0.0, 255.0), resized_pre[..., 3:4]], axis=-1)
+    out_img = Image.fromarray(np.clip(np.rint(rgba_out), 0, 255).astype(np.uint8), mode="RGBA")
+    if sharpen_small and sz <= 32:
+        r_ch, g_ch, b_ch, a_ch = out_img.split()
+        rgb_sharp = Image.merge("RGB", (r_ch, g_ch, b_ch)).filter(
+            ImageFilter.UnsharpMask(radius=0.85, percent=118, threshold=2)
+        )
+        s_np = np.asarray(rgb_sharp, dtype=np.uint8)
+        a_np = np.asarray(a_ch, dtype=np.uint8)
+        s_np = np.where(a_np[..., None] == 0, 0, s_np)
+        out_img = Image.fromarray(np.dstack([s_np, a_np]), mode="RGBA")
+    return out_img
+
+
+def _render_app_icon_master(ss: int = 1024, small_optical: bool = False) -> Image.Image:
+    """Render 'Moonlit Ink-Sakura · Luminous Glass Crest' master application icon."""
+    y, x = np.mgrid[0:ss, 0:ss].astype(np.float32)
+    c = (ss - 1) * 0.5
+    half = ss * 0.5
+    nx = (x - c) / half
+    ny = (y - c) / half
+
+    canvas = np.zeros((ss, ss, 4), dtype=np.float32)
+
+    # 1. Squircle Gem Base (#0E1328 -> #2A1C48) with gradient-normalized superellipse SDF
+    sq_r = 0.935 if small_optical else 0.902
+    p_exp = 4.35
+    qx = np.abs(nx) / sq_r
+    qy = np.abs(ny) / sq_r
+    qp = np.maximum(qx ** p_exp + qy ** p_exp, 1e-12)
+    f_sq = qp ** (1.0 / p_exp)
+    grad_sq = np.hypot(qx ** (p_exp - 1.0), qy ** (p_exp - 1.0)) / np.maximum(
+        sq_r * (qp ** (1.0 - 1.0 / p_exp)), 1e-5
+    )
+    sd_sq_px = np.where(f_sq > 1e-3, (f_sq - 1.0) / np.maximum(grad_sq, 1e-4), -sq_r) * half
+    sq_cov = np.clip(0.5 - sd_sq_px, 0.0, 1.0)
+
+    # Soft ambient outer halo on high-res frames
+    if not small_optical:
+        halo_a = np.exp(-((np.maximum(sd_sq_px, 0.0) / (ss * 0.032)) ** 2)) * 0.28 * (sd_sq_px > -1.0)
+        halo_rgb = np.broadcast_to(np.array([250.0, 186.0, 214.0], dtype=np.float32), (ss, ss, 3))
+        canvas = _alpha_over(canvas, halo_rgb, halo_a)
+
+    # Deep indigo (#0E1328 = 14,19,40) -> twilight violet (#2A1C48 = 42,28,72)
+    t_diag = np.clip((nx * 0.34 + ny * 0.78 + 0.92) / 1.84, 0.0, 1.0)[..., None]
+    col_indigo = np.array([14.0, 19.0, 40.0], dtype=np.float32)
+    col_violet = np.array([42.0, 28.0, 72.0], dtype=np.float32)
+    base_rgb = col_indigo * (1.0 - t_diag) + col_violet * t_diag
+
+    # Center jewel depth bloom
+    r_center = np.hypot(nx, ny)
+    core_bloom = np.exp(-2.8 * (r_center ** 2))[..., None]
+    base_rgb += np.array([34.0, 18.0, 52.0], dtype=np.float32) * core_bloom * (0.55 if small_optical else 0.75)
+
+    # Subtle inner aurora silk ribbon
+    aurora_curve = -0.10 + 0.20 * np.sin(nx * 2.7 + 0.45) - 0.16 * nx
+    aurora_band = np.exp(-13.5 * ((ny - aurora_curve) ** 2)) * np.clip(1.0 - 0.55 * (r_center ** 2), 0.0, 1.0)
+    aurora_col = (
+        np.array([236.0, 122.0, 188.0], dtype=np.float32) * np.clip(0.5 + 0.5 * nx[..., None], 0.0, 1.0)
+        + np.array([116.0, 152.0, 246.0], dtype=np.float32) * np.clip(0.5 - 0.5 * nx[..., None], 0.0, 1.0)
+    )
+    base_rgb += aurora_col * aurora_band[..., None] * (0.18 if small_optical else 0.32)
+
+    # Top glass specular refraction arc
+    dome_d = np.hypot(nx * 0.86, ny + 0.62)
+    spec_arc = (
+        np.clip(1.0 - (dome_d - 0.78) * 5.5, 0.0, 1.0)
+        * np.clip((-ny + 0.12) * 1.45, 0.0, 1.0)
+        * np.clip((sd_sq_px + ss * 0.032) * -0.25, 0.0, 1.0)
+    )
+    spec_rim = np.exp(-((dome_d - 0.80) ** 2) * 260.0) * (ny < 0.02) * (sd_sq_px < -ss * 0.03)
+    base_rgb += np.array([235.0, 232.0, 255.0], dtype=np.float32) * (spec_arc[..., None] * 0.18 + spec_rim[..., None] * 0.24)
+    canvas = _alpha_over(canvas, base_rgb, sq_cov)
+
+    # Inner dark bevel & crisp gilded outer rim (#FAD89D = 250, 216, 157)
+    rim_w = ss * (0.056 if small_optical else 0.024)
+    bevel_a = np.exp(-(((sd_sq_px + rim_w * 1.35) / (ss * 0.010)) ** 2)) * sq_cov * 0.55
+    canvas = _alpha_over(canvas, np.zeros((ss, ss, 3), dtype=np.float32), bevel_a)
+
+    rim_cov = sq_cov * np.clip((sd_sq_px + rim_w) + 0.5, 0.0, 1.0)
+    sheen = np.clip(0.5 - 0.42 * nx - 0.48 * ny, 0.0, 1.0)[..., None]
+    gold_hi = np.array([255.0, 242.0, 206.0], dtype=np.float32)
+    gold_mid = np.array([250.0, 216.0, 157.0], dtype=np.float32)
+    gold_lo = np.array([204.0, 150.0, 82.0], dtype=np.float32)
+    rim_rgb = np.where(
+        sheen >= 0.5,
+        gold_mid + (gold_hi - gold_mid) * ((sheen - 0.5) * 2.0),
+        gold_lo + (gold_mid - gold_lo) * (sheen * 2.0),
+    )
+    canvas = _alpha_over(canvas, rim_rgb, rim_cov)
+
+    # 2. Dual-layer gilded astrolabe ring & four subtle corner star glints (omitted on <=32 optical branch)
+    if not small_optical:
+        r_px = r_center * half
+        ring1 = np.clip(0.5 - (np.abs(r_px - ss * 0.356) - ss * 0.0032), 0.0, 1.0) * 0.76
+        ring2 = np.clip(0.5 - (np.abs(r_px - ss * 0.320) - ss * 0.0022), 0.0, 1.0) * 0.52
+        ast_a = np.maximum(ring1, ring2) * sq_cov
+        ast_rgb = np.broadcast_to(gold_mid, (ss, ss, 3))
+        canvas = _alpha_over(canvas, ast_rgb, ast_a)
+
+        tick_layer = Image.new("RGBA", (ss, ss), (0, 0, 0, 0))
+        td = ImageDraw.Draw(tick_layer)
+        for i in range(36):
+            ang = i * (math.tau / 36.0)
+            major = (i % 9) == 0
+            med = (i % 3) == 0
+            r_in = ss * (0.312 if major else (0.324 if med else 0.330))
+            r_out = ss * (0.366 if major else (0.354 if med else 0.348))
+            w_t = max(2, int(ss * (0.0036 if major else 0.0022)))
+            alpha_t = 215 if major else (155 if med else 105)
+            td.line(
+                [(c + math.cos(ang) * r_in, c + math.sin(ang) * r_in),
+                 (c + math.cos(ang) * r_out, c + math.sin(ang) * r_out)],
+                fill=(250, 216, 157, alpha_t),
+                width=w_t,
+            )
+        t_np = np.asarray(tick_layer, dtype=np.float32)
+        canvas = _alpha_over(canvas, t_np[..., :3], (t_np[..., 3] / 255.0) * sq_cov)
+
+        # Four corner 4-point star glints
+        glint_a = np.zeros((ss, ss), dtype=np.float32)
+        for gx_n, gy_n in ((-0.60, -0.60), (0.60, -0.60), (-0.60, 0.60), (0.60, 0.60)):
+            gdx = (nx - gx_n) / 0.085
+            gdy = (ny - gy_n) / 0.085
+            gr = np.hypot(gdx, gdy)
+            fall = np.clip(1.0 - gr, 0.0, 1.0) ** 1.5
+            star_g = (
+                np.exp(-58.0 * (gdy ** 2)) * np.exp(-2.6 * np.abs(gdx))
+                + np.exp(-58.0 * (gdx ** 2)) * np.exp(-2.6 * np.abs(gdy))
+                + 0.9 * np.exp(-18.0 * (gr ** 2))
+            ) * fall
+            glint_a = np.maximum(glint_a, np.clip(star_g, 0.0, 1.0))
+        canvas = _alpha_over(canvas, np.broadcast_to(gold_hi, (ss, ss, 3)), glint_a * 0.88 * sq_cov)
+
+    # 3. 3D-shaded Iridescent 5-Petal Sakura Blossom with Apical Cleft Notches
+    blossom_r = ss * (0.378 if small_optical else 0.332)
+    valley_r = blossom_r * (0.30 if small_optical else 0.285)
+    sector = math.tau / 5.0
+
+    def _blossom_sd(ox: float, oy: float) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        dx = x - (c + ox)
+        dy = y - (c + oy)
+        rp = np.hypot(dx, dy)
+        ang = np.arctan2(dy, dx) + math.pi * 0.5
+        local_a = ((ang + sector * 0.5) % sector) - sector * 0.5
+        signed_u = local_a / (sector * 0.5)
+        u = np.abs(signed_u)
+        lobe = (np.cos(u * math.pi * 0.5) ** 0.66) * (1.0 + 0.09 * np.sin(u * math.pi))
+        cleft_depth = 0.168 if small_optical else 0.148
+        cleft = cleft_depth * np.exp(-32.0 * (u ** 2))
+        target_r = valley_r + (blossom_r - valley_r) * lobe - blossom_r * cleft
+        return (rp - target_r) * 0.85, rp, signed_u, u
+
+    # Blossom ambient occlusion shadow for high silhouette contrast
+    sd_sh, _, _, _ = _blossom_sd(0.0, ss * 0.018)
+    sh_sigma = ss * (0.022 if small_optical else 0.028)
+    sh_a = np.exp(-((np.maximum(sd_sh, 0.0) / sh_sigma) ** 2)) * (0.72 if small_optical else 0.52) * sq_cov
+    canvas = _alpha_over(canvas, np.array([6.0, 7.0, 18.0], dtype=np.float32)[None, None, :], sh_a)
+
+    # Soft sakura rose outer glow behind petals
+    sd_bl, rp_bl, signed_u, u_bl = _blossom_sd(0.0, 0.0)
+    petal_glow = np.exp(-((np.maximum(sd_bl, 0.0) / (ss * 0.045)) ** 2)) * (0.34 if small_optical else 0.42) * sq_cov
+    canvas = _alpha_over(canvas, np.array([255.0, 142.0, 184.0], dtype=np.float32)[None, None, :], petal_glow)
+
+    petal_cov = np.clip(0.5 - sd_bl, 0.0, 1.0) * sq_cov
+    rad_t = np.clip(rp_bl / blossom_r, 0.0, 1.0)
+
+    # Pearl-white center (#FFF9FC) -> blush (#FFD0E3) -> luminous sakura-rose (#FF8EB8 = 255,142,184) tips
+    c_pearl = np.array([255.0, 249.0, 252.0], dtype=np.float32)
+    c_blush = np.array([255.0, 206.0, 228.0], dtype=np.float32)
+    c_rose = np.array([255.0, 142.0, 184.0], dtype=np.float32)
+    t_mid = np.clip(rad_t / 0.52, 0.0, 1.0)[..., None]
+    t_tip = np.clip((rad_t - 0.45) / 0.55, 0.0, 1.0)[..., None]
+    petal_rgb = c_pearl * (1.0 - t_mid) + c_blush * t_mid
+    petal_rgb = petal_rgb * (1.0 - t_tip) + c_rose * t_tip
+
+    # 3D sculpted petal facet lighting, midrib crease, and iridescent rim
+    light_top = np.clip((-0.65 * (x - c) - 0.76 * (y - c)) / (blossom_r + 1.0), -1.0, 1.0)
+    facet = 0.075 * signed_u * np.clip(rad_t * 1.4, 0.0, 1.0)
+    crease = np.exp(-48.0 * (u_bl ** 2)) * np.clip(1.0 - rad_t * 0.2, 0.0, 1.0) * (1.0 - np.exp(-18.0 * (rad_t ** 2)))
+    petal_rgb += np.array([26.0, 28.0, 32.0], dtype=np.float32) * (light_top + facet)[..., None]
+    petal_rgb -= np.array([12.0, 34.0, 22.0], dtype=np.float32) * crease[..., None]
+
+    petal_rim_w = ss * (0.016 if small_optical else 0.009)
+    petal_rim = np.exp(-(((sd_bl + petal_rim_w * 0.65) / petal_rim_w) ** 2)) * (petal_cov > 0.05)
+    rim_tint = np.array([255.0, 244.0, 232.0], dtype=np.float32) if small_optical else np.array([255.0, 236.0, 222.0], dtype=np.float32)
+    petal_rgb = petal_rgb * (1.0 - petal_rim[..., None] * 0.55) + rim_tint * (petal_rim[..., None] * 0.55)
+    canvas = _alpha_over(canvas, petal_rgb, petal_cov)
+
+    # Golden stamen rays & glowing crystal core
+    stamen_layer = Image.new("RGBA", (ss, ss), (0, 0, 0, 0))
+    sd_draw = ImageDraw.Draw(stamen_layer)
+    num_stamens = 5 if small_optical else 10
+    ray_len = blossom_r * (0.34 if small_optical else 0.38)
+    ray_w = max(2, int(ss * (0.014 if small_optical else 0.0055)))
+    tip_r = ss * (0.016 if small_optical else 0.0095)
+    for i in range(num_stamens):
+        ang = i * (math.tau / num_stamens) - math.pi * 0.5
+        r0 = blossom_r * 0.09
+        r1 = ray_len * (0.88 if (not small_optical and i % 2 == 1) else 1.0)
+        x0_s, y0_s = c + math.cos(ang) * r0, c + math.sin(ang) * r0
+        x1_s, y1_s = c + math.cos(ang) * r1, c + math.sin(ang) * r1
+        sd_draw.line([(x0_s, y0_s), (x1_s, y1_s)], fill=(250, 216, 157, 242), width=ray_w)
+        sd_draw.ellipse([x1_s - tip_r, y1_s - tip_r, x1_s + tip_r, y1_s + tip_r], fill=(255, 244, 212, 255))
+    st_np = np.asarray(stamen_layer, dtype=np.float32)
+    canvas = _alpha_over(canvas, st_np[..., :3], (st_np[..., 3] / 255.0) * sq_cov)
+
+    core_r = blossom_r * (0.145 if small_optical else 0.115)
+    core_glow = np.exp(-((rp_bl / (core_r * 2.1)) ** 2)) * 0.72 * sq_cov
+    canvas = _alpha_over(canvas, np.array([255.0, 224.0, 176.0], dtype=np.float32)[None, None, :], core_glow)
+    core_cov = np.clip(0.5 - (rp_bl - core_r), 0.0, 1.0) * sq_cov
+    core_t = np.clip(rp_bl / max(core_r, 1.0), 0.0, 1.0)[..., None]
+    core_rgb = np.array([255.0, 253.0, 246.0], dtype=np.float32) * (1.0 - core_t) + gold_mid * core_t
+    canvas = _alpha_over(canvas, core_rgb, core_cov)
+
+    out_u8 = np.dstack([
+        np.clip(np.rint(canvas[..., :3]), 0, 255).astype(np.uint8),
+        np.clip(np.rint(canvas[..., 3] * 255.0), 0, 255).astype(np.uint8),
+    ])
+    out_u8[out_u8[..., 3] == 0, :3] = 0
+    return Image.fromarray(out_u8, mode="RGBA")
+
+
+def _render_chart_icon_master(ss: int = 1024, small_optical: bool = False) -> Image.Image:
+    """Render '.sakura' chart icon: folded luminous glass music-scroll sheet + gold eighth-note + crimson sakura wax seal."""
+    y, x = np.mgrid[0:ss, 0:ss].astype(np.float32)
+    c = (ss - 1) * 0.5
+    half = ss * 0.5
+    nx = (x - c) / half
+    ny = (y - c) / half
+
+    canvas = np.zeros((ss, ss, 4), dtype=np.float32)
+
+    # 1. Portrait Folded Luminous Glass Music-Scroll Sheet
+    x0, x1 = (-0.73, 0.65) if small_optical else (-0.66, 0.58)
+    y0, y1 = (-0.89, 0.87) if small_optical else (-0.85, 0.84)
+    fold_n = 0.40 if small_optical else 0.38
+    cx_s = 0.5 * (x0 + x1)
+    cy_s = 0.5 * (y0 + y1)
+    hw_s = 0.5 * (x1 - x0)
+    hh_s = 0.5 * (y1 - y0)
+    cr_s = 0.125
+
+    qx_b = np.abs(nx - cx_s) - (hw_s - cr_s)
+    qy_b = np.abs(ny - cy_s) - (hh_s - cr_s)
+    sd_box_n = np.hypot(np.maximum(qx_b, 0.0), np.maximum(qy_b, 0.0)) + np.minimum(np.maximum(qx_b, qy_b), 0.0) - cr_s
+
+    fx = x1 - fold_n
+    fy = y0 + fold_n
+    sd_cut_n = ((nx - fx) - (ny - y0)) * 0.70710678
+    sd_sheet_px = np.maximum(sd_box_n, sd_cut_n) * half
+    sheet_cov = np.clip(0.5 - sd_sheet_px, 0.0, 1.0)
+
+    # Soft outer shadow/glow behind sheet
+    if not small_optical:
+        sh_doc = np.exp(-((np.maximum(sd_sheet_px, 0.0) / (ss * 0.030)) ** 2)) * 0.30
+        canvas = _alpha_over(canvas, np.array([26.0, 20.0, 52.0], dtype=np.float32)[None, None, :], sh_doc)
+
+    # Luminous twilight-indigo glass fill + aurora ribbon + specular sheen
+    t_doc = np.clip((ny - y0) / (y1 - y0), 0.0, 1.0)[..., None]
+    doc_top = np.array([18.0, 26.0, 56.0], dtype=np.float32)
+    doc_bot = np.array([48.0, 30.0, 78.0], dtype=np.float32)
+    doc_rgb = doc_top * (1.0 - t_doc) + doc_bot * t_doc
+    ribbon = np.exp(-15.0 * ((ny + 0.14 - 0.16 * np.sin(nx * 3.1)) ** 2))
+    doc_rgb += np.array([150.0, 128.0, 232.0], dtype=np.float32) * ribbon[..., None] * 0.24
+    top_gleam = np.clip(1.0 - (ny - y0) * 1.6, 0.0, 1.0)[..., None]
+    doc_rgb += np.array([220.0, 228.0, 255.0], dtype=np.float32) * (top_gleam ** 2.2) * 0.18
+    canvas = _alpha_over(canvas, doc_rgb, sheet_cov)
+
+    # Subtle golden musical staff lines on full-detail frames
+    if not small_optical:
+        staff_a = np.zeros((ss, ss), dtype=np.float32)
+        in_staff_x = np.clip((nx - (x0 + 0.12)) * 28.0, 0.0, 1.0) * np.clip(((x1 - 0.12) - nx) * 28.0, 0.0, 1.0)
+        for s_idx in range(5):
+            sy_n = -0.44 + s_idx * 0.115
+            wave_y = sy_n + 0.022 * np.sin(nx * 2.8 + 0.3)
+            line_cov = np.clip(0.5 - (np.abs(ny - wave_y) * half - ss * 0.0022), 0.0, 1.0)
+            staff_a = np.maximum(staff_a, line_cov * in_staff_x)
+        canvas = _alpha_over(
+            canvas,
+            np.array([250.0, 216.0, 157.0], dtype=np.float32)[None, None, :],
+            staff_a * sheet_cov * 0.28,
+        )
+
+    # Crisp gilded border on document sheet
+    doc_rim_w = ss * (0.052 if small_optical else 0.022)
+    doc_rim_cov = sheet_cov * np.clip((sd_sheet_px + doc_rim_w) + 0.5, 0.0, 1.0)
+    gold_hi = np.array([255.0, 243.0, 210.0], dtype=np.float32)
+    gold_mid = np.array([250.0, 216.0, 157.0], dtype=np.float32)
+    gold_lo = np.array([202.0, 146.0, 74.0], dtype=np.float32)
+    sheen_doc = np.clip(0.5 - 0.38 * nx - 0.44 * ny, 0.0, 1.0)[..., None]
+    doc_rim_rgb = gold_lo * (1.0 - sheen_doc) + gold_hi * sheen_doc
+    canvas = _alpha_over(canvas, doc_rim_rgb, doc_rim_cov)
+
+    # Folded dog-ear flap shadow & frosted gold-glass triangle
+    flap_pts = [
+        (c + fx * half, c + y0 * half),
+        (c + fx * half, c + fy * half),
+        (c + x1 * half, c + fy * half),
+    ]
+    flap_c = Canvas512(ss)
+    sd_flap = flap_c.sd_poly(flap_pts, round_r=ss * 0.010)
+    sh_flap = np.exp(-((np.maximum(sd_flap - ss * 0.012, 0.0) / (ss * 0.026)) ** 2)) * sheet_cov * 0.55
+    canvas = _alpha_over(canvas, np.array([6.0, 8.0, 22.0], dtype=np.float32)[None, None, :], sh_flap)
+
+    flap_cov = np.clip(0.5 - sd_flap, 0.0, 1.0) * sheet_cov
+    flap_grad = np.clip(((nx - fx) + (fy - ny)) / max(fold_n * 1.5, 1e-3), 0.0, 1.0)[..., None]
+    flap_rgb = gold_mid * (1.0 - flap_grad * 0.5) + gold_hi * (flap_grad * 0.5)
+    canvas = _alpha_over(canvas, flap_rgb, flap_cov)
+
+    # 2. Gleaming Golden Eighth-Note (upper-left / center of document)
+    note_c = Canvas512(ss)
+    head_cx = c + (-0.23 if small_optical else -0.20) * half
+    head_cy = c + (0.14 if small_optical else 0.13) * half
+    head_rx = ss * (0.105 if small_optical else 0.090)
+    head_ry = ss * (0.078 if small_optical else 0.066)
+    sd_head = note_c.sd_ellipse(head_cx, head_cy, head_rx, head_ry, angle_deg=-24.0)
+
+    stem_x = head_cx + head_rx * 0.78
+    stem_top_y = c + (-0.49 if small_optical else -0.46) * half
+    stem_w = ss * (0.056 if small_optical else 0.042)
+    sd_stem = note_c.sd_segment(stem_x, head_cy - head_ry * 0.1, stem_x, stem_top_y, stem_w * 0.5)
+
+    flag_pts = [
+        (stem_x, stem_top_y),
+        (stem_x + ss * 0.105, stem_top_y + ss * 0.065),
+        (stem_x + ss * 0.155, stem_top_y + ss * 0.165),
+        (stem_x + ss * 0.115, stem_top_y + ss * 0.255),
+    ]
+    sd_flag = note_c.sd_polyline(flag_pts, thickness=stem_w * 0.95)
+    sd_note = np.minimum(sd_head, np.minimum(sd_stem, sd_flag))
+
+    note_sh = np.exp(-((np.maximum(sd_note, 0.0) / (ss * 0.022)) ** 2)) * sheet_cov * 0.68
+    canvas = _alpha_over(canvas, np.array([8.0, 9.0, 22.0], dtype=np.float32)[None, None, :], note_sh)
+
+    note_cov = np.clip(0.5 - sd_note, 0.0, 1.0)
+    note_t = np.clip((y - stem_top_y) / max(head_cy + head_ry - stem_top_y, 1.0), 0.0, 1.0)[..., None]
+    note_rgb = gold_hi * (1.0 - note_t * 0.65) + np.array([232.0, 170.0, 84.0], dtype=np.float32) * (note_t * 0.65)
+    canvas = _alpha_over(canvas, note_rgb, note_cov)
+
+    # 3. Crimson-Pink Sakura Wax Seal Emblem (lower-right corner)
+    seal_cx = c + (0.32 if small_optical else 0.31) * half
+    seal_cy = c + (0.44 if small_optical else 0.43) * half
+    seal_r = ss * (0.245 if small_optical else 0.225)
+    dx_s = x - seal_cx
+    dy_s = y - seal_cy
+    rp_s = np.hypot(dx_s, dy_s)
+    ang_s = np.arctan2(dy_s, dx_s)
+    wax_wobble = 1.0 + (0.025 if small_optical else 0.036) * np.cos(10.0 * ang_s + 0.4)
+    sd_seal = rp_s - seal_r * wax_wobble
+
+    seal_sh = np.exp(-((np.maximum(sd_seal, 0.0) / (ss * 0.026)) ** 2)) * 0.65
+    canvas = _alpha_over(canvas, np.array([8.0, 6.0, 18.0], dtype=np.float32)[None, None, :], seal_sh)
+
+    seal_cov = np.clip(0.5 - sd_seal, 0.0, 1.0)
+    seal_light = np.clip(0.5 - (0.55 * dx_s + 0.65 * dy_s) / max(seal_r * 1.4, 1.0), 0.0, 1.0)[..., None]
+    crimson_lo = np.array([138.0, 24.0, 66.0], dtype=np.float32)
+    crimson_hi = np.array([238.0, 74.0, 128.0], dtype=np.float32)
+    seal_rgb = crimson_lo * (1.0 - seal_light) + crimson_hi * seal_light
+
+    # Raised wax ridge ring & gilded accent
+    ridge = np.exp(-(((rp_s - seal_r * 0.78) / (ss * 0.014)) ** 2)) * seal_cov
+    seal_rgb = seal_rgb * (1.0 - ridge[..., None] * 0.42) + np.array([255.0, 162.0, 198.0], dtype=np.float32) * (ridge[..., None] * 0.42)
+    seal_gold_rim = np.clip(0.5 - (np.abs(rp_s - seal_r * 0.84) - ss * (0.009 if small_optical else 0.005)), 0.0, 1.0) * seal_cov
+    canvas = _alpha_over(canvas, seal_rgb, seal_cov)
+    canvas = _alpha_over(canvas, np.broadcast_to(gold_mid, (ss, ss, 3)), seal_gold_rim * 0.78)
+
+    # Stamped 5-petal sakura crest inside the wax seal
+    sector = math.tau / 5.0
+    loc_a = ((ang_s + math.pi * 0.5 + sector * 0.5) % sector) - sector * 0.5
+    u_s = np.abs(loc_a) / (sector * 0.5)
+    s_outer = seal_r * (0.62 if small_optical else 0.58)
+    s_inner = s_outer * 0.30
+    s_lobe = np.cos(u_s * math.pi * 0.5) ** 0.68
+    s_cleft = 0.15 * np.exp(-30.0 * (u_s ** 2))
+    sd_stamp = (rp_s - (s_inner + (s_outer - s_inner) * s_lobe - s_outer * s_cleft)) * 0.85
+    stamp_cov = np.clip(0.5 - sd_stamp, 0.0, 1.0) * seal_cov
+    stamp_t = np.clip(rp_s / max(s_outer, 1.0), 0.0, 1.0)[..., None]
+    stamp_rgb = np.array([255.0, 248.0, 242.0], dtype=np.float32) * (1.0 - stamp_t * 0.45) + gold_hi * (stamp_t * 0.45)
+    canvas = _alpha_over(canvas, stamp_rgb, stamp_cov)
+
+    out_u8 = np.dstack([
+        np.clip(np.rint(canvas[..., :3]), 0, 255).astype(np.uint8),
+        np.clip(np.rint(canvas[..., 3] * 255.0), 0, 255).astype(np.uint8),
+    ])
+    out_u8[out_u8[..., 3] == 0, :3] = 0
+    return Image.fromarray(out_u8, mode="RGBA")
+
+
+def build_app_and_chart_icons() -> None:
+    """Generate app_icon.png (512x512) and deterministic 9-frame sakura.ico & sakura_chart.ico."""
+    app_master_1024 = _render_app_icon_master(ss=1024, small_optical=False)
+    app_master_small = _render_app_icon_master(ss=512, small_optical=True)
+
+    app_icon_512 = _downsample_rgba_premul(app_master_1024, app_master_small, 512, sharpen_small=False)
+    app_icon_512.save(IMAGES_DIR / "app_icon.png", optimize=True)
+
+    app_frames = [
+        (sz, _downsample_rgba_premul(app_master_1024, app_master_small, sz, sharpen_small=True))
+        for sz in ICO_FRAME_SIZES
+    ]
+    _pack_multi_frame_ico(app_frames, IMAGES_DIR / "sakura.ico")
+
+    chart_master_1024 = _render_chart_icon_master(ss=1024, small_optical=False)
+    chart_master_small = _render_chart_icon_master(ss=512, small_optical=True)
+    chart_frames = [
+        (sz, _downsample_rgba_premul(chart_master_1024, chart_master_small, sz, sharpen_small=True))
+        for sz in ICO_FRAME_SIZES
+    ]
+    _pack_multi_frame_ico(chart_frames, IMAGES_DIR / "sakura_chart.ico")
+
+
+# ============================================================================
+# 5. Pure-White SDF Vector UI Icon Atlas (44 Icons, 512->128 Lanczos RGBA)
+# ============================================================================
+
+class Canvas512:
+    """512x512 float32 signed-distance vector canvas within [64..448] safe inner box."""
+
+    def __init__(self, ss: int = 512) -> None:
+        self.ss = ss
+        self.y, self.x = np.mgrid[0:ss, 0:ss].astype(np.float32)
+        self.alpha = np.zeros((ss, ss), dtype=np.float32)
+
+    @staticmethod
+    def _cov(sd: np.ndarray) -> np.ndarray:
+        return np.clip(0.5 - sd, 0.0, 1.0)
+
+    def add(self, sd: np.ndarray) -> None:
+        self.alpha = np.maximum(self.alpha, self._cov(sd))
+
+    def sub(self, sd: np.ndarray) -> None:
+        self.alpha = self.alpha * (1.0 - self._cov(sd))
+
+    def sd_circle(self, cx: float, cy: float, r: float) -> np.ndarray:
+        return np.hypot(self.x - cx, self.y - cy) - r
+
+    def sd_ring(self, cx: float, cy: float, r: float, thickness: float) -> np.ndarray:
+        return np.abs(np.hypot(self.x - cx, self.y - cy) - r) - thickness * 0.5
+
+    def sd_ellipse(self, cx: float, cy: float, rx: float, ry: float, angle_deg: float = 0.0) -> np.ndarray:
+        rad = math.radians(angle_deg)
+        ca, sa = math.cos(rad), math.sin(rad)
+        dx = self.x - cx
+        dy = self.y - cy
+        px = ca * dx + sa * dy
+        py = -sa * dx + ca * dy
+        qx = px / rx
+        qy = py / ry
+        f = np.hypot(qx, qy)
+        grad = np.hypot(qx / rx, qy / ry)
+        return np.where(f > 1e-5, (f - 1.0) * f / np.maximum(grad, 1e-5), -min(rx, ry))
+
+    def sd_ellipse_ring(
+        self, cx: float, cy: float, rx: float, ry: float, thickness: float, angle_deg: float = 0.0
+    ) -> np.ndarray:
+        return np.abs(self.sd_ellipse(cx, cy, rx, ry, angle_deg)) - thickness * 0.5
+
+    def sd_segment(self, x1: float, y1: float, x2: float, y2: float, r: float) -> np.ndarray:
+        vx, vy = x2 - x1, y2 - y1
+        wx, wy = self.x - x1, self.y - y1
+        denom = vx * vx + vy * vy
+        if denom < 1e-6:
+            return np.hypot(wx, wy) - r
+        t = np.clip((wx * vx + wy * vy) / denom, 0.0, 1.0)
+        return np.hypot(wx - t * vx, wy - t * vy) - r
+
+    def sd_polyline(self, pts: list[tuple[float, float]], thickness: float, closed: bool = False) -> np.ndarray:
+        r = thickness * 0.5
+        sd = np.full((self.ss, self.ss), 1e6, dtype=np.float32)
+        n = len(pts)
+        limit = n if closed else n - 1
+        for i in range(limit):
+            x1, y1 = pts[i]
+            x2, y2 = pts[(i + 1) % n]
+            sd = np.minimum(sd, self.sd_segment(x1, y1, x2, y2, r))
+        return sd
+
+    def sd_rrect(self, cx: float, cy: float, hw: float, hh: float, cr: float | np.ndarray) -> np.ndarray:
+        cr_clamped = np.minimum(cr, min(hw, hh))
+        qx = np.abs(self.x - cx) - (hw - cr_clamped)
+        qy = np.abs(self.y - cy) - (hh - cr_clamped)
+        return np.hypot(np.maximum(qx, 0.0), np.maximum(qy, 0.0)) + np.minimum(np.maximum(qx, qy), 0.0) - cr_clamped
+
+    def sd_arc_deg(self, cx: float, cy: float, r: float, deg0: float, deg1: float, thickness: float) -> np.ndarray:
+        mid = math.radians(0.5 * (deg0 + deg1))
+        half_ang = math.radians(0.5 * (deg1 - deg0))
+        cm, sm = math.cos(mid), math.sin(mid)
+        ch, sh = math.cos(half_ang), math.sin(half_ang)
+        dx = self.x - cx
+        dy = self.y - cy
+        rx = cm * dx + sm * dy
+        ry = np.abs(-sm * dx + cm * dy)
+        in_sector = (sh * rx - ch * ry) >= 0.0
+        d_ring = np.abs(np.hypot(rx, ry) - r)
+        d_cap = np.hypot(rx - r * ch, ry - r * sh)
+        return np.where(in_sector, d_ring, d_cap) - thickness * 0.5
+
+    def sd_poly(self, pts: list[tuple[float, float]], round_r: float = 0.0) -> np.ndarray:
+        n = len(pts)
+        min_d2 = np.full((self.ss, self.ss), 1e12, dtype=np.float32)
+        inside = np.zeros((self.ss, self.ss), dtype=bool)
+        for i in range(n):
+            x1, y1 = pts[i]
+            x2, y2 = pts[(i + 1) % n]
+            ex, ey = x2 - x1, y2 - y1
+            wx, wy = self.x - x1, self.y - y1
+            denom = max(ex * ex + ey * ey, 1e-6)
+            t = np.clip((wx * ex + wy * ey) / denom, 0.0, 1.0)
+            bx, by = wx - ex * t, wy - ey * t
+            min_d2 = np.minimum(min_d2, bx * bx + by * by)
+            safe_ey = ey if abs(ey) > 1e-6 else 1e-6
+            cond = ((y1 > self.y) != (y2 > self.y)) & (self.x < ex * (self.y - y1) / safe_ey + x1)
+            inside ^= cond
+        return np.sqrt(min_d2) * np.where(inside, -1.0, 1.0) - round_r
+
+    def add_arrowhead_at_angle(
+        self, cx: float, cy: float, r: float, deg: float, clockwise: bool, wing_len: float, thickness: float
+    ) -> None:
+        rad = math.radians(deg)
+        px = cx + r * math.cos(rad)
+        py = cy + r * math.sin(rad)
+        tx = -math.sin(rad) if clockwise else math.sin(rad)
+        ty = math.cos(rad) if clockwise else -math.cos(rad)
+        tip_x = px + tx * (wing_len * 0.18)
+        tip_y = py + ty * (wing_len * 0.18)
+        bx, by = -tx, -ty
+        ang_w = math.radians(38.0)
+        ca, sa = math.cos(ang_w), math.sin(ang_w)
+        w1 = (tip_x + (ca * bx - sa * by) * wing_len, tip_y + (sa * bx + ca * by) * wing_len)
+        w2 = (tip_x + (ca * bx + sa * by) * wing_len, tip_y + (-sa * bx + ca * by) * wing_len)
+        self.add(self.sd_polyline([w1, (tip_x, tip_y), w2], thickness))
+
+    def to_rgba_128(self) -> Image.Image:
+        # Clamp outside safe pad [40..472] to keep clean transparent borders
+        mask_u8 = np.clip(np.rint(self.alpha * 255.0), 0, 255).astype(np.uint8)
+        mask_128 = Image.fromarray(mask_u8, mode="L").resize((128, 128), Image.Resampling.LANCZOS)
+        a_128 = np.asarray(mask_128, dtype=np.uint8)
+        rgba = np.empty((128, 128, 4), dtype=np.uint8)
+        rgba[..., :3] = 255
+        rgba[..., 3] = a_128
+        return Image.fromarray(rgba, mode="RGBA")
+
+
+def _star_vertices(cx: float, cy: float, outer_r: float, inner_r: float, points: int = 5) -> list[tuple[float, float]]:
+    pts: list[tuple[float, float]] = []
+    for i in range(points * 2):
+        ang = i * (math.pi / points) - math.pi * 0.5
+        rad = outer_r if (i % 2 == 0) else inner_r
+        pts.append((cx + math.cos(ang) * rad, cy + math.sin(ang) * rad))
+    return pts
+
+
+def _draw_ui_icon(slug: str) -> Image.Image:
+    c = Canvas512(512)
+    sw = 36.0
+
+    if slug == "play":
+        c.add(c.sd_poly([(176.0, 126.0), (392.0, 256.0), (176.0, 386.0)], round_r=22.0))
+
+    elif slug == "pause":
+        c.add(c.sd_rrect(188.0, 256.0, 32.0, 140.0, 22.0))
+        c.add(c.sd_rrect(324.0, 256.0, 32.0, 140.0, 22.0))
+
+    elif slug == "stop":
+        c.add(c.sd_rrect(256.0, 256.0, 132.0, 132.0, 32.0))
+
+    elif slug == "replay":
+        c.add(c.sd_arc_deg(256.0, 264.0, 122.0, -45.0, 248.0, sw))
+        c.add_arrowhead_at_angle(256.0, 264.0, 122.0, 248.0, clockwise=True, wing_len=72.0, thickness=34.0)
+
+    elif slug == "volume":
+        c.add(c.sd_rrect(134.0, 256.0, 34.0, 54.0, 14.0))
+        c.add(c.sd_poly([(148.0, 208.0), (244.0, 132.0), (244.0, 380.0), (148.0, 304.0)], round_r=14.0))
+        c.add(c.sd_arc_deg(256.0, 256.0, 74.0, -42.0, 42.0, 32.0))
+        c.add(c.sd_arc_deg(256.0, 256.0, 136.0, -48.0, 48.0, 32.0))
+
+    elif slug == "music_note":
+        c.add(c.sd_ellipse(158.0, 366.0, 48.0, 35.0, angle_deg=-20.0))
+        c.add(c.sd_ellipse(330.0, 338.0, 48.0, 35.0, angle_deg=-20.0))
+        c.add(c.sd_segment(194.0, 358.0, 194.0, 142.0, 16.0))
+        c.add(c.sd_segment(366.0, 330.0, 366.0, 114.0, 16.0))
+        c.add(c.sd_poly([(180.0, 132.0), (380.0, 104.0), (380.0, 166.0), (180.0, 194.0)], round_r=8.0))
+
+    elif slug == "back":
+        c.add(c.sd_segment(124.0, 256.0, 392.0, 256.0, 20.0))
+        c.add(c.sd_polyline([(240.0, 136.0), (120.0, 256.0), (240.0, 376.0)], 40.0))
+
+    elif slug == "forward":
+        c.add(c.sd_segment(120.0, 256.0, 388.0, 256.0, 20.0))
+        c.add(c.sd_polyline([(272.0, 136.0), (392.0, 256.0), (272.0, 376.0)], 40.0))
+
+    elif slug == "chevron_left":
+        c.add(c.sd_polyline([(316.0, 120.0), (180.0, 256.0), (316.0, 392.0)], 42.0))
+
+    elif slug == "chevron_right":
+        c.add(c.sd_polyline([(196.0, 120.0), (332.0, 256.0), (196.0, 392.0)], 42.0))
+
+    elif slug == "chevron_up":
+        c.add(c.sd_polyline([(120.0, 316.0), (256.0, 180.0), (392.0, 316.0)], 42.0))
+
+    elif slug == "chevron_down":
+        c.add(c.sd_polyline([(120.0, 196.0), (256.0, 332.0), (392.0, 196.0)], 42.0))
+
+    elif slug == "home":
+        c.add(c.sd_polyline([(96.0, 248.0), (256.0, 108.0), (416.0, 248.0)], 38.0))
+        c.add(c.sd_polyline([(144.0, 216.0), (144.0, 398.0), (368.0, 398.0), (368.0, 216.0)], 34.0))
+        c.add(c.sd_polyline([(220.0, 398.0), (220.0, 290.0), (292.0, 290.0), (292.0, 398.0)], 30.0))
+
+    elif slug == "external":
+        box_ring = np.abs(c.sd_rrect(228.0, 284.0, 120.0, 120.0, 32.0)) - 17.0
+        c.add(box_ring)
+        c.sub(c.sd_rrect(344.0, 168.0, 92.0, 92.0, 12.0))
+        c.add(c.sd_segment(236.0, 276.0, 396.0, 116.0, 18.0))
+        c.add(c.sd_polyline([(284.0, 116.0), (396.0, 116.0), (396.0, 228.0)], 36.0))
+
+    elif slug == "check":
+        c.add(c.sd_polyline([(112.0, 268.0), (212.0, 368.0), (400.0, 156.0)], 44.0))
+
+    elif slug == "close":
+        c.add(c.sd_segment(136.0, 136.0, 376.0, 376.0, 22.0))
+        c.add(c.sd_segment(376.0, 136.0, 136.0, 376.0, 22.0))
+
+    elif slug == "warning":
+        c.add(c.sd_polyline([(256.0, 108.0), (412.0, 392.0), (100.0, 392.0)], 34.0, closed=True))
+        c.add(c.sd_segment(256.0, 204.0, 256.0, 294.0, 18.0))
+        c.add(c.sd_circle(256.0, 344.0, 20.0))
+
+    elif slug == "info":
+        c.add(c.sd_ring(256.0, 256.0, 162.0, 34.0))
+        c.add(c.sd_circle(256.0, 172.0, 21.0))
+        c.add(c.sd_segment(256.0, 234.0, 256.0, 344.0, 19.0))
+
+    elif slug == "online_dot":
+        c.add(c.sd_circle(256.0, 256.0, 98.0))
+        c.add(c.sd_ring(256.0, 256.0, 158.0, 26.0))
+
+    elif slug == "offline_ring":
+        c.add(c.sd_ring(256.0, 256.0, 146.0, 38.0))
+        c.add(c.sd_segment(204.0, 256.0, 308.0, 256.0, 18.0))
+
+    elif slug == "sync_spin":
+        c.add(c.sd_arc_deg(256.0, 256.0, 120.0, 202.0, 336.0, 34.0))
+        c.add_arrowhead_at_angle(256.0, 256.0, 120.0, 336.0, clockwise=True, wing_len=66.0, thickness=32.0)
+        c.add(c.sd_arc_deg(256.0, 256.0, 120.0, 22.0, 156.0, 34.0))
+        c.add_arrowhead_at_angle(256.0, 256.0, 120.0, 156.0, clockwise=True, wing_len=66.0, thickness=32.0)
+
+    elif slug == "doctor":
+        shield_pts = [
+            (256.0, 96.0),
+            (392.0, 144.0),
+            (384.0, 276.0),
+            (256.0, 412.0),
+            (128.0, 276.0),
+            (120.0, 144.0),
+        ]
+        c.add(c.sd_polyline(shield_pts, 32.0, closed=True))
+        c.add(c.sd_rrect(256.0, 248.0, 26.0, 84.0, 13.0))
+        c.add(c.sd_rrect(256.0, 248.0, 84.0, 26.0, 13.0))
+
+    elif slug == "star_filled":
+        c.add(c.sd_poly(_star_vertices(256.0, 264.0, 174.0, 74.0, 5), round_r=10.0))
+
+    elif slug == "star_outline":
+        c.add(c.sd_polyline(_star_vertices(256.0, 264.0, 168.0, 74.0, 5), 32.0, closed=True))
+
+    elif slug == "sparkle":
+        c.add(c.sd_poly(_star_vertices(238.0, 274.0, 158.0, 44.0, 4), round_r=8.0))
+        c.add(c.sd_poly(_star_vertices(368.0, 144.0, 62.0, 18.0, 4), round_r=5.0))
+
+    elif slug == "trophy":
+        cr_cup = np.where(c.y > 196.0, 90.0, 18.0)
+        cup_outer = c.sd_rrect(256.0, 196.0, 96.0, 88.0, cr_cup)
+        cr_in = np.where(c.y > 192.0, 58.0, 8.0)
+        cup_inner = c.sd_rrect(256.0, 192.0, 62.0, 56.0, cr_in)
+        c.add(np.maximum(cup_outer, -cup_inner))
+        c.add(c.sd_arc_deg(158.0, 188.0, 44.0, 95.0, 265.0, 28.0))
+        c.add(c.sd_arc_deg(354.0, 188.0, 44.0, -85.0, 85.0, 28.0))
+        c.add(c.sd_circle(256.0, 190.0, 20.0))
+        c.add(c.sd_segment(256.0, 284.0, 256.0, 386.0, 18.0))
+        c.add(c.sd_segment(168.0, 394.0, 344.0, 394.0, 19.0))
+
+    elif slug == "crown":
+        crown_pts = [
+            (116.0, 336.0),
+            (98.0, 184.0),
+            (192.0, 258.0),
+            (256.0, 136.0),
+            (320.0, 258.0),
+            (414.0, 184.0),
+            (396.0, 336.0),
+        ]
+        c.add(c.sd_poly(crown_pts, round_r=10.0))
+        c.add(c.sd_circle(98.0, 160.0, 20.0))
+        c.add(c.sd_circle(256.0, 114.0, 22.0))
+        c.add(c.sd_circle(414.0, 160.0, 20.0))
+        c.add(c.sd_rrect(256.0, 384.0, 142.0, 18.0, 14.0))
+
+    elif slug == "rival_swords":
+        # Sword 2 (bottom-right hilt to top-left tip)
+        c.add(c.sd_segment(340.0, 340.0, 124.0, 124.0, 16.0))
+        c.add(c.sd_segment(304.0, 376.0, 376.0, 304.0, 14.0))
+        c.add(c.sd_segment(340.0, 340.0, 396.0, 396.0, 13.0))
+        # Clean crossing gap around Sword 1 blade
+        c.sub(c.sd_segment(172.0, 340.0, 388.0, 124.0, 30.0))
+        # Sword 1 (bottom-left hilt to top-right tip)
+        c.add(c.sd_segment(172.0, 340.0, 388.0, 124.0, 16.0))
+        c.add(c.sd_segment(136.0, 304.0, 208.0, 376.0, 14.0))
+        c.add(c.sd_segment(172.0, 340.0, 116.0, 396.0, 13.0))
+
+    elif slug == "dan_crest":
+        hex_pts = [
+            (256.0 + 168.0 * math.cos(i * math.pi / 3.0 - math.pi / 2.0),
+             256.0 + 168.0 * math.sin(i * math.pi / 3.0 - math.pi / 2.0))
+            for i in range(6)
+        ]
+        c.add(c.sd_polyline(hex_pts, 30.0, closed=True))
+        blossom_m = draw_sakura_blossom_mask(512, 108.0, 36.0)
+        c.alpha = np.maximum(c.alpha, np.clip((blossom_m - 0.35) * 3.0, 0.0, 1.0))
+        c.sub(c.sd_circle(256.0, 256.0, 22.0))
+
+    elif slug == "search":
+        c.add(c.sd_ring(228.0, 228.0, 114.0, 36.0))
+        c.add(c.sd_segment(310.0, 310.0, 398.0, 398.0, 21.0))
+
+    elif slug == "filter":
+        funnel_pts = [
+            (104.0, 128.0),
+            (408.0, 128.0),
+            (292.0, 266.0),
+            (292.0, 392.0),
+            (220.0, 360.0),
+            (220.0, 266.0),
+        ]
+        c.add(c.sd_polyline(funnel_pts, 32.0, closed=True))
+
+    elif slug == "sort":
+        c.add(c.sd_segment(176.0, 384.0, 176.0, 128.0, 18.0))
+        c.add(c.sd_polyline([(116.0, 190.0), (176.0, 126.0), (236.0, 190.0)], 34.0))
+        c.add(c.sd_segment(336.0, 128.0, 336.0, 384.0, 18.0))
+        c.add(c.sd_polyline([(276.0, 322.0), (336.0, 386.0), (396.0, 322.0)], 34.0))
+
+    elif slug == "folder":
+        folder_pts = [
+            (98.0, 142.0),
+            (214.0, 142.0),
+            (250.0, 184.0),
+            (414.0, 184.0),
+            (414.0, 382.0),
+            (98.0, 382.0),
+        ]
+        c.add(c.sd_polyline(folder_pts, 32.0, closed=True))
+        c.add(c.sd_segment(98.0, 232.0, 414.0, 232.0, 14.0))
+
+    elif slug == "download":
+        c.add(c.sd_segment(256.0, 108.0, 256.0, 314.0, 19.0))
+        c.add(c.sd_polyline([(168.0, 228.0), (256.0, 318.0), (344.0, 228.0)], 36.0))
+        c.add(c.sd_polyline([(112.0, 316.0), (112.0, 394.0), (400.0, 394.0), (400.0, 316.0)], 34.0))
+
+    elif slug == "upload":
+        c.add(c.sd_segment(256.0, 318.0, 256.0, 112.0, 19.0))
+        c.add(c.sd_polyline([(168.0, 198.0), (256.0, 108.0), (344.0, 198.0)], 36.0))
+        c.add(c.sd_polyline([(112.0, 316.0), (112.0, 394.0), (400.0, 394.0), (400.0, 316.0)], 34.0))
+
+    elif slug == "settings":
+        c.add(c.sd_circle(256.0, 256.0, 132.0))
+        for i in range(8):
+            ang = i * (math.pi / 4.0)
+            ca, sa = math.cos(ang), math.sin(ang)
+            tx, ty = 256.0 + ca * 144.0, 256.0 + sa * 144.0
+            dx_g, dy_g = c.x - tx, c.y - ty
+            px_g = ca * dx_g + sa * dy_g
+            py_g = -sa * dx_g + ca * dy_g
+            qx_g = np.abs(px_g) - 18.0
+            qy_g = np.abs(py_g) - 14.0
+            sd_tooth = np.hypot(np.maximum(qx_g, 0.0), np.maximum(qy_g, 0.0)) + np.minimum(np.maximum(qx_g, qy_g), 0.0) - 12.0
+            c.add(sd_tooth)
+        c.sub(c.sd_circle(256.0, 256.0, 54.0))
+
+    elif slug == "display":
+        c.add(np.abs(c.sd_rrect(256.0, 222.0, 158.0, 106.0, 28.0)) - 17.0)
+        c.add(c.sd_segment(228.0, 250.0, 284.0, 194.0, 13.0))
+        c.add(c.sd_segment(256.0, 328.0, 256.0, 392.0, 18.0))
+        c.add(c.sd_segment(174.0, 392.0, 338.0, 392.0, 18.0))
+
+    elif slug == "controls":
+        for y_tr, knob_x in ((152.0, 204.0), (256.0, 316.0), (360.0, 192.0)):
+            c.add(c.sd_segment(108.0, y_tr, 404.0, y_tr, 14.0))
+            c.sub(c.sd_circle(knob_x, y_tr, 44.0))
+            c.add(c.sd_ring(knob_x, y_tr, 32.0, 24.0))
+
+    elif slug == "palette":
+        c.add(c.sd_circle(256.0, 256.0, 166.0))
+        c.sub(c.sd_circle(394.0, 290.0, 54.0))
+        for wx, wy in ((176.0, 206.0), (232.0, 150.0), (312.0, 174.0), (168.0, 294.0)):
+            c.sub(c.sd_circle(wx, wy, 24.0))
+        c.sub(c.sd_circle(306.0, 328.0, 30.0))
+
+    elif slug == "data":
+        c.add(c.sd_ellipse_ring(256.0, 146.0, 136.0, 46.0, 32.0))
+        c.add(c.sd_segment(120.0, 146.0, 120.0, 366.0, 16.0))
+        c.add(c.sd_segment(392.0, 146.0, 392.0, 366.0, 16.0))
+        mid_ell = c.sd_ellipse_ring(256.0, 256.0, 136.0, 46.0, 30.0)
+        c.add(np.where(c.y >= 256.0, mid_ell, 1e6))
+        bot_ell = c.sd_ellipse_ring(256.0, 366.0, 136.0, 46.0, 32.0)
+        c.add(np.where(c.y >= 366.0, bot_ell, 1e6))
+
+    elif slug in ("eye", "eye_off"):
+        c.add(c.sd_arc_deg(256.0, 340.48, 184.48, 207.25, 332.75, 34.0))
+        c.add(c.sd_arc_deg(256.0, 171.52, 184.48, 27.25, 152.75, 34.0))
+        c.add(c.sd_circle(256.0, 256.0, 54.0))
+        c.sub(c.sd_circle(274.0, 238.0, 16.0))
+        if slug == "eye_off":
+            c.sub(c.sd_segment(112.0, 112.0, 400.0, 400.0, 34.0))
+            c.add(c.sd_segment(112.0, 112.0, 400.0, 400.0, 18.0))
+
+    elif slug == "lock":
+        c.add(c.sd_arc_deg(256.0, 172.0, 74.0, 180.0, 360.0, 34.0))
+        c.add(c.sd_segment(182.0, 172.0, 182.0, 236.0, 17.0))
+        c.add(c.sd_segment(330.0, 172.0, 330.0, 236.0, 17.0))
+        c.add(np.abs(c.sd_rrect(256.0, 320.0, 124.0, 88.0, 26.0)) - 17.0)
+        c.add(c.sd_circle(256.0, 308.0, 20.0))
+        c.add(c.sd_segment(256.0, 308.0, 256.0, 348.0, 12.0))
+
+    elif slug == "edit_pen":
+        barrel_pts = [
+            (344.0, 112.0),
+            (400.0, 168.0),
+            (212.0, 356.0),
+            (120.0, 392.0),
+            (156.0, 300.0),
+        ]
+        c.add(c.sd_polyline(barrel_pts, 30.0, closed=True))
+        c.add(c.sd_segment(302.0, 154.0, 358.0, 210.0, 14.0))
+        c.add(c.sd_segment(248.0, 396.0, 400.0, 396.0, 16.0))
+
+    else:
+        raise ValueError(f"Unhandled UI icon slug: {slug}")
+
+    return c.to_rgba_128()
+
+
+def build_ui_icon_atlas() -> None:
+    """Generate all 44 pure-white (255,255,255) 128x128 RGBA UI icons in resources/images/ui/icons/."""
+    for slug in UI_ICON_SLUGS:
+        icon_img = _draw_ui_icon(slug)
+        icon_img.save(UI_ICONS_DIR / f"{slug}.png", optimize=True)
+
+
 def main() -> None:
     ensure_dirs()
     build_radial_glow()
@@ -635,6 +1650,8 @@ def main() -> None:
     build_sakura_crest()
     build_rank_emblems()
     build_backgrounds_and_covers()
+    build_app_and_chart_icons()
+    build_ui_icon_atlas()
     print("Generated Sakura Luminous Glass & Moonlit Ink-Sakura assets successfully.")
 
 

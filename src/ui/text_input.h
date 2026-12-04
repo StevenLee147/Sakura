@@ -3,6 +3,7 @@
 // text_input.h — 单行文本输入框 UI 组件
 
 #include "ui_base.h"
+#include "ui/icon_catalog.h"
 #include "core/resource_manager.h"
 #include "core/renderer.h"
 #include <string>
@@ -30,6 +31,8 @@ public:
 
     void SetPlaceholder(const std::string& text) { m_placeholder = text; }
     void SetMaxLength(int len)                    { m_maxLength = len; }
+    void SetLeadingIcon(IconId icon)              { m_leadingIcon = icon; }
+    IconId GetLeadingIcon() const noexcept        { return m_leadingIcon; }
 
     bool IsFocused() const { return m_isFocused; }
     void SetFocused(bool focused);
@@ -62,6 +65,7 @@ public:
 private:
     std::string              m_text;
     std::string              m_placeholder;
+    IconId                   m_leadingIcon = IconId::None;
     int                      m_maxLength;
     size_t                   m_cursorPos = 0;    // 字符索引
     bool                     m_isFocused = false;

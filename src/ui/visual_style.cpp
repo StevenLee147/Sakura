@@ -1,6 +1,7 @@
 // visual_style.cpp — Sakura 唯一主视觉的页面级绘制与组件样式助手
 
 #include "visual_style.h"
+#include "ui/ui_icon.h"
 #include "core/theme.h"
 #include "core/config.h"
 #include "core/resource_manager.h"
@@ -331,13 +332,61 @@ void VisualStyle::DrawBadgePill(sakura::core::Renderer& renderer,
                                 float fontSize,
                                 sakura::core::Color fill,
                                 sakura::core::Color border,
-                                sakura::core::Color textColor)
+                                sakura::core::Color textColor,
+                                IconId leadingIcon)
 {
+    if (rect.width <= 0.0f || rect.height <= 0.0f)
+        return;
+
     const float r = rect.height * 0.5f;
     sakura::core::Color fillBot = WithAlpha(fill, 0.78f);
     renderer.DrawRoundedGradientRect(rect, r, fill, fill, fillBot, fillBot, 10, true);
     renderer.DrawRoundedRectOutlineGradient(
         rect, r, border, WithAlpha(border, 0.35f), 0.0012f, 10);
+
+    if (leadingIcon != IconId::None)
+    {
+        if (text.empty())
+        {
+            UIIcon::Draw(renderer, leadingIcon, rect, textColor, 0.58f);
+            return;
+        }
+
+        const auto iconSq = UIIcon::ComputeSquareDestRect(renderer, rect, 0.54f);
+        const float padX  = std::clamp(iconSq.width * 0.65f, 0.004f, rect.width * 0.16f);
+        const float gap   = std::clamp(iconSq.width * 0.38f, 0.0025f, rect.width * 0.08f);
+        const sakura::core::NormRect leftIconSlot{
+            rect.x + padX,
+            iconSq.y,
+            iconSq.width,
+            iconSq.height
+        };
+        UIIcon::Draw(renderer, leadingIcon, leftIconSlot, textColor, 1.0f);
+
+        if (font != sakura::core::INVALID_HANDLE)
+        {
+            const float rightPad  = padX * 0.85f;
+            const float textAreaX = leftIconSlot.x + leftIconSlot.width + gap;
+            const float textAreaW = std::max(0.0f, (rect.x + rect.width - rightPad) - textAreaX);
+            if (textAreaW > 0.001f)
+            {
+                auto m = renderer.MeasureText(font, text, fontSize);
+                float drawSize = fontSize;
+                if (m.width > textAreaW && m.width > 0.0001f)
+                {
+                    drawSize = fontSize * (textAreaW / m.width);
+                    m = renderer.MeasureText(font, text, drawSize);
+                }
+                renderer.DrawText(
+                    font, text,
+                    textAreaX + textAreaW * 0.5f,
+                    rect.y + (rect.height - m.height) * 0.5f,
+                    drawSize, textColor, sakura::core::TextAlign::Center);
+            }
+        }
+        return;
+    }
+
     if (font != sakura::core::INVALID_HANDLE && !text.empty())
     {
         const auto m = renderer.MeasureText(font, text, fontSize);

@@ -1,6 +1,7 @@
 // button.cpp — 按钮 UI 组件实现
 
 #include "button.h"
+#include "ui/ui_icon.h"
 #include "core/input.h"
 #include "core/theme.h"
 #include "utils/easing.h"
@@ -190,20 +191,71 @@ void Button::Render(sakura::core::Renderer& renderer)
             scaledRect, m_cornerRadius, borderTop, borderBot, 0.0014f, 12);
     }
 
-    // 绘制文字
-    if (!m_text.empty())
-    {
-        sakura::core::Color textColor = m_colors.text;
-        if (!m_isEnabled)
-            textColor = { 150, 150, 150, 180 };
-        textColor.a = static_cast<uint8_t>(textColor.a * m_opacity);
+    // 绘制图标与文字
+    sakura::core::Color textColor = m_colors.text;
+    if (!m_isEnabled)
+        textColor = { 150, 150, 150, 180 };
+    textColor.a = static_cast<uint8_t>(textColor.a * m_opacity);
 
+    if (m_icon != IconId::None && m_text.empty())
+    {
+        UIIcon::Draw(renderer, m_icon, scaledRect, textColor, m_iconRatio * 1.35f);
+    }
+    else if (m_icon != IconId::None && !m_text.empty())
+    {
+        const auto textMetrics = renderer.MeasureText(m_fontHandle, m_text, m_normFontSize);
+        const float textW = textMetrics.width;
+        const float textY = cy - textMetrics.height * 0.5f;
+
+        const sakura::core::NormRect iconSlotRef{
+            scaledRect.x,
+            scaledRect.y,
+            scaledRect.width,
+            scaledRect.height * m_iconRatio
+        };
+        const auto iconSq = UIIcon::ComputeSquareDestRect(renderer, iconSlotRef, 1.0f);
+        const float iconW = iconSq.width;
+        const float iconH = iconSq.height;
+        const float gap   = scaledRect.height * 0.16f;
+
+        float iconX = scaledRect.x + m_textPadding;
+        float textX = iconX + iconW + gap;
+        if (m_textAlign == sakura::core::TextAlign::Center)
+        {
+            const float groupW = iconW + gap + textW;
+            iconX = scaledRect.x + (scaledRect.width - groupW) * 0.5f;
+            textX = iconX + iconW + gap;
+        }
+        else if (m_textAlign == sakura::core::TextAlign::Right)
+        {
+            const float groupW = iconW + gap + textW;
+            iconX = scaledRect.x + scaledRect.width - m_textPadding - groupW;
+            textX = iconX + iconW + gap;
+        }
+
+        const sakura::core::NormRect iconSlot{
+            iconX,
+            cy - iconH * 0.5f,
+            iconW,
+            iconH
+        };
+        UIIcon::Draw(renderer, m_icon, iconSlot, textColor, 1.0f);
+        renderer.DrawText(m_fontHandle, m_text,
+                          textX, textY, m_normFontSize,
+                          textColor,
+                          sakura::core::TextAlign::Left);
+    }
+    else if (!m_text.empty())
+    {
         float textX = cx;
-        float textY = cy - renderer.MeasureText(m_fontHandle,m_text,m_normFontSize).height * 0.5f;
-        
-        if (m_textAlign == sakura::core::TextAlign::Left) {
+        float textY = cy - renderer.MeasureText(m_fontHandle, m_text, m_normFontSize).height * 0.5f;
+
+        if (m_textAlign == sakura::core::TextAlign::Left)
+        {
             textX = scaledRect.x + m_textPadding;
-        } else if (m_textAlign == sakura::core::TextAlign::Right) {
+        }
+        else if (m_textAlign == sakura::core::TextAlign::Right)
+        {
             textX = scaledRect.x + scaledRect.width - m_textPadding;
         }
 

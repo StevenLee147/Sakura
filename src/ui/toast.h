@@ -3,6 +3,7 @@
 // toast.h — Toast 通知 UI 组件（右下角滑入/停留/滑出）
 
 #include "ui_base.h"
+#include "ui/icon_catalog.h"
 #include "core/resource_manager.h"
 #include "core/renderer.h"
 #include <string>
@@ -89,7 +90,7 @@ private:
     // 根据 type 返回颜色
     static sakura::core::Color GetTypeColor(ToastType type);
     static sakura::core::Color GetIconColor(ToastType type);
-    static const char*         GetTypeIcon(ToastType type);
+    static IconId              GetTypeIconId(ToastType type);
 };
 
 } // namespace sakura::ui

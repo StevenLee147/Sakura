@@ -8,6 +8,7 @@
 #include "game/chart_utils.h"
 #include "game/pp_calculator.h"
 #include "ui/toast.h"
+#include "ui/ui_icon.h"
 #include "ui/visual_style.h"
 
 #include <algorithm>
@@ -69,7 +70,7 @@ void ProfileCardModal::EnsureButtons()
         return b;
     };
 
-    m_btnToggleRival = makeBtn({ 0.195f, 0.818f, 0.152f, 0.046f }, "✦ 加为劲敌", ButtonVariant::Primary, [this]()
+    m_btnToggleRival = makeBtn({ 0.195f, 0.818f, 0.152f, 0.046f }, "加为劲敌", ButtonVariant::Primary, [this]()
     {
         if (m_busy || m_loading || m_profile.userId.empty()) return;
         auto& api = sakura::net::APIClient::GetInstance();
@@ -102,8 +103,9 @@ void ProfileCardModal::EnsureButtons()
         if (removeNow) api.RemoveRivalAsync(tid, doneCb);
         else           api.AddRivalAsync(tid, doneCb);
     });
+    m_btnToggleRival->SetIcon(IconId::RivalSwords);
 
-    m_btnTargetRival = makeBtn({ 0.357f, 0.818f, 0.162f, 0.046f }, "◎ 设为目标劲敌", ButtonVariant::Accent, [this]()
+    m_btnTargetRival = makeBtn({ 0.357f, 0.818f, 0.162f, 0.046f }, "设为目标劲敌", ButtonVariant::Accent, [this]()
     {
         if (m_profile.userId.empty()) return;
         auto& cfg = sakura::core::Config::GetInstance();
@@ -126,8 +128,9 @@ void ProfileCardModal::EnsureButtons()
         RefreshButtonLabels();
         if (m_onRivalChanged) m_onRivalChanged();
     });
+    m_btnTargetRival->SetIcon(IconId::Sparkle);
 
-    m_btnChallengeGhost = makeBtn({ 0.529f, 0.818f, 0.162f, 0.046f }, "▶ 挑战幽灵回放", ButtonVariant::Secondary, [this]()
+    m_btnChallengeGhost = makeBtn({ 0.529f, 0.818f, 0.162f, 0.046f }, "挑战幽灵回放", ButtonVariant::Secondary, [this]()
     {
         if (m_selectedScoreRow < 0 || m_selectedScoreRow >= static_cast<int>(m_profile.bestScores.size()))
             return;
@@ -145,6 +148,7 @@ void ProfileCardModal::EnsureButtons()
             m_onChallengeGhost(itemCopy, rivalName);
         }
     });
+    m_btnChallengeGhost->SetIcon(IconId::Play);
 
     m_btnClose = makeBtn({ 0.701f, 0.818f, 0.104f, 0.046f }, "关 闭", ButtonVariant::Secondary, [this]() { Close(); });
 }
@@ -153,16 +157,20 @@ void ProfileCardModal::RefreshButtonLabels()
 {
     EnsureButtons();
     const auto me = sakura::net::APIClient::GetInstance().GetCurrentUser();
-    const bool isSelf = (!me.id.empty() && me.id == m_profile.userId);
+    const bool isSelf  = (!me.id.empty() && me.id == m_profile.userId);
+    const bool isRival = m_profile.isRival;
     m_btnToggleRival->SetEnabled(!m_loading && !m_busy && !isSelf && !m_profile.userId.empty());
-    m_btnToggleRival->SetText(m_profile.isRival ? "✓ 已是劲敌 (移除)" : "✦ 加为劲敌");
+    m_btnToggleRival->SetIcon(isRival ? IconId::Check : IconId::RivalSwords);
+    m_btnToggleRival->SetText(isRival ? "已是劲敌 (移除)" : "加为劲敌");
 
     const std::string targetId = sakura::core::Config::GetInstance().Get<std::string>(
         sakura::core::ConfigKeys::kTargetRivalId, "");
     const bool isTarget = (!m_profile.userId.empty() && targetId == m_profile.userId);
     m_btnTargetRival->SetEnabled(!m_loading && !isSelf && !m_profile.userId.empty());
-    m_btnTargetRival->SetText(isTarget ? "★ 已锁目标劲敌" : "◎ 设为目标劲敌");
+    m_btnTargetRival->SetIcon(isTarget ? IconId::StarFilled : IconId::Sparkle);
+    m_btnTargetRival->SetText(isTarget ? "已锁目标劲敌" : "设为目标劲敌");
 
+    m_btnChallengeGhost->SetIcon(IconId::Play);
     const bool canGhost = !m_loading &&
         m_selectedScoreRow >= 0 &&
         m_selectedScoreRow < static_cast<int>(m_profile.bestScores.size()) &&
@@ -246,7 +254,8 @@ void ProfileCardModal::Render(sakura::core::Renderer& renderer)
     if (m_profile.isMutual)
     {
         VisualStyle::DrawBadgePill(renderer, { x0 + 0.155f, 0.132f, 0.138f, 0.026f },
-            "✦ 宿命劲敌 · MUTUAL", m_font, 0.0122f, { 68, 38, 74, 228 }, kPink, kPink);
+            "宿命劲敌 · MUTUAL", m_font, 0.0122f, { 68, 38, 74, 228 }, kPink, kPink,
+            IconId::Sparkle);
     }
 
     const std::string dispName = m_profile.username.empty() ? m_profile.userId : m_profile.username;
@@ -255,9 +264,10 @@ void ProfileCardModal::Render(sakura::core::Renderer& renderer)
     float badgeX = x0;
     if (!m_profile.danBadge.empty())
     {
-        VisualStyle::DrawBadgePill(renderer, { badgeX, 0.214f, 0.078f, 0.028f },
-            "[" + m_profile.danBadge + "]", m_font, 0.0135f, { 58, 40, 82, 226 }, kGold, kGold);
-        badgeX += 0.086f;
+        VisualStyle::DrawBadgePill(renderer, { badgeX, 0.214f, 0.084f, 0.028f },
+            "[" + m_profile.danBadge + "]", m_font, 0.0135f, { 58, 40, 82, 226 }, kGold, kGold,
+            IconId::DanCrest);
+        badgeX += 0.092f;
     }
     if (!m_profile.featuredTitle.empty())
     {
@@ -265,8 +275,18 @@ void ProfileCardModal::Render(sakura::core::Renderer& renderer)
             m_profile.featuredTitle, m_font, 0.0135f, { 34, 44, 74, 220 }, kCyan, kCyan);
     }
 
-    const std::string ratingStr = "★ " + sakura::game::PPCalculator::FormatRating(m_profile.sakuraRating);
-    renderer.DrawText(m_font, ratingStr, x0 + w, 0.166f, 0.034f, kGold, sakura::core::TextAlign::Right);
+    const float invAspect = static_cast<float>(renderer.GetScreenHeight()) /
+                            static_cast<float>(std::max(1, renderer.GetScreenWidth()));
+    const std::string ratingStr = sakura::game::PPCalculator::FormatRating(m_profile.sakuraRating);
+    const float rtFontSz = 0.034f;
+    const auto  rtMeas   = renderer.MeasureText(m_font, ratingStr, rtFontSz);
+    const float rtLineH  = std::max(rtFontSz, rtMeas.height);
+    const float rtIconH  = 0.034f;
+    const float rtIconW  = rtIconH * invAspect;
+    renderer.DrawText(m_font, ratingStr, x0 + w, 0.166f, rtFontSz, kGold, sakura::core::TextAlign::Right);
+    UIIcon::Draw(renderer, IconId::StarFilled,
+        { x0 + w - rtMeas.width - rtIconW - 0.005f, 0.166f + (rtLineH - rtIconH) * 0.5f, rtIconW, rtIconH },
+        kGold);
     renderer.DrawText(m_font,
         FmtDec(m_profile.totalPP, 1) + " PP  ·  游玩 " + std::to_string(m_profile.playCount) +
         " 局  ·  粉丝 " + std::to_string(m_profile.followerCount) + " / 劲敌 " + std::to_string(m_profile.rivalCount),
@@ -307,8 +327,8 @@ void ProfileCardModal::Render(sakura::core::Renderer& renderer)
             VisualStyle::DrawTextFit(renderer, m_font, titleLine, x0 + 0.052f, ry + 0.009f, 0.0185f, 0.305f, kWhite);
 
             std::string subLine = "Rating " + FmtDec(item.chartRating, 2) + "  ·  " + FmtDec(item.pp, 1) + " PP";
-            if (item.isAllPerfect) subLine += "  ·  ✦ AP";
-            else if (item.isFullCombo) subLine += "  ·  ★ FC";
+            if (item.isAllPerfect) subLine += "  ·  AP";
+            else if (item.isFullCombo) subLine += "  ·  FC";
             if (item.hasReplay) subLine += "  ·  含回放";
             VisualStyle::DrawTextFit(renderer, m_font, subLine, x0 + 0.052f, ry + 0.036f, 0.0138f, 0.305f, item.hasReplay ? kMint : kDim);
 

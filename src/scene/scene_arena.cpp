@@ -13,6 +13,7 @@
 #include "game/play_session.h"
 #include "game/replay.h"
 #include "ui/toast.h"
+#include "ui/ui_icon.h"
 #include "ui/visual_style.h"
 #include "utils/logger.h"
 
@@ -418,13 +419,15 @@ void SceneArena::OnEnter()
         {
             m_manager.SwitchScene(std::make_unique<SceneMenu>(m_manager), TransitionType::SilkShutter, 0.38f);
         }, ButtonVariant::Secondary, 0.020f);
+    m_btnBack->SetIcon(IconId::Back);
 
-    m_btnJoinSelected = MakeBtn({ 0.058f, 0.796f, 0.286f, 0.052f }, "加入选中房间  →", m_font,
+    m_btnJoinSelected = MakeBtn({ 0.058f, 0.796f, 0.286f, 0.052f }, "加入选中房间", m_font,
         [this]()
         {
             if (m_selectedRoomRow >= 0 && m_selectedRoomRow < static_cast<int>(m_rooms.size()))
                 JoinRoom(m_rooms[m_selectedRoomRow].code);
         }, ButtonVariant::Primary, 0.020f);
+    m_btnJoinSelected->SetIcon(IconId::Play);
 
     m_btnRefreshLobby = MakeBtn({ 0.358f, 0.796f, 0.164f, 0.052f }, "刷新列表 / F5", m_font,
         [this]() { RefreshLobby(); }, ButtonVariant::Secondary, 0.019f);
@@ -436,10 +439,11 @@ void SceneArena::OnEnter()
                 JoinRoom(m_codeInput->GetText());
         }, ButtonVariant::Accent, 0.019f);
 
-    m_btnCreateRoom = MakeBtn({ 0.580f, 0.782f, 0.360f, 0.058f }, "✦ 创建对战房间  /  CREATE ROOM", m_font,
+    m_btnCreateRoom = MakeBtn({ 0.580f, 0.782f, 0.360f, 0.058f }, "创建对战房间  /  CREATE ROOM", m_font,
         [this]() { CreateRoom(); }, ButtonVariant::Primary, 0.020f);
+    m_btnCreateRoom->SetIcon(IconId::Sparkle);
 
-    m_btnTabSeason = MakeBtn({ 0.360f, 0.052f, 0.156f, 0.042f }, "✦ 樱华排位赛", m_font,
+    m_btnTabSeason = MakeBtn({ 0.360f, 0.052f, 0.156f, 0.042f }, "樱华排位赛", m_font,
         [this]()
         {
             if (m_arenaTabMode != 0)
@@ -449,7 +453,8 @@ void SceneArena::OnEnter()
             }
             RefreshSeasonData();
         }, ButtonVariant::Primary, 0.0175f);
-    m_btnTabRooms = MakeBtn({ 0.526f, 0.052f, 0.156f, 0.042f }, "◈ 多人对战房", m_font,
+    m_btnTabSeason->SetIcon(IconId::Trophy, 0.44f);
+    m_btnTabRooms = MakeBtn({ 0.526f, 0.052f, 0.156f, 0.042f }, "多人对战房", m_font,
         [this]()
         {
             if (m_arenaTabMode != 1)
@@ -459,14 +464,16 @@ void SceneArena::OnEnter()
             }
             RefreshLobby();
         }, ButtonVariant::Secondary, 0.0175f);
+    m_btnTabRooms->SetIcon(IconId::RivalSwords, 0.44f);
     m_btnRefreshSeason = MakeBtn({ 0.790f, 0.798f, 0.150f, 0.048f }, "刷新排位 / F5", m_font,
         [this]() { RefreshSeasonData(); }, ButtonVariant::Secondary, 0.0175f);
     for (int i = 0; i < 3; ++i)
     {
         const float sy = 0.392f + static_cast<float>(i) * 0.152f;
         m_btnPlaySeasonStage[static_cast<std::size_t>(i)] = MakeBtn(
-            { 0.420f, sy + 0.036f, 0.102f, 0.058f }, "出击 →", m_font,
+            { 0.420f, sy + 0.036f, 0.102f, 0.058f }, "出击", m_font,
             [this, i]() { LaunchSeasonStage(i); }, ButtonVariant::Primary, 0.0175f);
+        m_btnPlaySeasonStage[static_cast<std::size_t>(i)]->SetIcon(IconId::Play, 0.44f);
     }
 
     // 选曲与难度切换按钮（大厅建房与房主选歌复用）
@@ -501,24 +508,35 @@ void SceneArena::OnEnter()
         m_selectedDiffIdx = (m_selectedDiffIdx + diffCount + delta) % diffCount;
     };
 
-    m_btnPrevSong = MakeBtn(LOBBY_PREV_SONG_RECT, "◀", m_font,
+    m_btnPrevSong = MakeBtn(LOBBY_PREV_SONG_RECT, "", m_font,
         [cycleSong]() { cycleSong(-1); }, ButtonVariant::Secondary, 0.019f);
-    m_btnNextSong = MakeBtn(LOBBY_NEXT_SONG_RECT, "▶", m_font,
+    m_btnPrevSong->SetText("");
+    m_btnPrevSong->SetIcon(IconId::ChevronLeft, 0.52f);
+    m_btnNextSong = MakeBtn(LOBBY_NEXT_SONG_RECT, "", m_font,
         [cycleSong]() { cycleSong(+1); }, ButtonVariant::Secondary, 0.019f);
-    m_btnPrevDiff = MakeBtn(LOBBY_PREV_DIFF_RECT, "◀", m_font,
+    m_btnNextSong->SetText("");
+    m_btnNextSong->SetIcon(IconId::ChevronRight, 0.52f);
+    m_btnPrevDiff = MakeBtn(LOBBY_PREV_DIFF_RECT, "", m_font,
         [cycleDiff]() { cycleDiff(-1); }, ButtonVariant::Secondary, 0.018f);
-    m_btnNextDiff = MakeBtn(LOBBY_NEXT_DIFF_RECT, "▶", m_font,
+    m_btnPrevDiff->SetText("");
+    m_btnPrevDiff->SetIcon(IconId::ChevronLeft, 0.52f);
+    m_btnNextDiff = MakeBtn(LOBBY_NEXT_DIFF_RECT, "", m_font,
         [cycleDiff]() { cycleDiff(+1); }, ButtonVariant::Secondary, 0.018f);
+    m_btnNextDiff->SetText("");
+    m_btnNextDiff->SetIcon(IconId::ChevronRight, 0.52f);
 
     // 房间内专属按钮
-    m_btnLeaveRoom = MakeBtn({ 0.04f, 0.904f, 0.160f, 0.054f }, "← 离开房间 / Esc", m_font,
+    m_btnLeaveRoom = MakeBtn({ 0.04f, 0.904f, 0.160f, 0.054f }, "离开房间 / Esc", m_font,
         [this]() { LeaveCurrentRoom(); }, ButtonVariant::Danger, 0.0195f);
+    m_btnLeaveRoom->SetIcon(IconId::Back);
 
-    m_btnApplyChart = MakeBtn({ 0.058f, 0.758f, 0.304f, 0.050f }, "同步房间课题曲  ↻", m_font,
+    m_btnApplyChart = MakeBtn({ 0.058f, 0.758f, 0.304f, 0.050f }, "同步房间课题曲", m_font,
         [this]() { ApplyHostChartSelection(); }, ButtonVariant::Accent, 0.019f);
+    m_btnApplyChart->SetIcon(IconId::SyncSpin);
 
-    m_btnReadyOrStart = MakeBtn({ 0.72f, 0.904f, 0.24f, 0.054f }, "✦ 准备就绪  /  READY", m_font,
+    m_btnReadyOrStart = MakeBtn({ 0.72f, 0.904f, 0.24f, 0.054f }, "准备就绪  /  READY", m_font,
         [this]() { ToggleReadyOrStart(); }, ButtonVariant::Primary, 0.0205f);
+    m_btnReadyOrStart->SetIcon(IconId::Play);
 
     // 6 条预设快捷短语紧凑按钮（3 列 x 2 行）
     for (int i = 0; i < kQuickPhraseCount; ++i)
@@ -1523,6 +1541,7 @@ void SceneArena::OnUpdate(float dt)
             {
                 const int pct = std::clamp(static_cast<int>(std::lround(m_chartSyncProgress * 100.0f)), 0, 100);
                 m_btnReadyOrStart->SetText("同步中 " + std::to_string(pct) + "%");
+                m_btnReadyOrStart->SetIcon(IconId::SyncSpin);
                 VisualStyle::ApplyButton(m_btnReadyOrStart.get(), ButtonVariant::Accent);
                 m_btnReadyOrStart->SetEnabled(false);
             }
@@ -1530,36 +1549,41 @@ void SceneArena::OnUpdate(float dt)
             {
                 if (!room.marketChartId.empty())
                 {
-                    m_btnReadyOrStart->SetText("⬇ 一键同步房间谱面");
+                    m_btnReadyOrStart->SetText("一键同步房间谱面");
+                    m_btnReadyOrStart->SetIcon(IconId::Download);
                     VisualStyle::ApplyButton(m_btnReadyOrStart.get(), ButtonVariant::Accent);
                     m_btnReadyOrStart->SetEnabled(!m_busy && !m_launchingMatch);
                 }
                 else
                 {
-                    m_btnReadyOrStart->SetText("! 缺少未发布自制谱");
+                    m_btnReadyOrStart->SetText("缺少未发布自制谱");
+                    m_btnReadyOrStart->SetIcon(IconId::Warning);
                     VisualStyle::ApplyButton(m_btnReadyOrStart.get(), ButtonVariant::Secondary);
                     m_btnReadyOrStart->SetEnabled(false);
                 }
             }
             else if (room.status == "playing")
             {
-                m_btnReadyOrStart->SetText(meDone ? "等待全员完赛结算..." : "进入对局  →");
+                m_btnReadyOrStart->SetText(meDone ? "等待全员完赛结算..." : "进入对局");
+                m_btnReadyOrStart->SetIcon(meDone ? IconId::SyncSpin : IconId::Play);
                 VisualStyle::ApplyButton(m_btnReadyOrStart.get(), ButtonVariant::Secondary);
                 m_btnReadyOrStart->SetEnabled(!m_busy && !m_launchingMatch && !meDone);
             }
             else if (isHost)
             {
                 m_btnReadyOrStart->SetText(room.status == "finished"
-                    ? "✦ 再战一局  /  START MATCH"
-                    : "✦ 开始对战  /  START MATCH");
+                    ? "再战一局  /  START MATCH"
+                    : "开始对战  /  START MATCH");
+                m_btnReadyOrStart->SetIcon(IconId::Play);
                 VisualStyle::ApplyButton(m_btnReadyOrStart.get(), ButtonVariant::Primary);
                 m_btnReadyOrStart->SetEnabled(!m_busy && !m_launchingMatch);
             }
             else
             {
                 m_btnReadyOrStart->SetText(meReady
-                    ? "✓ 已准备  ·  点击取消"
-                    : "✦ 准备就绪  /  READY");
+                    ? "已准备  ·  点击取消"
+                    : "准备就绪  /  READY");
+                m_btnReadyOrStart->SetIcon(meReady ? IconId::Check : IconId::Play);
                 VisualStyle::ApplyButton(m_btnReadyOrStart.get(),
                     meReady ? ButtonVariant::Accent : ButtonVariant::Primary);
                 m_btnReadyOrStart->SetEnabled(!m_busy && !m_launchingMatch);
@@ -1680,27 +1704,31 @@ void SceneArena::OnRender(sakura::core::Renderer& renderer)
         const std::string badgePrefix = me.danBadge.empty() ? "" : ("[" + me.danBadge + "] ");
         if (passState == AuthState::AuthenticatedOnline)
         {
-            const std::string userLabel = "● " + badgePrefix + me.username +
+            UIIcon::Draw(renderer, IconId::OnlineDot, { 0.716f, 0.073f, 0.013f, 0.018f }, kMint);
+            const std::string userLabel = badgePrefix + me.username +
                 (me.isGuest ? " (访客)" : "");
             VisualStyle::DrawTextFit(renderer, m_font, userLabel,
-                0.716f, 0.072f, 0.0175f, 0.228f, kMint);
+                0.732f, 0.072f, 0.0175f, 0.212f, kMint);
         }
         else if (passState == AuthState::AuthenticatedOffline)
         {
-            const std::string userLabel = "◈ " + badgePrefix + me.username + " · 离线保活";
+            UIIcon::Draw(renderer, IconId::SyncSpin, { 0.716f, 0.073f, 0.013f, 0.018f }, kGold);
+            const std::string userLabel = badgePrefix + me.username + " · 离线保活";
             VisualStyle::DrawTextFit(renderer, m_font, userLabel,
-                0.716f, 0.072f, 0.0165f, 0.228f, kGold);
+                0.732f, 0.072f, 0.0165f, 0.212f, kGold);
         }
         else if (passState == AuthState::SessionExpired)
         {
-            const std::string expLabel = "! " + (me.username.empty() ? std::string("在线会话") : me.username) + " · 需重登";
+            UIIcon::Draw(renderer, IconId::Warning, { 0.716f, 0.073f, 0.013f, 0.018f }, kCoral);
+            const std::string expLabel = (me.username.empty() ? std::string("在线会话") : me.username) + " · 需重登";
             VisualStyle::DrawTextFit(renderer, m_font, expLabel,
-                0.716f, 0.072f, 0.0165f, 0.228f, kCoral);
+                0.732f, 0.072f, 0.0165f, 0.212f, kCoral);
         }
         else
         {
-            VisualStyle::DrawTextFit(renderer, m_font, "○ 未登录 · 建房/入房自动启用访客",
-                0.716f, 0.072f, 0.016f, 0.228f, kGold);
+            UIIcon::Draw(renderer, IconId::OfflineRing, { 0.716f, 0.073f, 0.013f, 0.018f }, kGold);
+            VisualStyle::DrawTextFit(renderer, m_font, "未登录 · 建房/入房自动启用访客",
+                0.732f, 0.072f, 0.016f, 0.212f, kGold);
         }
     }
 
@@ -1730,7 +1758,8 @@ void SceneArena::OnRender(sakura::core::Renderer& renderer)
             renderer.DrawRoundedRectOutlineGradient(tierBanner, 0.013f, tierCol, kPink.WithAlpha(110), 0.0014f);
 
             renderer.DrawText(m_font, "CURRENT TIER · 当季樱华段位", 0.076f, 0.238f, 0.0128f, kDim);
-            renderer.DrawText(m_font, "✦ 「" + tier.tierName + "」", 0.076f, 0.264f, 0.032f, tierCol);
+            UIIcon::Draw(renderer, IconId::DanCrest, { 0.076f, 0.266f, 0.022f, 0.030f }, tierCol);
+            renderer.DrawText(m_font, "「" + tier.tierName + "」", 0.101f, 0.264f, 0.032f, tierCol);
             const std::string spRight = std::to_string(m_seasonStanding.totalSP) + " / 3500 SP" +
                 (m_seasonMyRank.has_value() ? ("  ·  #" + std::to_string(*m_seasonMyRank)) : "");
             renderer.DrawText(m_font, spRight, 0.504f, 0.268f, 0.021f, kGold, TextAlign::Right);
@@ -1782,7 +1811,7 @@ void SceneArena::OnRender(sakura::core::Renderer& renderer)
             if (m_seasonLbEntries.empty())
             {
                 renderer.DrawText(m_font, "暂无排位上榜选手", 0.760f, 0.480f, 0.021f, kWhite, TextAlign::Center);
-                renderer.DrawText(m_font, "点击左侧三阶课题「出击 →」率先登榜", 0.760f, 0.520f, 0.0145f, kDim, TextAlign::Center);
+                renderer.DrawText(m_font, "点击左侧三阶课题「出击」率先登榜", 0.760f, 0.520f, 0.0145f, kDim, TextAlign::Center);
             }
             else
             {
@@ -2086,20 +2115,25 @@ void SceneArena::OnRender(sakura::core::Renderer& renderer)
     renderer.DrawText(m_font, "CURRENT SONG / 当前对战课题曲", 0.072f, 0.380f, 0.0125f, kDim);
     const ChartInfo* localRoomChart = FindChartInList(m_charts, room.chartId, room.chartTitle);
     const bool needChartSync = !isHost && (localRoomChart == nullptr || m_roomChartMissing || m_roomChartHashMismatch);
-    std::string installTag = "● 本地已安装";
+    std::string installTag = "本地已安装";
+    IconId installIcon     = IconId::Check;
     Color installColor     = kMint;
     if (m_chartSyncing)
     {
         const int pct = std::clamp(static_cast<int>(std::lround(m_chartSyncProgress * 100.0f)), 0, 100);
-        installTag   = "↻ 同步中 " + std::to_string(pct) + "%";
+        installTag   = "同步中 " + std::to_string(pct) + "%";
+        installIcon  = IconId::SyncSpin;
         installColor = kCyan;
     }
     else if (needChartSync)
     {
-        installTag   = !room.marketChartId.empty() ? "⬇ 可一键同步" : "! 未发布自制谱";
+        installTag   = !room.marketChartId.empty() ? "可一键同步" : "未发布自制谱";
+        installIcon  = !room.marketChartId.empty() ? IconId::Download : IconId::Warning;
         installColor = !room.marketChartId.empty() ? kGold : kCoral;
     }
+    const float installTagW = renderer.MeasureTextWidth(m_font, installTag, 0.0125f);
     renderer.DrawText(m_font, installTag, 0.348f, 0.380f, 0.0125f, installColor, TextAlign::Right);
+    UIIcon::Draw(renderer, installIcon, { 0.348f - installTagW - 0.014f, 0.380f, 0.011f, 0.015f }, installColor);
 
     const std::string roomSongTitle = !room.chartTitle.empty()
         ? room.chartTitle
@@ -2206,16 +2240,18 @@ void SceneArena::OnRender(sakura::core::Renderer& renderer)
         }
         else if (needChartSync && !room.marketChartId.empty())
         {
+            UIIcon::Draw(renderer, IconId::Warning, { 0.074f, 0.660f, 0.012f, 0.017f }, kGold);
             renderer.DrawText(m_font,
-                m_roomChartHashMismatch ? "! 本地谱面版本与房主不一致" : "! 本地缺少房主所选谱面，可从谱面市场同步",
-                0.074f, 0.660f, 0.0145f, kGold);
-            renderer.DrawText(m_font, "· 点击右下角「⬇ 一键同步房间谱面」自动安装", 0.074f, 0.698f, 0.0142f, kCyan);
+                m_roomChartHashMismatch ? "本地谱面版本与房主不一致" : "本地缺少房主所选谱面，可从谱面市场同步",
+                0.089f, 0.660f, 0.0145f, kGold);
+            renderer.DrawText(m_font, "· 点击右下角「一键同步房间谱面」自动安装", 0.074f, 0.698f, 0.0142f, kCyan);
             renderer.DrawText(m_font, "· 同步期间将自动广播「稍等，正在同步房间谱面~」", 0.074f, 0.736f, 0.0138f, kDim);
             renderer.DrawText(m_font, "· 安装校验完成后自动恢复「准备就绪」按钮", 0.074f, 0.774f, 0.0138f, kDim);
         }
         else if (needChartSync && room.marketChartId.empty())
         {
-            renderer.DrawText(m_font, "! 房主选用了未发布的本地自制谱面", 0.074f, 0.660f, 0.0150f, kCoral);
+            UIIcon::Draw(renderer, IconId::Warning, { 0.074f, 0.660f, 0.012f, 0.017f }, kCoral);
+            renderer.DrawText(m_font, "房主选用了未发布的本地自制谱面", 0.089f, 0.660f, 0.0150f, kCoral);
             renderer.DrawText(m_font, "· 该谱面尚未上架在线谱面市场，无法自动拉取", 0.074f, 0.698f, 0.0138f, kDim);
             renderer.DrawText(m_font, "· 请提示房主先发布至谱面市场，或切换其他课题曲", 0.074f, 0.736f, 0.0138f, kGold);
             renderer.DrawText(m_font, "· 您也可在「本地曲库 → 导入谱面」手动导入后返回", 0.074f, 0.774f, 0.0138f, kDim);
@@ -2251,11 +2287,12 @@ void SceneArena::OnRender(sakura::core::Renderer& renderer)
     const Color channelAccent  = wsChannelActive ? kMint : kCyan;
     VisualStyle::DrawBadgePill(renderer,
         { 0.748f, 0.181f, 0.136f, 0.026f },
-        wsChannelActive ? "⚡ 实时全双工 WS" : "↻ HTTP 同步",
+        wsChannelActive ? "实时全双工 WS" : "HTTP 同步",
         m_font, 0.0118f,
         wsChannelActive ? Color{ 20, 44, 42, 222 } : Color{ 22, 36, 58, 222 },
         channelAccent.WithAlpha(185),
-        channelAccent);
+        channelAccent,
+        wsChannelActive ? IconId::OnlineDot : IconId::SyncSpin);
     renderer.DrawText(m_font,
         "r" + std::to_string(room.revision),
         0.942f, 0.184f, 0.0128f, channelAccent, TextAlign::Right);
@@ -2292,7 +2329,8 @@ void SceneArena::OnRender(sakura::core::Renderer& renderer)
         Color topBorder  = isMe ? kCyan : Color{ 166, 176, 214, 78 };
         Color botBorder  { 112, 122, 168, 40 };
         Color medalColor = kDim;
-        std::string rankText = "#" + std::to_string(rank);
+        IconId rankIcon  = IconId::None;
+        const std::string rankText = "#" + std::to_string(rank);
 
         if (rank == 1)
         {
@@ -2301,7 +2339,7 @@ void SceneArena::OnRender(sakura::core::Renderer& renderer)
             topBorder  = { 255, 224, 132, 242 };
             botBorder  = { 246, 178, 102, 148 };
             medalColor = kGold;
-            rankText   = "♛ #1";
+            rankIcon   = IconId::Crown;
         }
         else if (rank == 2)
         {
@@ -2310,7 +2348,7 @@ void SceneArena::OnRender(sakura::core::Renderer& renderer)
             topBorder  = { 224, 234, 252, 228 };
             botBorder  = { 158, 176, 214, 132 };
             medalColor = kSilver;
-            rankText   = "✦ #2";
+            rankIcon   = IconId::Sparkle;
         }
         else if (rank == 3)
         {
@@ -2319,7 +2357,7 @@ void SceneArena::OnRender(sakura::core::Renderer& renderer)
             topBorder  = { 240, 176, 132, 224 };
             botBorder  = { 184, 122, 88, 128 };
             medalColor = kBronze;
-            rankText   = "✦ #3";
+            rankIcon   = IconId::Sparkle;
         }
 
         VisualStyle::DrawGlassCard(renderer, card,
@@ -2336,14 +2374,20 @@ void SceneArena::OnRender(sakura::core::Renderer& renderer)
         VisualStyle::DrawBadgePill(renderer,
             { card.x + 0.010f, rowY + 0.011f, 0.054f, 0.032f },
             rankText, m_font, 0.0135f,
-            { 28, 26, 48, 224 }, medalColor, medalColor);
+            { 28, 26, 48, 224 }, medalColor, medalColor, rankIcon);
 
-        // 在线 / 断线保位指示圆点
+        // 在线 / 断线保位指示图标
         const Color connCol = p.connected ? kMint : kCoral;
-        renderer.DrawCircleFilled(card.x + 0.072f, rowY + 0.018f, 0.0038f, connCol, 16);
+        UIIcon::Draw(renderer, p.connected ? IconId::OnlineDot : IconId::OfflineRing,
+            { card.x + 0.066f, rowY + 0.010f, 0.011f, 0.016f }, connCol);
 
-        // [danBadge] + 用户名 + 连击/断线保位副行
+        // [danBadge] + 房主皇冠 + 用户名 + 连击/断线保位副行
         float nameX = card.x + 0.080f;
+        if (p.isHost)
+        {
+            UIIcon::Draw(renderer, IconId::Crown, { nameX, rowY + 0.008f, 0.013f, 0.019f }, kGold);
+            nameX += 0.016f;
+        }
         if (!p.danBadge.empty())
         {
             VisualStyle::DrawBadgePill(renderer,
@@ -2361,21 +2405,32 @@ void SceneArena::OnRender(sakura::core::Renderer& renderer)
 
         std::string subStatusLine;
         Color subStatusColor = kDim;
+        IconId subStatusIcon = IconId::OnlineDot;
+        Color subIconColor   = kMint;
         if (!p.connected)
         {
-            subStatusLine  = "⟳ 断线重连保位中 (60s)";
+            subStatusLine  = "断线重连保位中 (60s)";
             subStatusColor = kCoral;
+            subStatusIcon  = IconId::SyncSpin;
+            subIconColor   = kCoral;
         }
         else if (p.maxCombo > 0 || p.combo > 0)
         {
-            subStatusLine = "● 在线  ·  连击 " + std::to_string(p.combo) + "x / 最大 " + std::to_string(p.maxCombo) + "x";
+            subStatusLine = "在线  ·  连击 " + std::to_string(p.combo) + "x / 最大 " + std::to_string(p.maxCombo) + "x";
+        }
+        else if (p.isHost)
+        {
+            subStatusLine = "在线  ·  房间主持人";
+            subStatusIcon = IconId::Crown;
+            subIconColor  = kGold;
         }
         else
         {
-            subStatusLine = p.isHost ? "● 在线  ·  房间主持人" : "● 在线  ·  同场挑战者";
+            subStatusLine = "在线  ·  同场挑战者";
         }
+        UIIcon::Draw(renderer, subStatusIcon, { card.x + 0.080f, rowY + 0.031f, 0.011f, 0.015f }, subIconColor);
         VisualStyle::DrawTextFit(renderer, m_font, subStatusLine,
-            card.x + 0.080f, rowY + 0.031f, 0.0122f, 0.198f, subStatusColor);
+            card.x + 0.094f, rowY + 0.031f, 0.0122f, 0.184f, subStatusColor);
 
         // 分数与准确率
         renderer.DrawText(m_font, FormatScore(p.score),
@@ -2393,37 +2448,43 @@ void SceneArena::OnRender(sakura::core::Renderer& renderer)
             { 28, 32, 56, 224 }, gColor, gColor);
 
         // Ready / Host / Finished / Reconnecting 状态胶囊
-        std::string pillText = "○ 未准备";
+        std::string pillText = "未准备";
         Color pillColor      = kDim;
+        IconId pillIcon      = IconId::OfflineRing;
         if (!p.connected)
         {
-            pillText  = "⟳ 重连中";
+            pillText  = "重连中";
             pillColor = kCoral;
+            pillIcon  = IconId::SyncSpin;
         }
         else if (p.finished)
         {
-            pillText  = p.isHost ? "★ 房主·完赛" : "✓ 已完赛";
+            pillText  = p.isHost ? "房主·完赛" : "已完赛";
             pillColor = kGold;
+            pillIcon  = p.isHost ? IconId::Crown : IconId::Check;
         }
         else if (room.status == "playing")
         {
-            pillText  = "● 演奏中";
+            pillText  = "演奏中";
             pillColor = kPink;
+            pillIcon  = IconId::OnlineDot;
         }
         else if (p.isHost)
         {
-            pillText  = p.ready ? "★ 房主·就绪" : "★ 房主";
+            pillText  = p.ready ? "房主·就绪" : "房主";
             pillColor = kGold;
+            pillIcon  = IconId::Crown;
         }
         else if (p.ready)
         {
-            pillText  = "● 已准备";
+            pillText  = "已准备";
             pillColor = kMint;
+            pillIcon  = IconId::Check;
         }
         VisualStyle::DrawBadgePill(renderer,
             { card.x + 0.430f, rowY + 0.012f, 0.084f, 0.030f },
             pillText, m_font, 0.0118f,
-            { 28, 34, 58, 220 }, pillColor, pillColor);
+            { 28, 34, 58, 220 }, pillColor, pillColor, pillIcon);
     }
 
     // ── 房间快捷短语消息流与 6 枚预设短语按钮 ─────────────────────────────────

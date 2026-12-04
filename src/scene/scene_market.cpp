@@ -13,6 +13,7 @@
 #include "game/chart_utils.h"
 #include "game/select_context.h"
 #include "ui/toast.h"
+#include "ui/ui_icon.h"
 #include "ui/visual_style.h"
 #include "utils/logger.h"
 
@@ -70,6 +71,7 @@ void DrawCoverFrame(Renderer& r, FontHandle font, NormRect rect, float cornerRad
                     TextureHandle coverTex, bool isLoading, bool highlighted,
                     bool previewActive, float animTime)
 {
+    (void)font;
     r.DrawSoftShadow(rect, cornerRadius, 0.010f, { 4, 6, 14, 155 }, 0.003f, 8);
     if (coverTex != INVALID_HANDLE)
     {
@@ -84,22 +86,15 @@ void DrawCoverFrame(Renderer& r, FontHandle font, NormRect rect, float cornerRad
             rect, cornerRadius,
             { shA, 38, 72, 240 }, { 28, shB, 68, 240 },
             { 22, 28, 52, 245 }, { shA, 34, 64, 240 }, 8, true);
-        if (font != INVALID_HANDLE)
-        {
-            r.DrawText(font, "樱",
-                rect.x + rect.width * 0.5f,
-                rect.y + rect.height * 0.24f,
-                rect.height * 0.44f,
-                { 246, 178, 206, static_cast<uint8_t>(110 + static_cast<int>(wave * 90.0f)) },
-                TextAlign::Center);
-        }
+        UIIcon::Draw(r, IconId::MusicNote, rect,
+            { 246, 178, 206, static_cast<uint8_t>(110 + static_cast<int>(wave * 90.0f)) }, 0.46f);
     }
     else
     {
         const TextureHandle defTex = VisualStyle::GetDefaultCoverTexture();
         if (defTex != INVALID_HANDLE)
         {
-            r.DrawSprite(defTex, rect, 0.0f, Color::White, 0.94f);
+            r.DrawSprite(defTex, rect, 0.0f, Color::White, 0.78f);
         }
         else
         {
@@ -107,15 +102,8 @@ void DrawCoverFrame(Renderer& r, FontHandle font, NormRect rect, float cornerRad
                 rect, cornerRadius,
                 { 92, 54, 78, 242 }, { 36, 46, 74, 242 },
                 { 22, 28, 48, 245 }, { 56, 42, 70, 242 }, 8, true);
-            if (font != INVALID_HANDLE)
-            {
-                r.DrawText(font, "樱",
-                    rect.x + rect.width * 0.5f,
-                    rect.y + rect.height * 0.24f,
-                    rect.height * 0.44f,
-                    kPink, TextAlign::Center);
-            }
         }
+        UIIcon::Draw(r, IconId::MusicNote, rect, { 246, 178, 206, 220 }, 0.46f);
     }
 
     if (previewActive)
@@ -169,6 +157,7 @@ void SceneMarket::OnEnter()
     m_petalEmitter = m_particles.EmitContinuous(0.5f, -0.02f, 2.8f, sakura::effects::ParticlePresets::SakuraPetal());
 
     m_searchInput = std::make_unique<TextInput>(NormRect{ 0.04f, 0.160f, 0.242f, 0.048f }, m_font, 0.021f, 64);
+    m_searchInput->SetLeadingIcon(IconId::Search);
     m_searchInput->SetPlaceholder("搜索曲名、谱师、标签  /  Ctrl+F");
     m_searchInput->SetOnSubmit([this](const std::string&) { RefreshMarket(); });
 
@@ -201,13 +190,16 @@ void SceneMarket::OnEnter()
                 m_maxLevelSlider->SetValue(m_minLevelSlider->GetValue());
             RefreshMarket();
         }, ButtonVariant::Accent, 0.017f);
+    m_btnApplyFilter->SetIcon(IconId::Filter, 0.44f);
 
     m_btnBatchUpdate = MakeBtn({ 0.435f, 0.064f, 0.162f, 0.044f }, "已装谱面均为最新", m_font,
         [this]() { StartBatchUpdate(); }, ButtonVariant::Secondary, 0.0175f);
+    m_btnBatchUpdate->SetIcon(IconId::Check, 0.44f);
     m_btnBatchUpdate->SetEnabled(false);
 
     m_btnUploadPackage = MakeBtn({ 0.605f, 0.064f, 0.147f, 0.044f }, "上传 .sakura 谱面包", m_font,
         [this]() { OpenUploadFileDialog(); }, ButtonVariant::Accent, 0.0175f);
+    m_btnUploadPackage->SetIcon(IconId::Upload, 0.44f);
     m_btnRefresh = MakeBtn({ 0.760f, 0.064f, 0.095f, 0.044f }, "刷新 / F5", m_font,
         [this]() { RefreshMarket(); }, ButtonVariant::Secondary, 0.0185f);
     m_btnGoLibrary = MakeBtn({ 0.863f, 0.064f, 0.097f, 0.044f }, "本地曲库", m_font,
@@ -216,17 +208,20 @@ void SceneMarket::OnEnter()
     m_btnBack = MakeBtn({ 0.04f, 0.909f, 0.145f, 0.055f }, "返回主页 / Esc", m_font,
         [this]() { m_manager.SwitchScene(std::make_unique<SceneMenu>(m_manager), TransitionType::SilkShutter, 0.36f); },
         ButtonVariant::Secondary, 0.020f);
+    m_btnBack->SetIcon(IconId::Back);
 
-    m_btnPreviewToggle = MakeBtn({ 0.642f, 0.374f, 0.138f, 0.038f }, "▶ 试听预览", m_font,
+    m_btnPreviewToggle = MakeBtn({ 0.642f, 0.374f, 0.138f, 0.038f }, "试听预览", m_font,
         [this]() { TogglePreviewSelected(); }, ButtonVariant::Secondary, 0.017f);
+    m_btnPreviewToggle->SetIcon(IconId::Play);
 
     for (int i = 0; i < 5; ++i)
     {
         const int stars = i + 1;
         m_starButtons[static_cast<std::size_t>(i)] = MakeBtn(
             { 0.515f + static_cast<float>(i) * 0.086f, 0.650f, 0.078f, 0.038f },
-            "★ " + std::to_string(stars), m_font,
+            std::to_string(stars), m_font,
             [this, stars]() { SubmitRating(stars); }, ButtonVariant::Secondary, 0.0175f);
+        m_starButtons[static_cast<std::size_t>(i)]->SetIcon(IconId::StarFilled);
     }
 
     m_downloadBar = std::make_unique<ProgressBar>(NormRect{ 0.515f, 0.728f, 0.425f, 0.032f }, 0.008f);
@@ -235,8 +230,10 @@ void SceneMarket::OnEnter()
 
     m_btnDownload = MakeBtn({ 0.515f, 0.785f, 0.210f, 0.054f }, "一键下载并安装", m_font,
         [this]() { StartDownloadSelected(); }, ButtonVariant::Primary, 0.020f);
-    m_btnPlayInstalled = MakeBtn({ 0.735f, 0.785f, 0.205f, 0.054f }, "前往曲库演奏 →", m_font,
+    m_btnDownload->SetIcon(IconId::Download);
+    m_btnPlayInstalled = MakeBtn({ 0.735f, 0.785f, 0.205f, 0.054f }, "前往曲库演奏", m_font,
         [this]() { PlaySelectedInLibrary(); }, ButtonVariant::Accent, 0.020f);
+    m_btnPlayInstalled->SetIcon(IconId::Play);
 
     UpdateDetailButtons();
     RefreshMarket();
@@ -480,6 +477,7 @@ void SceneMarket::UpdateBatchUpdateButton()
     m_btnBatchUpdate->SetText(updateCount > 0
         ? ("一键更新已装谱面 (" + std::to_string(updateCount) + ")")
         : "已装谱面均为最新");
+    m_btnBatchUpdate->SetIcon(updateCount > 0 ? IconId::Download : IconId::Check, 0.44f);
     VisualStyle::ApplyButton(m_btnBatchUpdate.get(),
         updateCount > 0 ? ButtonVariant::Primary : ButtonVariant::Secondary);
     m_btnBatchUpdate->SetEnabled(updateCount > 0 && !m_downloading && !m_batchUpdating);
@@ -503,6 +501,7 @@ void SceneMarket::RefreshInstallStates()
         m_btnBatchUpdate->SetText(updateCount > 0
             ? ("一键更新已装谱面 (" + std::to_string(updateCount) + ")")
             : "已装谱面均为最新");
+        m_btnBatchUpdate->SetIcon(updateCount > 0 ? IconId::Download : IconId::Check, 0.44f);
         VisualStyle::ApplyButton(m_btnBatchUpdate.get(),
             updateCount > 0 ? ButtonVariant::Primary : ButtonVariant::Secondary);
         m_btnBatchUpdate->SetEnabled(updateCount > 0 && !m_downloading && !m_batchUpdating);
@@ -581,6 +580,7 @@ void SceneMarket::UpdateDetailButtons()
     {
         auto& sb = m_starButtons[static_cast<std::size_t>(i)];
         if (!sb) continue;
+        sb->SetIcon(IconId::StarFilled);
         sb->SetEnabled(valid && !busy);
         const int myR = valid ? m_items[static_cast<std::size_t>(m_selected)].myRating : 0;
         VisualStyle::ApplyButton(sb.get(),
@@ -591,7 +591,8 @@ void SceneMarket::UpdateDetailButtons()
     {
         if (!valid)
         {
-            m_btnPreviewToggle->SetText("▶ 试听预览");
+            m_btnPreviewToggle->SetText("试听预览");
+            m_btnPreviewToggle->SetIcon(IconId::Play);
             VisualStyle::ApplyButton(m_btnPreviewToggle.get(), ButtonVariant::Secondary);
             m_btnPreviewToggle->SetEnabled(false);
         }
@@ -601,7 +602,8 @@ void SceneMarket::UpdateDetailButtons()
             const bool activeForSelected =
                 (!m_playingPreviewId.empty() && m_playingPreviewId == item.id) ||
                 (m_previewLoading && m_previewTargetId == item.id);
-            m_btnPreviewToggle->SetText(activeForSelected ? "■ 停止试听" : "▶ 试听预览");
+            m_btnPreviewToggle->SetText(activeForSelected ? "停止试听" : "试听预览");
+            m_btnPreviewToggle->SetIcon(activeForSelected ? IconId::Stop : IconId::Play);
             VisualStyle::ApplyButton(m_btnPreviewToggle.get(),
                 activeForSelected ? ButtonVariant::Accent : ButtonVariant::Secondary);
             m_btnPreviewToggle->SetEnabled(item.hasPreview || activeForSelected);
@@ -612,6 +614,7 @@ void SceneMarket::UpdateDetailButtons()
 
     if (!valid)
     {
+        m_btnDownload->SetIcon(IconId::Download);
         m_btnDownload->SetEnabled(false);
         m_btnPlayInstalled->SetEnabled(false);
         return;
@@ -620,15 +623,30 @@ void SceneMarket::UpdateDetailButtons()
     const auto state = m_installStates[static_cast<std::size_t>(m_selected)];
     m_btnDownload->SetEnabled(!busy);
     if (m_batchUpdating)
+    {
         m_btnDownload->SetText("批量队列更新中...");
+        m_btnDownload->SetIcon(IconId::SyncSpin);
+    }
     else if (m_downloading)
+    {
         m_btnDownload->SetText("正在下载校验...");
+        m_btnDownload->SetIcon(IconId::Download);
+    }
     else if (state == MarketInstallState::Installed)
+    {
         m_btnDownload->SetText("已安装 · 重新校验");
+        m_btnDownload->SetIcon(IconId::Check);
+    }
     else if (state == MarketInstallState::UpdateAvailable)
+    {
         m_btnDownload->SetText("发现更新 · 一键升级");
+        m_btnDownload->SetIcon(IconId::Download);
+    }
     else
+    {
         m_btnDownload->SetText("一键下载并安装");
+        m_btnDownload->SetIcon(IconId::Download);
+    }
 
     m_btnPlayInstalled->SetEnabled(!busy && state != MarketInstallState::NotInstalled);
 }
@@ -1050,10 +1068,10 @@ void SceneMarket::OnRender(Renderer& r)
         DrawCoverFrame(r, m_font, thumbRect, 0.006f, rowCover, rowLoading, sel, rowPreview, m_time);
         if (rowPreview)
         {
-            r.DrawText(m_font, "♪",
-                thumbRect.x + thumbRect.width * 0.5f,
-                thumbRect.y + thumbRect.height * 0.62f,
-                0.016f, kMint, TextAlign::Center);
+            UIIcon::Draw(r, IconId::MusicNote,
+                { thumbRect.x + thumbRect.width * 0.22f, thumbRect.y + thumbRect.height * 0.60f,
+                  thumbRect.width * 0.56f, thumbRect.height * 0.34f },
+                kMint);
         }
 
         const float textX      = thumbRect.x + thumbRect.width + 0.011f;
@@ -1072,21 +1090,44 @@ void SceneMarket::OnRender(Renderer& r)
             sel ? Color{ 104, 64, 98, 220 } : Color{ 36, 44, 74, 195 },
             sel ? kGold : Color{ 174, 184, 218, 95 }, sel ? kGold : kPink);
 
-        std::string statLine = (c.ratingCount > 0 ? ("★ " + FmtFloat(c.ratingAvg, 1)) : "★ 新上架")
-            + " · ↓ " + std::to_string(c.downloads);
         const auto st = (uIdx < m_installStates.size()) ? m_installStates[uIdx] : MarketInstallState::NotInstalled;
-        if (st == MarketInstallState::Installed) statLine = "● 已装 · " + statLine;
-        else if (st == MarketInstallState::UpdateAvailable) statLine = "▲ 可更新 · " + statLine;
+        const Color statTone = (st == MarketInstallState::Installed)
+            ? kMint
+            : (st == MarketInstallState::UpdateAvailable ? kGold : kDim);
 
-        const float statW   = r.MeasureTextWidth(m_font, statLine, 0.0140f);
-        const float subMaxW = std::max(0.06f, (card.x + card.width - 0.020f - statW) - textX);
+        float curRight = card.x + card.width - 0.012f;
+
+        const std::string dlStr = std::to_string(c.downloads);
+        const float dlW = r.MeasureTextWidth(m_font, dlStr, 0.0140f);
+        r.DrawText(m_font, dlStr, curRight, y + 0.054f, 0.0140f, statTone, TextAlign::Right);
+        curRight -= dlW + 0.003f;
+        UIIcon::Draw(r, IconId::Download, { curRight - 0.012f, y + 0.0545f, 0.012f, 0.016f }, statTone);
+        curRight -= 0.018f;
+
+        const std::string rateStr = (c.ratingCount > 0) ? FmtFloat(c.ratingAvg, 1) : std::string("新上架");
+        const float rateW = r.MeasureTextWidth(m_font, rateStr, 0.0140f);
+        r.DrawText(m_font, rateStr, curRight, y + 0.054f, 0.0140f, kGold, TextAlign::Right);
+        curRight -= rateW + 0.003f;
+        UIIcon::Draw(r, IconId::StarFilled, { curRight - 0.012f, y + 0.0545f, 0.012f, 0.016f }, kGold);
+        curRight -= 0.018f;
+
+        if (st == MarketInstallState::Installed || st == MarketInstallState::UpdateAvailable)
+        {
+            const bool isInst = (st == MarketInstallState::Installed);
+            const std::string instStr = isInst ? "已装" : "可更新";
+            const Color instCol = isInst ? kMint : kGold;
+            const float instW = r.MeasureTextWidth(m_font, instStr, 0.0140f);
+            r.DrawText(m_font, instStr, curRight, y + 0.054f, 0.0140f, instCol, TextAlign::Right);
+            curRight -= instW + 0.003f;
+            UIIcon::Draw(r, isInst ? IconId::Check : IconId::Download,
+                { curRight - 0.012f, y + 0.0545f, 0.012f, 0.016f }, instCol);
+            curRight -= 0.018f;
+        }
+
+        const float subMaxW = std::max(0.06f, (curRight - 0.006f) - textX);
         VisualStyle::DrawTextFit(r, m_font,
             c.artist + " · 谱师 " + c.charter + " · " + FmtFloat(c.bpm, 0) + " BPM",
             textX, y + 0.053f, 0.0152f, subMaxW, kDim);
-
-        r.DrawText(m_font, statLine, card.x + card.width - 0.012f, y + 0.054f, 0.0140f,
-            st == MarketInstallState::Installed ? kMint : (st == MarketInstallState::UpdateAvailable ? kGold : kDim),
-            TextAlign::Right);
     }
 
     if (m_items.empty())
@@ -1145,9 +1186,11 @@ void SceneMarket::OnRender(Renderer& r)
 
         const std::string stBadge = st == MarketInstallState::Installed ? "INSTALLED / 已安装"
             : (st == MarketInstallState::UpdateAvailable ? "UPDATE / 可更新" : "CLOUD PACKAGE");
-        VisualStyle::DrawBadgePill(r, { metaX, 0.238f, 0.130f, 0.025f }, stBadge, m_font, 0.0120f,
+        const IconId stBadgeIcon = st == MarketInstallState::Installed ? IconId::Check
+            : (st == MarketInstallState::UpdateAvailable ? IconId::Download : IconId::MusicNote);
+        VisualStyle::DrawBadgePill(r, { metaX, 0.238f, 0.142f, 0.025f }, stBadge, m_font, 0.0120f,
             { 44, 34, 68, 210 }, st == MarketInstallState::Installed ? kMint : kGold,
-            st == MarketInstallState::Installed ? kMint : kGold);
+            st == MarketInstallState::Installed ? kMint : kGold, stBadgeIcon);
 
         const std::string shaShort = c.packageSha256.substr(0, std::min<std::size_t>(8, c.packageSha256.size()));
         r.DrawText(m_font, FmtBytes(c.packageSize) + " · SHA " + shaShort,
@@ -1159,17 +1202,19 @@ void SceneMarket::OnRender(Renderer& r)
             metaX, 0.312f, 0.0175f, metaW, kDim);
 
         const std::string ratingText = (c.ratingCount > 0)
-            ? ("★ " + FmtFloat(c.ratingAvg, 2) + " (" + std::to_string(c.ratingCount) + ")")
-            : "★ 暂无评分";
+            ? (FmtFloat(c.ratingAvg, 2) + " (" + std::to_string(c.ratingCount) + ")")
+            : "暂无评分";
+        UIIcon::Draw(r, IconId::StarFilled, { metaX, 0.343f, 0.014f, 0.019f }, kGold);
         VisualStyle::DrawTextFit(r, m_font,
-            FmtFloat(c.bpm, 0) + " BPM  ·  " + ratingText + "  ·  累计下载 " + std::to_string(c.downloads),
-            metaX, 0.342f, 0.0165f, metaW, kGold);
+            ratingText + "  ·  " + FmtFloat(c.bpm, 0) + " BPM  ·  累计下载 " + std::to_string(c.downloads),
+            metaX + 0.017f, 0.342f, 0.0165f, metaW - 0.017f, kGold);
 
         if (m_btnPreviewToggle)
             m_btnPreviewToggle->Render(r);
 
         std::string previewHint = "支持云端流式试听";
         Color previewHintCol    = kDim;
+        bool showPreviewNote    = false;
         if (!c.hasPreview)
         {
             previewHint    = "包内无试听流";
@@ -1182,15 +1227,24 @@ void SceneMarket::OnRender(Renderer& r)
         }
         else if (detPreviewPlaying)
         {
-            previewHint    = "♪ 22s 高潮循环试听中";
-            previewHintCol = kMint;
+            previewHint     = "22s 高潮循环试听中";
+            previewHintCol  = kMint;
+            showPreviewNote = true;
         }
         else if (m_previewDebounceTimer >= 0.0f && m_previewTargetId == c.id)
         {
             previewHint    = "即将自动播放试听...";
             previewHintCol = kGold;
         }
-        VisualStyle::DrawTextFit(r, m_font, previewHint, 0.788f, 0.384f, 0.0145f, 0.152f, previewHintCol);
+        if (showPreviewNote)
+        {
+            UIIcon::Draw(r, IconId::MusicNote, { 0.788f, 0.384f, 0.013f, 0.017f }, previewHintCol);
+            VisualStyle::DrawTextFit(r, m_font, previewHint, 0.804f, 0.384f, 0.0145f, 0.136f, previewHintCol);
+        }
+        else
+        {
+            VisualStyle::DrawTextFit(r, m_font, previewHint, 0.788f, 0.384f, 0.0145f, 0.152f, previewHintCol);
+        }
 
         // 难度胶囊预览
         r.DrawText(m_font, "INCLUDED DIFFICULTIES / 包含难度", 0.515f, 0.426f, 0.0145f, kDim);

@@ -10,6 +10,7 @@
 #include "game/chart_utils.h"
 #include "net/api_client.h"
 #include "ui/toast.h"
+#include "ui/ui_icon.h"
 #include "ui/visual_style.h"
 #include "utils/logger.h"
 
@@ -146,6 +147,7 @@ void SceneStats::OnEnter()
         sakura::core::NormRect{ 0.04f, 0.93f, 0.12f, 0.05f },
         "返回", m_fontBody, 0.023f, 0.010f);
     sakura::ui::VisualStyle::ApplyButton(m_btnBack.get(), sakura::ui::ButtonVariant::Secondary);
+    m_btnBack->SetIcon(sakura::ui::IconId::Back);
     m_btnBack->SetOnClick([this]()
     {
         m_manager.SwitchScene(
@@ -157,6 +159,7 @@ void SceneStats::OnEnter()
         sakura::core::NormRect{ 0.175f, 0.93f, 0.15f, 0.05f },
         "天梯 / 劲敌", m_fontBody, 0.022f, 0.010f);
     sakura::ui::VisualStyle::ApplyButton(m_btnSocialLadder.get(), sakura::ui::ButtonVariant::Accent);
+    m_btnSocialLadder->SetIcon(sakura::ui::IconId::RivalSwords);
     m_btnSocialLadder->SetOnClick([this]()
     {
         m_showB30Overlay   = false;
@@ -180,6 +183,7 @@ void SceneStats::OnEnter()
         sakura::core::NormRect{ 0.34f, 0.93f, 0.20f, 0.05f },
         "B30 潜力矩阵", m_fontBody, 0.024f, 0.010f);
     sakura::ui::VisualStyle::ApplyButton(m_btnToggleB30Overlay.get(), sakura::ui::ButtonVariant::Secondary);
+    m_btnToggleB30Overlay->SetIcon(sakura::ui::IconId::StarFilled);
     m_btnToggleB30Overlay->SetOnClick([this]()
     {
         m_showB30Overlay = !m_showB30Overlay;
@@ -190,6 +194,7 @@ void SceneStats::OnEnter()
         sakura::core::NormRect{ 0.56f, 0.93f, 0.20f, 0.05f },
         "导出 B30 名片", m_fontBody, 0.024f, 0.010f);
     sakura::ui::VisualStyle::ApplyButton(m_btnExportB30.get(), sakura::ui::ButtonVariant::Primary);
+    m_btnExportB30->SetIcon(sakura::ui::IconId::Download);
     m_btnExportB30->SetOnClick([this]()
     {
         ExportCareerCardPng();
@@ -199,6 +204,7 @@ void SceneStats::OnEnter()
         sakura::core::NormRect{ 0.78f, 0.93f, 0.18f, 0.05f },
         "成就列表", m_fontBody, 0.025f, 0.010f);
     sakura::ui::VisualStyle::ApplyButton(m_btnAchievements.get(), sakura::ui::ButtonVariant::Accent);
+    m_btnAchievements->SetIcon(sakura::ui::IconId::Trophy);
     m_btnAchievements->SetOnClick([this]()
     {
         m_showAchievements = true;
@@ -348,7 +354,8 @@ void SceneStats::OnRender(sakura::core::Renderer& renderer)
             { 0.345f, 0.153f, 0.110f, 0.029f },
             "[" + m_danBadge + "]",
             m_fontSmall, 0.0145f,
-            { 54, 38, 70, 224 }, palette.gildedHairline, palette.accent);
+            { 54, 38, 70, 224 }, palette.gildedHairline, palette.accent,
+            sakura::ui::IconId::DanCrest);
     }
     sakura::ui::VisualStyle::DrawGildedDivider(renderer, 0.065f, 0.455f, 0.194f, 0.68f);
 
@@ -359,12 +366,21 @@ void SceneStats::OnRender(sakura::core::Renderer& renderer)
             { palette.accent.r, palette.accent.g, palette.accent.b, 0 });
         renderer.SetBlendMode(sakura::core::BlendMode::Alpha);
 
-        const std::string ratingText = "★ "
-            + sakura::game::PPCalculator::FormatRating(m_ratingSummary.sakuraRating)
+        const std::string ratingText =
+            sakura::game::PPCalculator::FormatRating(m_ratingSummary.sakuraRating)
             + "  " + m_ratingSummary.tierName;
+        const float rtFontSz = 0.0285f;
+        const float rtLineH  = std::max(rtFontSz, renderer.MeasureText(m_fontTitle, ratingText, rtFontSz).height);
+        const float rtIconH  = 0.030f;
+        const float rtIconW  = rtIconH * invAspect;
+        sakura::ui::UIIcon::Draw(
+            renderer, sakura::ui::IconId::StarFilled,
+            { 0.065f, 0.204f + (rtLineH - rtIconH) * 0.5f, rtIconW, rtIconH },
+            palette.accent);
+        const float rtTextX = 0.065f + rtIconW + 0.006f;
         sakura::ui::VisualStyle::DrawTextFit(
             renderer, m_fontTitle, ratingText,
-            0.065f, 0.204f, 0.0285f, 0.252f, palette.accent);
+            rtTextX, 0.204f, rtFontSz, std::max(0.06f, 0.317f - rtTextX), palette.accent);
 
         const std::string b30R10Text = "B30 "
             + sakura::game::PPCalculator::FormatRating(m_ratingSummary.b30Avg)
@@ -500,8 +516,17 @@ void SceneStats::OnRender(sakura::core::Renderer& renderer)
     }
 
     // ── 卡片 4：PP 排行 Top 10 ───────────────────────────────────────────────
-    renderer.DrawText(m_fontBody, "最佳表现 Top 10",
-        0.525f, 0.478f, 0.024f, palette.accent, sakura::core::TextAlign::Left);
+    {
+        const float hdrLineH = std::max(0.024f, renderer.MeasureText(m_fontBody, "最佳表现 Top 10", 0.024f).height);
+        const float hdrIconH = 0.025f;
+        const float hdrIconW = hdrIconH * invAspect;
+        sakura::ui::UIIcon::Draw(
+            renderer, sakura::ui::IconId::Trophy,
+            { 0.525f, 0.478f + (hdrLineH - hdrIconH) * 0.5f, hdrIconW, hdrIconH },
+            palette.accent);
+        renderer.DrawText(m_fontBody, "最佳表现 Top 10",
+            0.525f + hdrIconW + 0.006f, 0.478f, 0.024f, palette.accent, sakura::core::TextAlign::Left);
+    }
     sakura::ui::VisualStyle::DrawGildedDivider(renderer, 0.525f, 0.935f, 0.514f, 0.65f);
 
     if (m_topPPPlays.empty())
@@ -575,7 +600,8 @@ void SceneStats::OnRender(sakura::core::Renderer& renderer)
             0.20f, 0.174f, 0.032f, palette.accent, sakura::core::TextAlign::Left);
         sakura::ui::VisualStyle::DrawBadgePill(renderer, { 0.43f, 0.180f, 0.18f, 0.034f },
             "已解锁 " + std::to_string(unlockedCnt) + " / " + std::to_string(m_achievements.size()),
-            m_fontSmall, 0.016f, { 28, 32, 54, 210 }, palette.gildedHairline, palette.text);
+            m_fontSmall, 0.016f, { 28, 32, 54, 210 }, palette.gildedHairline, palette.text,
+            sakura::ui::IconId::Trophy);
         sakura::ui::VisualStyle::DrawGildedDivider(renderer, 0.20f, 0.80f, 0.226f, 0.72f);
         if (m_btnCloseOverlay)
         {
@@ -612,10 +638,19 @@ void SceneStats::OnRender(sakura::core::Renderer& renderer)
                 std::string label = r.username;
                 if (!r.danBadge.empty()) label = "[" + r.danBadge + "] " + label;
                 if (!r.featuredTitle.empty()) label += "  ·  " + r.featuredTitle;
-                if (r.isRival) label += "  ✦劲敌";
+                if (r.isRival) label += "  [劲敌]";
                 sakura::ui::VisualStyle::DrawTextFit(renderer, m_fontBody, label, 0.255f, ry + 0.015f, 0.019f, 0.36f, palette.text);
-                renderer.DrawText(m_fontTitle, "★ " + sakura::game::PPCalculator::FormatRating(r.sakuraRating),
+                const std::string rowRt = sakura::game::PPCalculator::FormatRating(r.sakuraRating);
+                const auto rtM          = renderer.MeasureText(m_fontTitle, rowRt, 0.020f);
+                const float rowLineH    = std::max(0.020f, rtM.height);
+                const float rowIconH    = 0.021f;
+                const float rowIconW    = rowIconH * invAspect;
+                renderer.DrawText(m_fontTitle, rowRt,
                     0.805f, ry + 0.015f, 0.020f, palette.accent, sakura::core::TextAlign::Right);
+                sakura::ui::UIIcon::Draw(
+                    renderer, r.rank <= 3 ? sakura::ui::IconId::Trophy : sakura::ui::IconId::StarFilled,
+                    { 0.805f - rtM.width - rowIconW - 0.004f, ry + 0.015f + (rowLineH - rowIconH) * 0.5f, rowIconW, rowIconH },
+                    palette.accent);
             }
             else
             {
@@ -625,10 +660,18 @@ void SceneStats::OnRender(sakura::core::Renderer& renderer)
                 std::string label = rv.username + (rv.isMutual ? "  [宿命互关]" : "");
                 if (!rv.featuredTitle.empty()) label += "  ·  " + rv.featuredTitle;
                 sakura::ui::VisualStyle::DrawTextFit(renderer, m_fontBody, label, 0.195f, ry + 0.014f, 0.0195f, 0.38f, palette.text);
-                renderer.DrawText(m_fontBody,
-                    "★ " + sakura::game::PPCalculator::FormatRating(rv.sakuraRating) + " (" + dss.str() + ")",
-                    0.805f, ry + 0.015f, 0.019f, diff >= 0 ? sakura::core::Color{ 152, 236, 194, 255 } : palette.primary,
-                    sakura::core::TextAlign::Right);
+                const sakura::core::Color rvCol = diff >= 0 ? sakura::core::Color{ 152, 236, 194, 255 } : palette.primary;
+                const std::string rvRt = sakura::game::PPCalculator::FormatRating(rv.sakuraRating) + " (" + dss.str() + ")";
+                const auto rvM         = renderer.MeasureText(m_fontBody, rvRt, 0.019f);
+                const float rvLineH    = std::max(0.019f, rvM.height);
+                const float rvIconH    = 0.020f;
+                const float rvIconW    = rvIconH * invAspect;
+                renderer.DrawText(m_fontBody, rvRt,
+                    0.805f, ry + 0.015f, 0.019f, rvCol, sakura::core::TextAlign::Right);
+                sakura::ui::UIIcon::Draw(
+                    renderer, sakura::ui::IconId::StarFilled,
+                    { 0.805f - rvM.width - rvIconW - 0.004f, ry + 0.015f + (rvLineH - rvIconH) * 0.5f, rvIconW, rvIconH },
+                    rvCol);
             }
         }
         if (m_socialOverlayMode == 1 && m_ladderMyRank.has_value())
@@ -838,35 +881,47 @@ void SceneStats::RenderB30MatrixContent(sakura::core::Renderer& renderer, bool e
 
     sakura::ui::VisualStyle::DrawBadgePill(
         renderer,
-        { textStartX, hdrY + hdrH * 0.10f, 0.148f, hdrH * 0.20f },
+        { textStartX, hdrY + hdrH * 0.10f, 0.150f, hdrH * 0.20f },
         "SAKURA CAREER CARD",
         m_fontSmall, hdrH * 0.105f,
-        { 48, 34, 68, 215 }, palette.gildedHairline, palette.accent);
+        { 48, 34, 68, 215 }, palette.gildedHairline, palette.accent,
+        sakura::ui::IconId::Trophy);
 
     if (!m_danBadge.empty())
     {
         sakura::ui::VisualStyle::DrawBadgePill(
             renderer,
-            { textStartX + 0.156f, hdrY + hdrH * 0.10f, 0.096f, hdrH * 0.20f },
+            { textStartX + 0.158f, hdrY + hdrH * 0.10f, 0.098f, hdrH * 0.20f },
             "[" + m_danBadge + "]",
             m_fontSmall, hdrH * 0.110f,
-            { 68, 42, 76, 232 }, palette.accent, palette.accent);
+            { 68, 42, 76, 232 }, palette.accent, palette.accent,
+            sakura::ui::IconId::DanCrest);
     }
 
     sakura::ui::VisualStyle::DrawTextFit(
         renderer, m_fontTitle, username,
         textStartX, hdrY + hdrH * 0.34f, hdrH * 0.27f, 0.28f, palette.text);
 
-    std::string ratingBanner = "★ Sakura Rating "
+    std::string ratingBanner = "Sakura Rating "
         + sakura::game::PPCalculator::FormatRating(m_ratingSummary.sakuraRating)
         + "   ·   " + m_ratingSummary.tierName;
     if (!m_featuredTitle.empty())
         ratingBanner += "   ·   「" + m_featuredTitle + "」";
     else if (!m_playerBio.empty())
         ratingBanner += "   ·   " + m_playerBio;
+    const float bannerY     = hdrY + hdrH * 0.68f;
+    const float bannerSz    = hdrH * 0.175f;
+    const float bannerLineH = std::max(bannerSz, renderer.MeasureText(m_fontBody, ratingBanner, bannerSz).height);
+    const float bannerIconH = bannerSz * 1.15f;
+    const float bannerIconW = bannerIconH * invAspect;
+    sakura::ui::UIIcon::Draw(
+        renderer, sakura::ui::IconId::StarFilled,
+        { textStartX, bannerY + (bannerLineH - bannerIconH) * 0.5f, bannerIconW, bannerIconH },
+        palette.accent);
+    const float bannerAdv = bannerIconW + 0.005f;
     sakura::ui::VisualStyle::DrawTextFit(
         renderer, m_fontBody, ratingBanner,
-        textStartX, hdrY + hdrH * 0.68f, hdrH * 0.175f, 0.38f, palette.accent);
+        textStartX + bannerAdv, bannerY, bannerSz, std::max(0.08f, 0.38f - bannerAdv), palette.accent);
 
     // 右侧 6 项生涯核心指标矩阵 (3 列 × 2 行)
     std::ostringstream totalPpSS;

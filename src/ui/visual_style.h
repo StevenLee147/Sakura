@@ -36,7 +36,8 @@ public:
                               float fontSize,
                               sakura::core::Color fill,
                               sakura::core::Color border,
-                              sakura::core::Color textColor);
+                              sakura::core::Color textColor,
+                              IconId leadingIcon = IconId::None);
     static void DrawGildedDivider(sakura::core::Renderer& renderer,
                                   float x1, float x2, float y,
                                   float alpha = 0.75f);

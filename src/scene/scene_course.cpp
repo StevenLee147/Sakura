@@ -10,6 +10,7 @@
 #include "game/chart_loader.h"
 #include "game/chart_utils.h"
 #include "ui/toast.h"
+#include "ui/ui_icon.h"
 #include "ui/visual_style.h"
 #include "utils/logger.h"
 
@@ -154,6 +155,7 @@ void SceneCourse::OnEnter()
     m_btnBack = std::make_unique<Button>(
         NormRect{ 0.04f, 0.908f, 0.13f, 0.056f },
         "返回主页", m_font, 0.021f, 0.010f);
+    m_btnBack->SetIcon(IconId::Back);
     m_btnBack->SetTextAlign(TextAlign::Center);
     VisualStyle::ApplyButton(m_btnBack.get(), ButtonVariant::Secondary);
     m_btnBack->SetOnClick([this]()
@@ -164,7 +166,8 @@ void SceneCourse::OnEnter()
 
     m_btnStart = std::make_unique<Button>(
         NormRect{ 0.73f, 0.908f, 0.23f, 0.056f },
-        "开始段位考核  →", m_font, 0.022f, 0.010f);
+        "开始段位考核", m_font, 0.022f, 0.010f);
+    m_btnStart->SetIcon(IconId::Play);
     m_btnStart->SetTextAlign(TextAlign::Center);
     VisualStyle::ApplyButton(m_btnStart.get(), ButtonVariant::Primary);
     m_btnStart->SetOnClick([this]() { StartSelectedCourse(); });
@@ -172,6 +175,7 @@ void SceneCourse::OnEnter()
     m_btnCloseSummary = std::make_unique<Button>(
         NormRect{ 0.42f, 0.68f, 0.16f, 0.050f },
         "确 认", m_font, 0.021f, 0.010f);
+    m_btnCloseSummary->SetIcon(IconId::Check);
     m_btnCloseSummary->SetTextAlign(TextAlign::Center);
     VisualStyle::ApplyButton(m_btnCloseSummary.get(), ButtonVariant::Primary);
     m_btnCloseSummary->SetOnClick([this]()
@@ -288,11 +292,14 @@ void SceneCourse::OnRender(Renderer& renderer)
             { 32, 28, 58, 214 }, { 18, 18, 38, 228 },
             { 250, 216, 157, 172 }, { 246, 178, 206, 86 }, 0.013f, 0.42f);
         renderer.DrawText(m_font, "HIGHEST DAN / 最高段位", 0.738f, 0.055f, 0.0125f, kDim);
-        const std::string highestText = (highestCleared && highestCleared->cleared && !highestCleared->badgeText.empty())
-            ? ("✦ [" + highestCleared->badgeText + "] 已认定")
-            : "○ 尚未取得段位称号";
-        renderer.DrawText(m_font, highestText, 0.738f, 0.076f, 0.0185f,
-            (highestCleared && highestCleared->cleared) ? kGold : kDim);
+        const bool hasClearedDan = (highestCleared && highestCleared->cleared && !highestCleared->badgeText.empty());
+        const Color highestCol   = hasClearedDan ? kGold : kDim;
+        UIIcon::Draw(renderer, hasClearedDan ? IconId::DanCrest : IconId::OfflineRing,
+            { 0.738f, 0.076f, 0.015f, 0.021f }, highestCol);
+        const std::string highestText = hasClearedDan
+            ? ("[" + highestCleared->badgeText + "] 已认定")
+            : "尚未取得段位称号";
+        renderer.DrawText(m_font, highestText, 0.757f, 0.076f, 0.0185f, highestCol);
     }
 
     const auto& courses = GetOfficialCourses();
@@ -329,39 +336,49 @@ void SceneCourse::OnRender(Renderer& renderer)
                 { 112, 122, 168, 38 }, 0.012f, 0.36f);
         }
 
-        const bool isKaiden = (c.danRank >= 6);
-        VisualStyle::DrawBadgePill(renderer,
-            { card.x + 0.016f, y + 0.016f, 0.078f, 0.030f },
-            "[" + c.badgeText + "]", m_font, 0.0155f,
-            isKaiden ? Color{ 98, 44, 72, 232 } : (sel ? Color{ 72, 48, 86, 228 } : Color{ 38, 34, 64, 214 }),
-            kGold, kGold);
-
-        VisualStyle::DrawTextFit(renderer, m_font, c.title,
-            card.x + 0.104f, y + 0.013f, 0.024f, 0.205f, kWhite);
-        VisualStyle::DrawTextFit(renderer, m_font, c.subtitle,
-            card.x + 0.104f, y + 0.055f, 0.015f, 0.185f,
-            sel ? Color{ 226, 214, 236, 242 } : kDim);
-
         const std::optional<CourseRecord> rec = (idx < static_cast<int>(m_records.size()))
             ? m_records[idx]
             : std::nullopt;
-        const bool cleared = rec.has_value() && rec->cleared;
+        const bool cleared  = rec.has_value() && rec->cleared;
+        const bool isKaiden = (c.danRank >= 6);
+
+        VisualStyle::DrawBadgePill(renderer,
+            { card.x + 0.016f, y + 0.016f, 0.082f, 0.030f },
+            "[" + c.badgeText + "]", m_font, 0.0150f,
+            isKaiden ? Color{ 98, 44, 72, 232 } : (sel ? Color{ 72, 48, 86, 228 } : Color{ 38, 34, 64, 214 }),
+            kGold, kGold, cleared ? IconId::DanCrest : IconId::None);
+
+        VisualStyle::DrawTextFit(renderer, m_font, c.title,
+            card.x + 0.106f, y + 0.013f, 0.024f, 0.200f, kWhite);
+        VisualStyle::DrawTextFit(renderer, m_font, c.subtitle,
+            card.x + 0.106f, y + 0.055f, 0.015f, 0.183f,
+            sel ? Color{ 226, 214, 236, 242 } : kDim);
 
         if (cleared)
         {
             const Color statusColor = isKaiden ? kGold : kMint;
-            renderer.DrawText(m_font, "● 已认定",
+            const std::string statusLabel = "已认定";
+            const float statusW = renderer.MeasureTextWidth(m_font, statusLabel, 0.016f);
+            renderer.DrawText(m_font, statusLabel,
                 card.x + card.width - 0.015f, y + 0.017f, 0.016f,
                 statusColor, TextAlign::Right);
+            UIIcon::Draw(renderer, isKaiden ? IconId::DanCrest : IconId::Check,
+                { card.x + card.width - 0.015f - statusW - 0.016f, y + 0.017f, 0.013f, 0.018f },
+                statusColor);
             renderer.DrawText(m_font, FormatScore(rec->totalScore),
                 card.x + card.width - 0.015f, y + 0.055f, 0.015f,
                 kGold, TextAlign::Right);
         }
         else
         {
-            renderer.DrawText(m_font, "○ 未认定",
+            const std::string statusLabel = "未认定";
+            const float statusW = renderer.MeasureTextWidth(m_font, statusLabel, 0.016f);
+            renderer.DrawText(m_font, statusLabel,
                 card.x + card.width - 0.015f, y + 0.017f, 0.016f,
                 kDim, TextAlign::Right);
+            UIIcon::Draw(renderer, IconId::OfflineRing,
+                { card.x + card.width - 0.015f - statusW - 0.016f, y + 0.017f, 0.013f, 0.018f },
+                kDim);
             const std::string subStat = rec.has_value()
                 ? ("最高 " + FormatScore(rec->totalScore))
                 : (std::to_string(c.stages.size()) + " 曲连奏");
@@ -391,15 +408,20 @@ void SceneCourse::OnRender(Renderer& renderer)
         const bool cleared = rec.has_value() && rec->cleared;
 
         VisualStyle::DrawBadgePill(renderer,
-            { 0.515f, 0.178f, 0.118f, 0.028f },
+            { 0.515f, 0.178f, 0.132f, 0.028f },
             "[" + course.badgeText + "]  DAN " + std::to_string(course.danRank),
             m_font, 0.0135f,
-            { 58, 40, 82, 220 }, kGold, kGold);
+            { 58, 40, 82, 220 }, kGold, kGold, IconId::DanCrest);
 
-        renderer.DrawText(m_font,
-            cleared ? "● 已获段位认定" : ("○ " + std::to_string(course.stages.size()) + " 曲继承血槽考核"),
-            0.935f, 0.182f, 0.0155f,
-            cleared ? kMint : kPink, TextAlign::Right);
+        const std::string courseStateText = cleared
+            ? "已获段位认定"
+            : (std::to_string(course.stages.size()) + " 曲继承血槽考核");
+        const Color courseStateCol = cleared ? kMint : kPink;
+        const float courseStateW = renderer.MeasureTextWidth(m_font, courseStateText, 0.0155f);
+        renderer.DrawText(m_font, courseStateText,
+            0.935f, 0.182f, 0.0155f, courseStateCol, TextAlign::Right);
+        UIIcon::Draw(renderer, cleared ? IconId::Check : IconId::OfflineRing,
+            { 0.935f - courseStateW - 0.016f, 0.182f, 0.013f, 0.018f }, courseStateCol);
 
         VisualStyle::DrawTextFit(renderer, m_font, course.title,
             0.515f, 0.214f, 0.032f, 0.420f, kWhite);
@@ -488,11 +510,14 @@ void SceneCourse::OnRender(Renderer& renderer)
         if (rec.has_value())
         {
             const std::string badgeLabel = !rec->badgeText.empty() ? rec->badgeText : course.badgeText;
+            const Color recHeaderCol = rec->cleared ? kMint : kPink;
+            UIIcon::Draw(renderer, rec->cleared ? IconId::DanCrest : IconId::OfflineRing,
+                { 0.532f, 0.733f, 0.014f, 0.019f }, recHeaderCol);
             const std::string recHeader = rec->cleared
-                ? ("● 段位认定合格  ·  已授称号 [" + badgeLabel + "]")
-                : "○ 历史最佳尝试（尚未达成合格）";
+                ? ("段位认定合格  ·  已授称号 [" + badgeLabel + "]")
+                : "历史最佳尝试（尚未达成合格）";
             renderer.DrawText(m_font, recHeader,
-                0.532f, 0.732f, 0.0165f, rec->cleared ? kMint : kPink);
+                0.550f, 0.732f, 0.0165f, recHeaderCol);
 
             renderer.DrawText(m_font, "总成绩", 0.532f, 0.772f, 0.013f, kDim);
             renderer.DrawText(m_font, FormatScore(rec->totalScore), 0.532f, 0.795f, 0.025f, kWhite);
@@ -547,14 +572,26 @@ void SceneCourse::OnRender(Renderer& renderer)
             sum.cleared ? "DAN CERTIFIED" : "DAN CHALLENGE",
             m_font, 0.013f,
             { 52, 38, 76, 220 }, sum.cleared ? kGold : kCoral,
-            sum.cleared ? kGold : kPink);
+            sum.cleared ? kGold : kPink,
+            sum.cleared ? IconId::DanCrest : IconId::OfflineRing);
 
         const std::string sealText = sum.cleared
-            ? ("✦ 段位认定合格 · 授予称号 [" + badgeText + "]")
+            ? ("段位认定合格 · 授予称号 [" + badgeText + "]")
             : "段位考核未达成";
-        renderer.DrawText(m_font, sealText,
-            0.50f, 0.312f, 0.028f,
-            sum.cleared ? kGold : kCoral, TextAlign::Center);
+        const Color sealCol = sum.cleared ? kGold : kCoral;
+        if (sum.cleared)
+        {
+            const float sealW = renderer.MeasureTextWidth(m_font, sealText, 0.028f);
+            const float iconW = 0.020f;
+            const float gap   = 0.006f;
+            const float startX = 0.50f - (iconW + gap + sealW) * 0.5f;
+            UIIcon::Draw(renderer, IconId::DanCrest, { startX, 0.313f, iconW, 0.028f }, sealCol);
+            renderer.DrawText(m_font, sealText, startX + iconW + gap, 0.312f, 0.028f, sealCol, TextAlign::Left);
+        }
+        else
+        {
+            renderer.DrawText(m_font, sealText, 0.50f, 0.312f, 0.028f, sealCol, TextAlign::Center);
+        }
 
         if (def)
         {

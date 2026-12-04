@@ -11,6 +11,7 @@
 #include "data/database.h"
 #include "game/gameplay_mods.h"
 #include "ui/scroll_layout_math.h"
+#include "ui/ui_icon.h"
 #include "ui/visual_style.h"
 #include "ui/slider.h"
 #include "ui/toggle.h"
@@ -285,12 +286,19 @@ void SceneSettings::OnEnter()
     m_scrollPanel->SetReducedMotion(Config::GetInstance().Get<bool>("graphics.reduced_motion", false));
 
     m_searchInput = std::make_unique<TextInput>(kSearchInputRect, m_font, 0.0185f, 96);
+    m_searchInput->SetLeadingIcon(IconId::Search);
     m_searchInput->SetPlaceholder("搜索设置项...");
     m_searchInput->SetOnChange([this](const std::string& text) { ApplySearchQuery(text); });
 
-    m_clearSearchBtn = MakeButton(kClearSearchRect, "×", m_font, [this] { ClearSearch(); });
+    m_clearSearchBtn = MakeButton(kClearSearchRect, "", m_font, [this] { ClearSearch(); });
+    m_clearSearchBtn->SetText("");
+    m_clearSearchBtn->SetIcon(IconId::Close, 0.44f);
     m_clearSearchBtn->SetFontSize(0.022f);
 
+    static constexpr IconId kTabIcons[6] = {
+        IconId::Play, IconId::Volume, IconId::Controls,
+        IconId::Display, IconId::Palette, IconId::Data
+    };
     for (int i = 0; i < 6; ++i)
     {
         m_tabs[i] = MakeButton(
@@ -298,12 +306,16 @@ void SceneSettings::OnEnter()
             titles[i],
             m_font,
             [this, i] { SwitchToTab(i); });
+        m_tabs[i]->SetIcon(kTabIcons[i], 0.40f);
     }
 
     m_footer.clear();
     m_footer.push_back(MakeButton({0.04f, 0.914f, 0.15f, 0.052f}, "返回", m_font, [this] { Back(); }));
+    m_footer.back()->SetIcon(IconId::Back, 0.42f);
     m_footer.push_back(MakeButton({0.68f, 0.914f, 0.12f, 0.052f}, "恢复默认", m_font, [this] { ShowModal(2); }));
+    m_footer.back()->SetIcon(IconId::Replay, 0.42f);
     m_footer.push_back(MakeButton({0.82f, 0.914f, 0.14f, 0.052f}, "保存设置", m_font, [this] { Save(); }));
+    m_footer.back()->SetIcon(IconId::Check, 0.42f);
     VisualStyle::ApplyButton(m_footer.back().get(), ButtonVariant::Primary);
     BuildPages();
 }
@@ -2094,14 +2106,27 @@ void SceneSettings::OnRender(Renderer& renderer)
     }
 
     for (auto& button : m_footer) button->Render(renderer);
-    VisualStyle::DrawBadgePill(renderer, {0.22f, 0.919f, 0.36f, 0.042f},
-        m_dirty
-            ? "● 有未保存的修改 · Ctrl+S 立即保存"
-            : "✓ 设置已同步 · Ctrl+F 搜索 · Tab 切换分类",
-        m_font, 0.0170f,
-        m_dirty ? Color{58, 30, 52, 195} : Color{22, 28, 48, 175},
-        m_dirty ? palette.primary : palette.surfaceBorder,
-        m_dirty ? palette.accent : palette.textDim);
+    {
+        constexpr NormRect syncBarRect{ 0.22f, 0.919f, 0.36f, 0.042f };
+        const Color syncFill   = m_dirty ? Color{ 58, 30, 52, 195 } : Color{ 22, 28, 48, 175 };
+        const Color syncBorder = m_dirty ? palette.primary : palette.surfaceBorder;
+        const Color syncCol    = m_dirty ? palette.accent : palette.textDim;
+        VisualStyle::DrawBadgePill(renderer, syncBarRect, "", m_font, 0.0170f, syncFill, syncBorder, syncCol);
+        const std::string_view syncText = m_dirty
+            ? "有未保存的修改 · Ctrl+S 立即保存"
+            : "设置已同步 · Ctrl+F 搜索 · Tab 切换分类";
+        const auto syncTextSize = renderer.MeasureText(m_font, syncText, 0.0170f);
+        constexpr float iconSlotW = 0.015f;
+        constexpr float iconGap   = 0.006f;
+        const float totalW = iconSlotW + iconGap + syncTextSize.width;
+        const float startX = syncBarRect.x + (syncBarRect.width - totalW) * 0.5f;
+        UIIcon::Draw(renderer, m_dirty ? IconId::OnlineDot : IconId::Check,
+            { startX, syncBarRect.y + 0.010f, iconSlotW, syncBarRect.height - 0.020f }, syncCol);
+        renderer.DrawText(m_font, syncText,
+            startX + iconSlotW + iconGap,
+            syncBarRect.y + (syncBarRect.height - syncTextSize.height) * 0.5f,
+            0.0170f, syncCol, TextAlign::Left);
+    }
 
     // 延迟无裁剪浮层通道：确保展开态 Dropdown 悬浮于面板与底部栏之上永不被截断
     if (m_scrollPanel && expandedDropdown)

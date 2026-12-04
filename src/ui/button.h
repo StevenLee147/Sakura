@@ -3,6 +3,7 @@
 // button.h — 按钮 UI 组件
 
 #include "ui_base.h"
+#include "ui/icon_catalog.h"
 #include "core/resource_manager.h"
 #include "core/renderer.h"
 #include <string>
@@ -44,6 +45,9 @@ public:
     // ── 属性 ──────────────────────────────────────────────────────────────────
 
     void SetText(const std::string& text)           { m_text = text; }
+    const std::string& GetText() const noexcept     { return m_text; }
+    void SetIcon(IconId icon, float iconRatio = 0.48f) { m_icon = icon; m_iconRatio = iconRatio; }
+    IconId GetIcon() const noexcept                 { return m_icon; }
     void SetColors(const ButtonColors& colors)      { m_colors = colors; }
     void SetFontSize(float size)                    { m_normFontSize = size; }
     void SetCornerRadius(float radius)              { m_cornerRadius = radius; }
@@ -65,6 +69,8 @@ public:
 
 private:
     std::string              m_text;
+    IconId                   m_icon        = IconId::None;
+    float                    m_iconRatio   = 0.48f;
     sakura::core::FontHandle m_fontHandle;
     float                    m_normFontSize;
     float                    m_cornerRadius;

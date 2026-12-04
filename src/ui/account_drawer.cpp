@@ -6,6 +6,7 @@
 #include "core/input.h"
 #include "game/pp_calculator.h"
 #include "ui/toast.h"
+#include "ui/ui_icon.h"
 #include "ui/visual_style.h"
 
 #include <algorithm>
@@ -182,7 +183,7 @@ void AccountDrawer::EnsureControls()
             { if (*alive) onAuthDone(r); });
         });
 
-    m_btnUpgradeGuest = MakeDrawerBtn({ 0.673f, 0.415f, 0.309f, 0.038f }, "✦ 升级为正式账号（无损保留战绩）", m_font, ButtonVariant::Primary,
+    m_btnUpgradeGuest = MakeDrawerBtn({ 0.673f, 0.415f, 0.309f, 0.038f }, "升级为正式账号（无损保留战绩）", m_font, ButtonVariant::Primary,
         [this]()
         {
             if (m_busy) return;
@@ -219,7 +220,9 @@ void AccountDrawer::EnsureControls()
             });
         });
 
-    m_btnToggleChangePwd = MakeDrawerBtn({ 0.673f, 0.415f, 0.309f, 0.038f }, "✦ 修改登录密码", m_font, ButtonVariant::Accent,
+    m_btnUpgradeGuest->SetIcon(IconId::Sparkle, 0.46f);
+
+    m_btnToggleChangePwd = MakeDrawerBtn({ 0.673f, 0.415f, 0.309f, 0.038f }, "修改登录密码", m_font, ButtonVariant::Accent,
         [this]()
         {
             if (m_busy) return;
@@ -299,7 +302,9 @@ void AccountDrawer::EnsureControls()
                 [alive, onAuthDone](sakura::net::AuthResult r) { if (*alive) onAuthDone(r); });
         });
 
-    m_btnCloudSync = MakeDrawerBtn({ 0.673f, 0.505f, 0.309f, 0.037f }, "↻ 立即同步云端存档", m_font, ButtonVariant::Secondary,
+    m_btnToggleChangePwd->SetIcon(IconId::Sparkle, 0.46f);
+
+    m_btnCloudSync = MakeDrawerBtn({ 0.673f, 0.505f, 0.309f, 0.037f }, "立即同步云端存档", m_font, ButtonVariant::Secondary,
         [this]()
         {
             auto& client = sakura::net::APIClient::GetInstance();
@@ -324,6 +329,8 @@ void AccountDrawer::EnsureControls()
                 }
             });
         });
+
+    m_btnCloudSync->SetIcon(IconId::SyncSpin, 0.46f);
 
     m_btnLogout = MakeDrawerBtn({ 0.673f, 0.549f, 0.150f, 0.037f }, "退出登录", m_font, ButtonVariant::Danger,
         [this]()
@@ -389,6 +396,7 @@ void AccountDrawer::UpdateControlLayout()
         m_btnSubmitNewPwd->SetEnabled(!m_busy);
         m_btnToggleChangePwd->SetBounds({ x0 + hw + 0.009f, btnBaseY, hw, 0.038f });
         m_btnToggleChangePwd->SetText("取消改密");
+        m_btnToggleChangePwd->SetIcon(IconId::Close, 0.44f);
         m_btnToggleChangePwd->SetVisible(true);
         m_btnToggleChangePwd->SetEnabled(!m_busy);
     }
@@ -415,7 +423,8 @@ void AccountDrawer::UpdateControlLayout()
         m_btnUpgradeGuest->SetVisible(false);
         m_btnSubmitNewPwd->SetVisible(false);
         m_btnToggleChangePwd->SetBounds({ x0, btnBaseY, w, 0.038f });
-        m_btnToggleChangePwd->SetText("✦ 修改登录密码");
+        m_btnToggleChangePwd->SetText("修改登录密码");
+        m_btnToggleChangePwd->SetIcon(IconId::Sparkle, 0.46f);
         m_btnToggleChangePwd->SetVisible(true);
         m_btnToggleChangePwd->SetEnabled(!m_busy);
         m_btnLogin->SetBounds({ x0, btnBaseY + 0.045f, hw, 0.037f });
@@ -578,31 +587,52 @@ void AccountDrawer::Render(sakura::core::Renderer& renderer)
         { 32, 28, 60, 225 }, { 22, 24, 48, 225 }, { 18, 20, 40, 235 }, { 14, 18, 36, 235 });
     renderer.DrawRoundedRectOutlineGradient(idCard, 0.010f, { 250, 216, 157, 145 }, { 246, 178, 206, 65 }, 0.0012f);
 
-    std::string stText = "○ 未登录 · 支持访客秒进或注册正式账号";
+    IconId stIcon = IconId::OfflineRing;
+    std::string stText = "未登录 · 支持访客秒进或注册正式账号";
     sakura::core::Color stCol = kDim;
     if (st == sakura::net::AuthState::AuthenticatedOnline)
     {
-        stText = "● 在线已连接  ·  " + (user.isGuest ? std::string("访客通行证") : std::string("正式认证账号"));
+        stIcon = IconId::OnlineDot;
+        stText = "在线已连接  ·  " + (user.isGuest ? std::string("访客通行证") : std::string("正式认证账号"));
         stCol  = kMint;
     }
     else if (st == sakura::net::AuthState::AuthenticatedOffline)
     {
-        stText = "◈ 离线保活中  ·  DPAPI 本地加密凭据已保护";
+        stIcon = IconId::OfflineRing;
+        stText = "离线保活中  ·  DPAPI 本地加密凭据已保护";
         stCol  = kGold;
     }
     else if (st == sakura::net::AuthState::SessionExpired)
     {
-        stText = "! 凭据已过期  ·  请重新输入密码验证";
+        stIcon = IconId::Warning;
+        stText = "凭据已过期  ·  请重新输入密码验证";
         stCol  = kCoral;
     }
-    VisualStyle::DrawTextFit(renderer, m_font, stText, x0 + 0.012f, 0.125f, 0.0132f, w - 0.024f, stCol);
+    const auto stIconSq = UIIcon::ComputeSquareDestRect(
+        renderer, { x0 + 0.011f, 0.123f, 0.016f, 0.019f }, 0.78f);
+    UIIcon::Draw(renderer, stIcon, { x0 + 0.011f, stIconSq.y, stIconSq.width, stIconSq.height }, stCol, 1.0f);
+    const float stTextX = x0 + 0.011f + stIconSq.width + 0.005f;
+    VisualStyle::DrawTextFit(renderer, m_font, stText, stTextX, 0.125f, 0.0132f, (x0 + w - 0.012f) - stTextX, stCol);
 
     if (!user.username.empty())
     {
         const std::string badge = user.danBadge.empty() ? "" : ("[" + user.danBadge + "] ");
-        const std::string summary = badge + user.username + "   ·   ★ "
-            + sakura::game::PPCalculator::FormatRating(user.sakuraRating);
-        VisualStyle::DrawTextFit(renderer, m_font, summary, x0 + 0.012f, 0.153f, 0.0180f, w - 0.024f, kGold);
+        const std::string namePart = badge + user.username + "  ·";
+        const std::string ratingStr = sakura::game::PPCalculator::FormatRating(user.sakuraRating);
+        const auto starSq = UIIcon::ComputeSquareDestRect(
+            renderer, { x0 + 0.012f, 0.151f, 0.022f, 0.022f }, 0.78f);
+        const float starGap = 0.004f;
+        const float ratingW = renderer.MeasureTextWidth(m_font, ratingStr, 0.0180f);
+        const float innerW = w - 0.024f;
+        const float maxNameW = std::max(0.03f, innerW - (starSq.width + starGap + ratingW + 0.005f));
+        const float actualNameW = std::min(maxNameW, renderer.MeasureTextWidth(m_font, namePart, 0.0180f));
+
+        VisualStyle::DrawTextFit(renderer, m_font, namePart, x0 + 0.012f, 0.153f, 0.0180f, maxNameW, kGold);
+        const float starX = x0 + 0.012f + actualNameW + 0.005f;
+        UIIcon::Draw(renderer, IconId::StarFilled, { starX, starSq.y, starSq.width, starSq.height }, kGold, 1.0f);
+        VisualStyle::DrawTextFit(renderer, m_font, ratingStr,
+            starX + starSq.width + starGap, 0.153f, 0.0180f,
+            std::max(0.01f, (x0 + w - 0.012f) - (starX + starSq.width + starGap)), kGold);
     }
     else
     {
@@ -665,8 +695,23 @@ void AccountDrawer::Render(sakura::core::Renderer& renderer)
                 active ? kGold : (hov ? kPink : sakura::core::Color{ 150, 160, 200, 70 }),
                 { 110, 120, 160, 35 }, 0.0010f);
             const std::string badgePrefix = acc.danBadge.empty() ? "" : ("[" + acc.danBadge + "] ");
-            const std::string line = badgePrefix + acc.username + "  ★ " + sakura::game::PPCalculator::FormatRating(acc.sakuraRating);
-            VisualStyle::DrawTextFit(renderer, m_font, line, sr.x + 0.010f, sr.y + 0.009f, 0.0142f, sr.width - 0.112f,
+            const std::string slotName = badgePrefix + acc.username;
+            const std::string slotRating = sakura::game::PPCalculator::FormatRating(acc.sakuraRating);
+            const sakura::core::Color slotTextCol = active ? kGold : kWhite;
+            const float slotAvailW = sr.width - 0.112f;
+            const auto slotStarSq = UIIcon::ComputeSquareDestRect(
+                renderer, { sr.x, sr.y + 0.008f, 0.018f, sr.height - 0.016f }, 0.72f);
+            const float slotStarGap = 0.003f;
+            const float slotRatingW = renderer.MeasureTextWidth(m_font, slotRating, 0.0142f);
+            const float maxSlotNameW = std::max(0.02f, slotAvailW - (slotStarSq.width + slotStarGap + slotRatingW + 0.005f));
+            const float actualSlotNameW = std::min(maxSlotNameW, renderer.MeasureTextWidth(m_font, slotName, 0.0142f));
+
+            VisualStyle::DrawTextFit(renderer, m_font, slotName, sr.x + 0.010f, sr.y + 0.009f, 0.0142f, maxSlotNameW, slotTextCol);
+            const float slotStarX = sr.x + 0.010f + actualSlotNameW + 0.005f;
+            UIIcon::Draw(renderer, IconId::StarFilled, { slotStarX, slotStarSq.y, slotStarSq.width, slotStarSq.height }, kGold, 1.0f);
+            VisualStyle::DrawTextFit(renderer, m_font, slotRating,
+                slotStarX + slotStarSq.width + slotStarGap, sr.y + 0.009f, 0.0142f,
+                std::max(0.01f, (sr.x + 0.010f + slotAvailW) - (slotStarX + slotStarSq.width + slotStarGap)),
                 active ? kGold : kWhite);
 
             const bool autoRenew = !acc.encryptedRefreshToken.empty() || acc.rememberPassword;
@@ -676,10 +721,11 @@ void AccountDrawer::Render(sakura::core::Renderer& renderer)
             VisualStyle::DrawBadgePill(renderer, tagRect, statusTag, m_font, 0.0112f,
                 { 24, 30, 54, 210 }, statusCol.WithAlpha(175), statusCol);
 
-            VisualStyle::DrawBadgePill(renderer, rr, "×", m_font, 0.014f,
+            VisualStyle::DrawBadgePill(renderer, rr, "", m_font, 0.014f,
                 i == m_hoveredRemove ? sakura::core::Color{ 110, 38, 56, 235 } : sakura::core::Color{ 32, 36, 58, 195 },
                 i == m_hoveredRemove ? kCoral : kDim,
-                i == m_hoveredRemove ? kCoral : kDim);
+                i == m_hoveredRemove ? kCoral : kDim,
+                IconId::Close);
         }
     }
 }

@@ -1,2 +1,4 @@
 #include <windows.h>
 101 ICON "../images/sakura.ico"
+102 ICON "../images/sakura_chart.ico"
+

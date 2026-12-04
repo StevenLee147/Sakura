@@ -75,7 +75,7 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; WorkingDi
 [Registry]
 Root: HKA; Subkey: "Software\Classes\.sakura"; ValueType: string; ValueName: ""; ValueData: "SakuraChartPackage"; Flags: uninsdeletevalue; Tasks: fileassoc
 Root: HKA; Subkey: "Software\Classes\SakuraChartPackage"; ValueType: string; ValueName: ""; ValueData: "Sakura Dual-Zone Chart Package"; Flags: uninsdeletekey; Tasks: fileassoc
-Root: HKA; Subkey: "Software\Classes\SakuraChartPackage\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\{#MyAppExeName},0"; Tasks: fileassoc
+Root: HKA; Subkey: "Software\Classes\SakuraChartPackage\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\{#MyAppExeName},1"; Tasks: fileassoc
 Root: HKA; Subkey: "Software\Classes\SakuraChartPackage\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" ""%1"""; Tasks: fileassoc
 Root: HKA; Subkey: "Software\Classes\.pez"; ValueType: string; ValueName: ""; ValueData: "SakuraExternalChartPackage"; Flags: createvalueifdoesntexist uninsdeletevalue; Tasks: extchartassoc
 Root: HKA; Subkey: "Software\Classes\.pez\OpenWithProgids"; ValueType: string; ValueName: "SakuraExternalChartPackage"; ValueData: ""; Flags: uninsdeletevalue; Tasks: extchartassoc

@@ -12,6 +12,7 @@
 #include "audio/audio_manager.h"
 #include "net/api_client.h"
 #include "ui/toast.h"
+#include "ui/ui_icon.h"
 #include "utils/archive.h"
 #include "utils/logger.h"
 #include "utils/utf8_path.h"
@@ -126,16 +127,19 @@ void SceneEditor::OnEnter()
     SetupToolbar();
     m_btnExport=std::make_unique<sakura::ui::Button>(sakura::core::NormRect{0.430f,0.834f,0.098f,0.033f},"导出包",m_fontUI,0.0170f);
     m_btnExport->SetTextAlign(sakura::core::TextAlign::Center);
+    m_btnExport->SetIcon(sakura::ui::IconId::Download);
     sakura::ui::VisualStyle::ApplyButton(m_btnExport.get(),sakura::ui::ButtonVariant::Accent);
     m_btnExport->SetOnClick([this]{DoExportSakura();});
 
     m_btnProperties=std::make_unique<sakura::ui::Button>(sakura::core::NormRect{0.534f,0.834f,0.102f,0.033f},"编辑属性",m_fontUI,0.0170f);
     m_btnProperties->SetTextAlign(sakura::core::TextAlign::Center);
+    m_btnProperties->SetIcon(sakura::ui::IconId::Settings);
     sakura::ui::VisualStyle::ApplyButton(m_btnProperties.get(),sakura::ui::ButtonVariant::Secondary);
     m_btnProperties->SetOnClick([this]{OpenProperties();});
 
     m_btnPublish=std::make_unique<sakura::ui::Button>(sakura::core::NormRect{0.642f,0.834f,0.098f,0.033f},"发布市场",m_fontUI,0.0170f);
     m_btnPublish->SetTextAlign(sakura::core::TextAlign::Center);
+    m_btnPublish->SetIcon(sakura::ui::IconId::Upload);
     sakura::ui::VisualStyle::ApplyButton(m_btnPublish.get(),sakura::ui::ButtonVariant::Primary);
     m_btnPublish->SetOnClick([this]{DoPublishMarket();});
 
@@ -185,6 +189,7 @@ void SceneEditor::OnEnter()
     m_btnDoctor = std::make_unique<sakura::ui::Button>(
         sakura::core::NormRect{ 0.430f, 0.908f, 0.310f, 0.028f },
         "体检：检测中...", m_fontSmall, 0.0150f);
+    m_btnDoctor->SetIcon(sakura::ui::IconId::Doctor, 0.50f);
     m_btnDoctor->SetTextAlign(sakura::core::TextAlign::Center);
     m_btnDoctor->SetTextPadding(0.0f);
     sakura::ui::VisualStyle::ApplyButton(m_btnDoctor.get(), sakura::ui::ButtonVariant::Secondary);
@@ -245,7 +250,8 @@ void SceneEditor::SetupToolbar()
     // 播放/暂停按钮
     m_btnPlay = std::make_unique<sakura::ui::Button>(
         sakura::core::NormRect{ 0.40f, 0.005f, 0.08f, 0.048f },
-        "▶ 播放", m_fontUI, 0.020f, 0.008f);
+        "播放", m_fontUI, 0.020f, 0.008f);
+    m_btnPlay->SetIcon(sakura::ui::IconId::Play, 0.46f);
     m_btnPlay->SetTextAlign(sakura::core::TextAlign::Center);
     m_btnPlay->SetTextPadding(0.0f);
     sakura::ui::VisualStyle::ApplyButton(m_btnPlay.get(), sakura::ui::ButtonVariant::Primary);
@@ -290,6 +296,7 @@ void SceneEditor::SetupToolbar()
     m_btnSave = std::make_unique<sakura::ui::Button>(
         sakura::core::NormRect{ 0.82f, 0.005f, 0.08f, 0.048f },
         "保存", m_fontUI, 0.020f, 0.008f);
+    m_btnSave->SetIcon(sakura::ui::IconId::Check, 0.44f);
     m_btnSave->SetTextAlign(sakura::core::TextAlign::Center);
     m_btnSave->SetTextPadding(0.0f);
     sakura::ui::VisualStyle::ApplyButton(m_btnSave.get(), sakura::ui::ButtonVariant::Accent);
@@ -298,7 +305,8 @@ void SceneEditor::SetupToolbar()
     // 退出
     m_btnBack = std::make_unique<sakura::ui::Button>(
         sakura::core::NormRect{ 0.91f, 0.005f, 0.08f, 0.048f },
-        "← 退出", m_fontUI, 0.020f, 0.008f);
+        "退出", m_fontUI, 0.020f, 0.008f);
+    m_btnBack->SetIcon(sakura::ui::IconId::Back, 0.44f);
     m_btnBack->SetTextAlign(sakura::core::TextAlign::Center);
     m_btnBack->SetTextPadding(0.0f);
     sakura::ui::VisualStyle::ApplyButton(m_btnBack.get(), sakura::ui::ButtonVariant::Secondary);
@@ -340,7 +348,9 @@ void SceneEditor::SetupToolbar()
     // 难度管理按钮（在属性面板区域内）
     m_btnDiffPrev = std::make_unique<sakura::ui::Button>(
         sakura::core::NormRect{ 0.425f, 0.696f, 0.048f, 0.034f },
-        "◀", m_fontUI, 0.018f, 0.005f);
+        "", m_fontUI, 0.018f, 0.005f);
+    m_btnDiffPrev->SetText("");
+    m_btnDiffPrev->SetIcon(sakura::ui::IconId::ChevronLeft, 0.52f);
     sakura::ui::VisualStyle::ApplyButton(m_btnDiffPrev.get(), sakura::ui::ButtonVariant::Secondary);
     m_btnDiffPrev->SetTextAlign(sakura::core::TextAlign::Center);
     m_btnDiffPrev->SetTextPadding(0.0f);
@@ -353,7 +363,9 @@ void SceneEditor::SetupToolbar()
 
     m_btnDiffNext = std::make_unique<sakura::ui::Button>(
         sakura::core::NormRect{ 0.697f, 0.696f, 0.048f, 0.034f },
-        "▶", m_fontUI, 0.018f, 0.005f);
+        "", m_fontUI, 0.018f, 0.005f);
+    m_btnDiffNext->SetText("");
+    m_btnDiffNext->SetIcon(sakura::ui::IconId::ChevronRight, 0.52f);
     sakura::ui::VisualStyle::ApplyButton(m_btnDiffNext.get(), sakura::ui::ButtonVariant::Secondary);
     m_btnDiffNext->SetTextAlign(sakura::core::TextAlign::Center);
     m_btnDiffNext->SetTextPadding(0.0f);
@@ -454,7 +466,10 @@ void SceneEditor::TogglePlayback()
     m_core.TogglePlayback();
 
     if (m_btnPlay)
-        m_btnPlay->SetText(m_core.IsPlaying() ? "⏸ 暂停" : "▶ 播放");
+    {
+        m_btnPlay->SetText(m_core.IsPlaying() ? "暂停" : "播放");
+        m_btnPlay->SetIcon(m_core.IsPlaying() ? sakura::ui::IconId::Pause : sakura::ui::IconId::Play, 0.46f);
+    }
 }
 
 // ── DoSave ────────────────────────────────────────────────────────────────────
@@ -870,7 +885,10 @@ void SceneEditor::OnUpdate(float dt)
 
     // 同步播放按钮标签
     if (m_btnPlay)
-        m_btnPlay->SetText(m_core.IsPlaying() ? "⏸ 暂停" : "▶ 播放");
+    {
+        m_btnPlay->SetText(m_core.IsPlaying() ? "暂停" : "播放");
+        m_btnPlay->SetIcon(m_core.IsPlaying() ? sakura::ui::IconId::Pause : sakura::ui::IconId::Play, 0.46f);
+    }
 
     // 同步撤销/重做按钮状态（每帧更新文本和颜色）
     UpdateUndoRedoButtons();
@@ -953,11 +971,19 @@ void SceneEditor::RenderToolbar(sakura::core::Renderer& renderer)
             snapStr, m_fontUI, 0.0145f,
             { 28, 32, 56, 215 }, palette.gildedHairline, palette.accent);
 
-        std::string titleStr = m_core.GetChartInfo().title;
-        if (m_core.IsDirty()) titleStr += " ●";
-        sakura::ui::VisualStyle::DrawTextFit(renderer, m_fontUI, titleStr,
-            0.312f, 0.018f, 0.0185f, 0.082f,
-            m_core.IsDirty() ? palette.accent : palette.text);
+        const std::string& titleStr = m_core.GetChartInfo().title;
+        if (m_core.IsDirty())
+        {
+            sakura::ui::UIIcon::Draw(renderer, sakura::ui::IconId::OnlineDot,
+                { 0.310f, 0.021f, 0.011f, 0.016f }, palette.accent);
+            sakura::ui::VisualStyle::DrawTextFit(renderer, m_fontUI, titleStr,
+                0.323f, 0.018f, 0.0185f, 0.071f, palette.accent);
+        }
+        else
+        {
+            sakura::ui::VisualStyle::DrawTextFit(renderer, m_fontUI, titleStr,
+                0.312f, 0.018f, 0.0185f, 0.082f, palette.text);
+        }
     }
 
     if (m_btnSnapDec) m_btnSnapDec->Render(renderer);
@@ -1123,8 +1149,11 @@ void SceneEditor::RenderDoctorOverlay(sakura::core::Renderer& renderer)
 
     if (m_doctorIssues.empty())
     {
-        renderer.DrawText(m_fontUI, "✦ 当前谱面零错误、零警告，完全符合双区人体工学标准！",
-            0.50f, 0.44f, 0.022f, sakura::core::Color{ 142, 238, 192, 255 },
+        const sakura::core::Color okCol{ 142, 238, 192, 255 };
+        sakura::ui::UIIcon::Draw(renderer, sakura::ui::IconId::Check,
+            { 0.480f, 0.382f, 0.040f, 0.044f }, okCol);
+        renderer.DrawText(m_fontUI, "当前谱面零错误、零警告，完全符合双区人体工学标准！",
+            0.50f, 0.44f, 0.022f, okCol,
             sakura::core::TextAlign::Center);
     }
     else
@@ -1440,7 +1469,7 @@ void SceneEditor::OnEvent(const SDL_Event& event)
             m_core.StopPlayback();  // 停止编辑器播放
             StartFullPreview(m_core.GetCurrentTimeMs());
             sakura::ui::ToastManager::Instance().Show(
-                "▶ 开始试玩 (ESC 退出)", sakura::ui::ToastType::Info);
+                "开始试玩 (ESC 退出)", sakura::ui::ToastType::Info);
             return;
         }
 
@@ -1458,7 +1487,7 @@ void SceneEditor::OnEvent(const SDL_Event& event)
             m_core.StopPlayback();
             StartFullPreview(startMs);
             sakura::ui::ToastManager::Instance().Show(
-                "▶ 试玩 (从 -2s 处) (ESC 退出)", sakura::ui::ToastType::Info);
+                "试玩 (从 -2s 处) (ESC 退出)", sakura::ui::ToastType::Info);
             return;
         }
 

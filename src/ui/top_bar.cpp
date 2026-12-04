@@ -8,6 +8,7 @@
 #include "game/pp_calculator.h"
 #include "net/api_client.h"
 #include "ui/toast.h"
+#include "ui/ui_icon.h"
 #include "ui/visual_style.h"
 
 #include <algorithm>
@@ -100,12 +101,13 @@ void TopBar::Render(sakura::core::Renderer& renderer)
         VisualStyle::DrawBadgePill(
             renderer,
             kBackPillRect,
-            "← 返回",
+            "返回",
             m_font,
             smallFont,
             m_hoverBack ? sakura::core::Color{ 52, 40, 78, 228 } : sakura::core::Color{ 24, 30, 54, 198 },
             m_hoverBack ? sakura::core::Color{ 250, 216, 157, 195 } : sakura::core::Color{ 166, 176, 214, 90 },
-            m_hoverBack ? sakura::core::Color{ 250, 216, 157, 255 } : sakura::core::Color{ 232, 236, 248, 235 });
+            m_hoverBack ? sakura::core::Color{ 250, 216, 157, 255 } : sakura::core::Color{ 232, 236, 248, 235 },
+            IconId::Back);
         titleX = 0.074f;
     }
     if (!m_title.empty())
@@ -122,12 +124,13 @@ void TopBar::Render(sakura::core::Renderer& renderer)
         VisualStyle::DrawBadgePill(
             renderer,
             kTransferPillRect,
-            "↓ 同步 " + std::to_string(pct) + "%",
+            "同步 " + std::to_string(pct) + "%",
             m_font,
             smallFont * 0.95f,
             { 24, 38, 64, 215 },
             { 138, 218, 248, 175 },
-            { 138, 218, 248, 255 });
+            { 138, 218, 248, 255 },
+            IconId::Download);
         renderer.DrawRoundedRect(
             { kTransferPillRect.x + 0.008f, kTransferPillRect.y + kTransferPillRect.height - 0.005f,
               (kTransferPillRect.width - 0.016f) * std::max(0.06f, prog), 0.003f },
@@ -205,15 +208,19 @@ void TopBar::Render(sakura::core::Renderer& renderer)
         m_hoverPing ? pingDotCol.WithAlpha(245) : pingBorderCol,
         { 246, 178, 206, 75 }, 0.0012f);
 
-    const float pingPulseR = wsConnected
-        ? (0.0033f + 0.0005f * std::sin(m_pulse * 3.6f))
-        : 0.0032f;
-    renderer.DrawCircleFilled(
-        kPingPillRect.x + 0.010f,
-        kPingPillRect.y + kPingPillRect.height * 0.5f,
-        pingPulseR,
+    const IconId pingIcon = (wsConnected || netStatus == sakura::net::OnlineStatus::Online ||
+                             netStatus == sakura::net::OnlineStatus::Connecting)
+        ? IconId::OnlineDot
+        : IconId::OfflineRing;
+    const float pingScale = wsConnected
+        ? (0.92f + 0.12f * std::sin(m_pulse * 3.6f))
+        : 0.90f;
+    UIIcon::Draw(
+        renderer,
+        pingIcon,
+        { kPingPillRect.x + 0.005f, kPingPillRect.y + 0.006f, 0.012f, kPingPillRect.height - 0.012f },
         pingDotCol,
-        16);
+        pingScale);
     VisualStyle::DrawTextFit(
         renderer, m_font, pingLabel,
         kPingPillRect.x + 0.019f, kPingPillRect.y + 0.006f,
@@ -225,26 +232,28 @@ void TopBar::Render(sakura::core::Renderer& renderer)
     const auto user = api.GetCurrentUser();
     sakura::core::Color dotCol{ 156, 164, 192, 220 };
     sakura::core::Color borderCol{ 168, 178, 214, 115 };
+    IconId statusIcon = IconId::OfflineRing;
     std::string capLabel = "登录 / 在线账号";
 
     if (st == sakura::net::AuthState::AuthenticatedOnline)
     {
-        dotCol    = { 142, 238, 192, 255 };
-        borderCol = { 250, 216, 157, 195 };
-        const std::string badge = user.danBadge.empty() ? "" : ("[" + user.danBadge + "] ");
-        capLabel = badge + user.username + " · ★ " + sakura::game::PPCalculator::FormatRating(user.sakuraRating);
+        dotCol     = { 142, 238, 192, 255 };
+        borderCol  = { 250, 216, 157, 195 };
+        statusIcon = IconId::OnlineDot;
     }
     else if (st == sakura::net::AuthState::AuthenticatedOffline)
     {
-        dotCol    = { 250, 216, 157, 255 };
-        borderCol = { 250, 216, 157, 165 };
-        capLabel  = (user.username.empty() ? std::string("本地账号") : user.username) + " · 离线保活";
+        dotCol     = { 250, 216, 157, 255 };
+        borderCol  = { 250, 216, 157, 165 };
+        statusIcon = IconId::OfflineRing;
+        capLabel   = (user.username.empty() ? std::string("本地账号") : user.username) + " · 离线保活";
     }
     else if (st == sakura::net::AuthState::SessionExpired)
     {
-        dotCol    = { 255, 132, 148, 255 };
-        borderCol = { 255, 132, 148, 195 };
-        capLabel  = (user.username.empty() ? std::string("会话过期") : user.username) + " · 需重登";
+        dotCol     = { 255, 132, 148, 255 };
+        borderCol  = { 255, 132, 148, 195 };
+        statusIcon = IconId::Warning;
+        capLabel   = (user.username.empty() ? std::string("会话过期") : user.username) + " · 需重登";
     }
 
     renderer.DrawRoundedGradientRect(
@@ -257,13 +266,56 @@ void TopBar::Render(sakura::core::Renderer& renderer)
         m_hoverAccount ? sakura::core::Color{ 250, 216, 157, 235 } : borderCol,
         { 246, 178, 206, 85 }, 0.0012f);
 
-    const float pulseR = 0.0036f + 0.0005f * std::sin(m_pulse * 3.2f);
-    renderer.DrawCircleFilled(kAccountPillRect.x + 0.012f, kAccountPillRect.y + kAccountPillRect.height * 0.5f, pulseR, dotCol, 16);
-    VisualStyle::DrawTextFit(
-        renderer, m_font, capLabel,
-        kAccountPillRect.x + 0.022f, kAccountPillRect.y + 0.006f,
-        smallFont, kAccountPillRect.width - 0.030f,
-        { 248, 244, 252, 255 });
+    const float pulseScale = 0.94f + 0.12f * std::sin(m_pulse * 3.2f);
+    UIIcon::Draw(
+        renderer,
+        statusIcon,
+        { kAccountPillRect.x + 0.005f, kAccountPillRect.y + 0.005f, 0.013f, kAccountPillRect.height - 0.010f },
+        dotCol,
+        pulseScale);
+
+    const float textX = kAccountPillRect.x + 0.022f;
+    const float textY = kAccountPillRect.y + 0.006f;
+    const float availW = kAccountPillRect.width - 0.030f;
+    if (st == sakura::net::AuthState::AuthenticatedOnline)
+    {
+        const std::string badge = user.danBadge.empty() ? "" : ("[" + user.danBadge + "] ");
+        const std::string leftLabel = badge + user.username + " ·";
+        const std::string ratingStr = sakura::game::PPCalculator::FormatRating(user.sakuraRating);
+        const auto starSq = UIIcon::ComputeSquareDestRect(renderer, kAccountPillRect, 0.48f);
+        const float starGap = 0.003f;
+        const float ratingW = renderer.MeasureTextWidth(m_font, ratingStr, smallFont);
+        const float rightBlockW = starSq.width + starGap + ratingW;
+        const float maxLeftW = std::max(0.02f, availW - rightBlockW - 0.004f);
+        const float measuredLeftW = renderer.MeasureTextWidth(m_font, leftLabel, smallFont);
+        const float actualLeftW = std::min(maxLeftW, measuredLeftW);
+
+        VisualStyle::DrawTextFit(
+            renderer, m_font, leftLabel,
+            textX, textY, smallFont, maxLeftW,
+            { 248, 244, 252, 255 });
+
+        const float starX = textX + actualLeftW + 0.004f;
+        UIIcon::Draw(
+            renderer,
+            IconId::StarFilled,
+            { starX, starSq.y, starSq.width, starSq.height },
+            { 250, 216, 157, 255 },
+            1.0f);
+        VisualStyle::DrawTextFit(
+            renderer, m_font, ratingStr,
+            starX + starSq.width + starGap, textY,
+            smallFont, std::max(0.01f, (textX + availW) - (starX + starSq.width + starGap)),
+            { 250, 216, 157, 255 });
+    }
+    else
+    {
+        VisualStyle::DrawTextFit(
+            renderer, m_font, capLabel,
+            textX, textY,
+            smallFont, availW,
+            { 248, 244, 252, 255 });
+    }
 }
 
 void TopBar::RenderDrawer(sakura::core::Renderer& renderer)
