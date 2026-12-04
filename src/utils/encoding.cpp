@@ -608,16 +608,17 @@ std::string ConvertLegacyBytesToUtf8(std::string_view input, DetectedEncoding en
         break;
     }
 
-    const iconv_t invalidHandle = []() noexcept -> iconv_t {
-        if constexpr (std::is_pointer_v<iconv_t>)
+    const auto makeInvalidHandle = []<typename T>(T*) noexcept -> T {
+        if constexpr (std::is_pointer_v<T>)
         {
-            return reinterpret_cast<iconv_t>(static_cast<std::intptr_t>(-1));
+            return reinterpret_cast<T>(static_cast<std::intptr_t>(-1));
         }
         else
         {
-            return static_cast<iconv_t>(-1);
+            return static_cast<T>(-1);
         }
-    }();
+    };
+    const iconv_t invalidHandle = makeInvalidHandle(static_cast<iconv_t*>(nullptr));
 
     iconv_t cd = invalidHandle;
     for (std::size_t i = 0; i < candidateCount; ++i)
