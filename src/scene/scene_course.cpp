@@ -4,11 +4,13 @@
 #include "scene_game.h"
 #include "scene_menu.h"
 #include "audio/audio_manager.h"
+#include "core/config.h"
 #include "core/input.h"
 #include "core/paths.h"
 #include "data/database.h"
 #include "game/chart_loader.h"
 #include "game/chart_utils.h"
+#include "ui/scroll_layout_math.h"
 #include "ui/toast.h"
 #include "ui/ui_icon.h"
 #include "ui/visual_style.h"
@@ -19,6 +21,7 @@
 #include <iomanip>
 #include <sstream>
 #include <string>
+#include <utility>
 
 namespace sakura::scene
 {
@@ -43,6 +46,107 @@ constexpr float COURSE_CARD_Y0      = 0.20f;
 constexpr float COURSE_CARD_W       = 0.42f;
 constexpr float COURSE_CARD_H       = 0.098f;
 constexpr float COURSE_CARD_STRIDE  = 0.112f;
+
+int g_courseScreenW = 1600;
+int g_courseScreenH = 900;
+
+struct SafeBand
+{
+    LayoutRect vp{ 0.0f, 0.0f, 1.0f, 1.0f };
+
+    constexpr float X(float lx) const noexcept { return vp.x + lx * vp.width; }
+    constexpr float Y(float ly) const noexcept { return vp.y + ly * vp.height; }
+    constexpr float W(float lw) const noexcept { return lw * vp.width; }
+    constexpr float H(float lh) const noexcept { return lh * vp.height; }
+
+    constexpr NormRect Rect(float x, float y, float w, float h) const noexcept
+    {
+        return { X(x), Y(y), W(w), H(h) };
+    }
+};
+
+void RefreshCourseWindowSize() noexcept
+{
+    if (SDL_Window* win = SDL_GetKeyboardFocus())
+    {
+        int ww = 0;
+        int wh = 0;
+        SDL_GetWindowSize(win, &ww, &wh);
+        if (ww > 0 && wh > 0)
+        {
+            g_courseScreenW = ww;
+            g_courseScreenH = wh;
+            return;
+        }
+    }
+    auto& cfg = Config::GetInstance();
+    g_courseScreenW = std::max(1, cfg.Get<int>(ConfigKeys::kWindowWidth, 1600));
+    g_courseScreenH = std::max(1, cfg.Get<int>(ConfigKeys::kWindowHeight, 900));
+}
+
+SafeBand MakeCourseSafeBand(int screenW, int screenH) noexcept
+{
+    LayoutRect vp = ComputeSafeAspectViewport(screenW, screenH);
+    if (vp.IsEmpty())
+        vp = LayoutRect{ 0.0f, 0.0f, 1.0f, 1.0f };
+    return SafeBand{ vp };
+}
+
+void SyncCourseButtons(const SafeBand& band,
+                       Button* btnBack,
+                       Button* btnStart,
+                       Button* btnCloseSummary)
+{
+    if (btnBack)
+        btnBack->SetBounds(band.Rect(0.04f, 0.908f, 0.13f, 0.056f));
+    if (btnStart)
+        btnStart->SetBounds(band.Rect(0.73f, 0.908f, 0.23f, 0.056f));
+    if (btnCloseSummary)
+        btnCloseSummary->SetBounds(band.Rect(0.42f, 0.68f, 0.16f, 0.050f));
+}
+
+void DrawRoundedGlassLifeGauge(Renderer& renderer,
+                               NormRect trackRect,
+                               float ratio,
+                               Color fillStart,
+                               Color fillEnd,
+                               Color borderTop)
+{
+    if (trackRect.width <= 0.0f || trackRect.height <= 0.0f)
+        return;
+
+    const float radius   = trackRect.height * 0.5f;
+    const float clampedR = std::clamp(ratio, 0.0f, 1.0f);
+
+    renderer.DrawRoundedGradientRect(
+        trackRect, radius,
+        { 12, 16, 32, 226 }, { 16, 22, 42, 226 },
+        {  8, 11, 24, 238 }, { 12, 15, 30, 238 }, 8, true);
+
+    if (clampedR > 0.004f)
+    {
+        const float fillW = std::max(trackRect.height, trackRect.width * clampedR);
+        const NormRect fillRect{ trackRect.x, trackRect.y, std::min(trackRect.width, fillW), trackRect.height };
+        renderer.DrawRoundedGradientRect(
+            fillRect, radius,
+            fillStart, fillEnd,
+            fillStart.WithAlpha(215), fillEnd.WithAlpha(225), 8, true);
+
+        const float specH = trackRect.height * 0.42f;
+        if (fillRect.width > radius * 1.2f)
+        {
+            renderer.DrawRoundedGradientRect(
+                { fillRect.x + 0.0012f, fillRect.y + 0.0010f, std::max(0.0f, fillRect.width - 0.0024f), specH },
+                specH * 0.5f,
+                { 255, 250, 252, 68 }, { 255, 244, 226, 48 },
+                { 255, 250, 252,  0 }, { 255, 244, 226,  0 }, 6, false);
+        }
+    }
+
+    renderer.DrawRoundedRectOutlineGradient(
+        trackRect, radius,
+        borderTop, { 128, 140, 188, 52 }, 0.0011f, 8);
+}
 
 std::string FmtFloat(double val, int prec = 1)
 {
@@ -183,6 +287,10 @@ void SceneCourse::OnEnter()
         m_showSummaryModal = false;
         RefreshRecords();
     });
+
+    RefreshCourseWindowSize();
+    SyncCourseButtons(MakeCourseSafeBand(g_courseScreenW, g_courseScreenH),
+                      m_btnBack.get(), m_btnStart.get(), m_btnCloseSummary.get());
 }
 
 void SceneCourse::OnExit()
@@ -269,6 +377,12 @@ void SceneCourse::OnUpdate(float dt)
 
 void SceneCourse::OnRender(Renderer& renderer)
 {
+    g_courseScreenW = std::max(1, renderer.GetScreenWidth());
+    g_courseScreenH = std::max(1, renderer.GetScreenHeight());
+    const SafeBand band     = MakeCourseSafeBand(g_courseScreenW, g_courseScreenH);
+    const float invAspect   = static_cast<float>(g_courseScreenH) / static_cast<float>(g_courseScreenW);
+    SyncCourseButtons(band, m_btnBack.get(), m_btnStart.get(), m_btnCloseSummary.get());
+
     VisualStyle::DrawSceneBackground(renderer);
     VisualStyle::DrawSakuraLandscape(renderer, m_time, 0.64f);
     renderer.DrawGradientRect({ 0.0f, 0.0f, 1.0f, 1.0f },
@@ -279,27 +393,34 @@ void SceneCourse::OnRender(Renderer& renderer)
 
     // ── 顶部标题区 ────────────────────────────────────────────────────────────
     VisualStyle::DrawBadgePill(renderer,
-        { 0.04f, 0.032f, 0.155f, 0.026f },
-        "SAKURA DOJO", m_font, 0.013f,
-        { 48, 36, 70, 208 }, { 250, 216, 157, 158 }, kGold);
-    renderer.DrawText(m_font, "DOJO / 樱华道场 · 段位认定", 0.04f, 0.062f, 0.038f, kWhite);
-    renderer.DrawText(m_font, "多曲连奏继承制生命槽试炼 · 通过考核授予专属段位称号徽章", 0.04f, 0.114f, 0.0185f, kDim);
+        band.Rect(0.04f, 0.044f, 0.160f, 0.026f),
+        "SAKURA DOJO", m_font, 0.0128f,
+        { 48, 36, 70, 212 }, { 250, 216, 157, 165 }, kGold, IconId::DanCrest);
+    VisualStyle::DrawTextEllipsis(renderer, m_font, "DOJO / 樱华道场 · 段位认定",
+        band.X(0.04f), 0.073f, 0.036f, band.W(0.66f), kWhite);
+    VisualStyle::DrawTextEllipsis(renderer, m_font, "多曲连奏继承制生命槽试炼 · 通过考核授予专属段位称号徽章",
+        band.X(0.04f), 0.120f, 0.0178f, band.W(0.66f), kDim);
 
     const auto highestCleared = sakura::data::Database::GetInstance().GetHighestClearedCourse();
     {   // 右上最高认定称号铭牌
-        const NormRect topBadgeCard{ 0.72f, 0.045f, 0.24f, 0.062f };
+        const NormRect topBadgeCard = band.Rect(0.72f, 0.048f, 0.24f, 0.064f);
         VisualStyle::DrawGlassCard(renderer, topBadgeCard,
-            { 32, 28, 58, 214 }, { 18, 18, 38, 228 },
-            { 250, 216, 157, 172 }, { 246, 178, 206, 86 }, 0.013f, 0.42f);
-        renderer.DrawText(m_font, "HIGHEST DAN / 最高段位", 0.738f, 0.055f, 0.0125f, kDim);
+            { 32, 28, 58, 216 }, { 18, 18, 38, 230 },
+            { 250, 216, 157, 176 }, { 246, 178, 206, 88 }, 0.013f, 0.42f);
+        VisualStyle::DrawTextEllipsis(renderer, m_font, "HIGHEST DAN / 最高段位",
+            band.X(0.738f), 0.057f, 0.0122f, band.W(0.204f), kDim);
         const bool hasClearedDan = (highestCleared && highestCleared->cleared && !highestCleared->badgeText.empty());
         const Color highestCol   = hasClearedDan ? kGold : kDim;
-        UIIcon::Draw(renderer, hasClearedDan ? IconId::DanCrest : IconId::OfflineRing,
-            { 0.738f, 0.076f, 0.015f, 0.021f }, highestCol);
+        const float iconH        = 0.020f;
+        const float iconW        = iconH * invAspect;
+        UIIcon::Draw(renderer, hasClearedDan ? IconId::Crown : IconId::OfflineRing,
+            { band.X(0.738f), 0.079f, iconW, iconH }, highestCol);
         const std::string highestText = hasClearedDan
             ? ("[" + highestCleared->badgeText + "] 已认定")
             : "尚未取得段位称号";
-        renderer.DrawText(m_font, highestText, 0.757f, 0.076f, 0.0185f, highestCol);
+        const float textX = band.X(0.738f) + iconW + 0.005f;
+        const float maxW  = std::max(0.04f, (topBadgeCard.x + topBadgeCard.width - band.W(0.014f)) - textX);
+        VisualStyle::DrawTextEllipsis(renderer, m_font, highestText, textX, 0.078f, 0.0178f, maxW, highestCol);
     }
 
     const auto& courses = GetOfficialCourses();
@@ -309,14 +430,14 @@ void SceneCourse::OnRender(Renderer& renderer)
     // ── 左侧段位卷轴卡片列表 (x = 0.04 .. 0.46) ───────────────────────────────
     for (int row = 0; row < VISIBLE_COURSE_ROWS && (row + m_scroll) < totalCourses; ++row)
     {
-        const int idx   = row + m_scroll;
-        const auto& c   = courses[idx];
-        const float y   = COURSE_CARD_Y0 + static_cast<float>(row) * COURSE_CARD_STRIDE;
-        const bool sel  = (idx == m_selected);
-        const bool hov  = !m_showSummaryModal &&
-                          (mx >= COURSE_CARD_X && mx <= COURSE_CARD_X + COURSE_CARD_W &&
-                           my >= y && my < y + COURSE_CARD_H);
-        const NormRect card{ COURSE_CARD_X, y, COURSE_CARD_W, COURSE_CARD_H };
+        const int idx       = row + m_scroll;
+        const auto& c       = courses[idx];
+        const float y       = COURSE_CARD_Y0 + static_cast<float>(row) * COURSE_CARD_STRIDE;
+        const NormRect card = band.Rect(COURSE_CARD_X, y, COURSE_CARD_W, COURSE_CARD_H);
+        const bool sel      = (idx == m_selected);
+        const bool hov      = !m_showSummaryModal &&
+                              (mx >= card.x && mx <= card.x + card.width &&
+                               my >= card.y && my < card.y + card.height);
 
         if (sel)
         {
@@ -324,7 +445,7 @@ void SceneCourse::OnRender(Renderer& renderer)
                 { 84, 50, 90, 240 }, { 44, 32, 68, 244 },
                 { 250, 216, 157, 232 }, { 246, 178, 206, 142 }, 0.013f, 0.56f);
             renderer.DrawRoundedGradientRect(
-                { card.x + 0.005f, y + 0.016f, 0.0036f, COURSE_CARD_H - 0.032f },
+                { card.x + band.W(0.005f), y + 0.016f, band.W(0.0036f), COURSE_CARD_H - 0.032f },
                 0.0018f, kGold, kPink, kGold, kPink);
         }
         else
@@ -342,59 +463,51 @@ void SceneCourse::OnRender(Renderer& renderer)
         const bool cleared  = rec.has_value() && rec->cleared;
         const bool isKaiden = (c.danRank >= 6);
 
+        const NormRect danPill = band.Rect(COURSE_CARD_X + 0.015f, y + 0.016f, 0.088f, 0.030f);
         VisualStyle::DrawBadgePill(renderer,
-            { card.x + 0.016f, y + 0.016f, 0.082f, 0.030f },
-            "[" + c.badgeText + "]", m_font, 0.0150f,
+            danPill,
+            "[" + c.badgeText + "]", m_font, 0.0142f,
             isKaiden ? Color{ 98, 44, 72, 232 } : (sel ? Color{ 72, 48, 86, 228 } : Color{ 38, 34, 64, 214 }),
-            kGold, kGold, cleared ? IconId::DanCrest : IconId::None);
+            kGold, kGold,
+            cleared ? (isKaiden ? IconId::Crown : IconId::DanCrest) : IconId::Sparkle);
 
-        VisualStyle::DrawTextFit(renderer, m_font, c.title,
-            card.x + 0.106f, y + 0.013f, 0.024f, 0.200f, kWhite);
-        VisualStyle::DrawTextFit(renderer, m_font, c.subtitle,
-            card.x + 0.106f, y + 0.055f, 0.015f, 0.183f,
+        const float rightEdge  = card.x + card.width - band.W(0.015f);
+        const std::string statusLabel = cleared ? "已认定" : "未认定";
+        const Color statusColor       = cleared ? (isKaiden ? kGold : kMint) : kDim;
+        const float statusW           = renderer.MeasureTextWidth(m_font, statusLabel, 0.0158f);
+        const float stIconH           = 0.018f;
+        const float stIconW           = stIconH * invAspect;
+        const float stIconX           = rightEdge - statusW - 0.004f - stIconW;
+
+        renderer.DrawText(m_font, statusLabel, rightEdge, y + 0.017f, 0.0158f, statusColor, TextAlign::Right);
+        UIIcon::Draw(renderer,
+            cleared ? (isKaiden ? IconId::Crown : IconId::Check) : IconId::OfflineRing,
+            { stIconX, y + 0.017f, stIconW, stIconH }, statusColor);
+
+        const std::string subStat = cleared
+            ? FormatScore(rec->totalScore)
+            : (rec.has_value() ? ("最高 " + FormatScore(rec->totalScore)) : (std::to_string(c.stages.size()) + " 曲连奏"));
+        const Color subStatCol = cleared ? kGold : kDim;
+        const float subStatW   = renderer.MeasureTextWidth(m_font, subStat, 0.0148f);
+        renderer.DrawText(m_font, subStat, rightEdge, y + 0.056f, 0.0148f, subStatCol, TextAlign::Right);
+
+        const float textX     = danPill.x + danPill.width + band.W(0.010f);
+        const float maxTitleW = std::max(0.04f, stIconX - textX - band.W(0.008f));
+        const float maxSubW   = std::max(0.04f, (rightEdge - subStatW) - textX - band.W(0.010f));
+        VisualStyle::DrawTextEllipsis(renderer, m_font, c.title,
+            textX, y + 0.013f, 0.023f, maxTitleW, kWhite);
+        VisualStyle::DrawTextEllipsis(renderer, m_font, c.subtitle,
+            textX, y + 0.055f, 0.0148f, maxSubW,
             sel ? Color{ 226, 214, 236, 242 } : kDim);
-
-        if (cleared)
-        {
-            const Color statusColor = isKaiden ? kGold : kMint;
-            const std::string statusLabel = "已认定";
-            const float statusW = renderer.MeasureTextWidth(m_font, statusLabel, 0.016f);
-            renderer.DrawText(m_font, statusLabel,
-                card.x + card.width - 0.015f, y + 0.017f, 0.016f,
-                statusColor, TextAlign::Right);
-            UIIcon::Draw(renderer, isKaiden ? IconId::DanCrest : IconId::Check,
-                { card.x + card.width - 0.015f - statusW - 0.016f, y + 0.017f, 0.013f, 0.018f },
-                statusColor);
-            renderer.DrawText(m_font, FormatScore(rec->totalScore),
-                card.x + card.width - 0.015f, y + 0.055f, 0.015f,
-                kGold, TextAlign::Right);
-        }
-        else
-        {
-            const std::string statusLabel = "未认定";
-            const float statusW = renderer.MeasureTextWidth(m_font, statusLabel, 0.016f);
-            renderer.DrawText(m_font, statusLabel,
-                card.x + card.width - 0.015f, y + 0.017f, 0.016f,
-                kDim, TextAlign::Right);
-            UIIcon::Draw(renderer, IconId::OfflineRing,
-                { card.x + card.width - 0.015f - statusW - 0.016f, y + 0.017f, 0.013f, 0.018f },
-                kDim);
-            const std::string subStat = rec.has_value()
-                ? ("最高 " + FormatScore(rec->totalScore))
-                : (std::to_string(c.stages.size()) + " 曲连奏");
-            renderer.DrawText(m_font, subStat,
-                card.x + card.width - 0.015f, y + 0.055f, 0.0145f,
-                kDim, TextAlign::Right);
-        }
     }
 
-    renderer.DrawText(m_font,
+    VisualStyle::DrawTextEllipsis(renderer, m_font,
         "↑ ↓ 选择段位   ·   Enter 开始段位考核   ·   Esc 返回主页",
-        0.04f, 0.870f, 0.0155f, kDim);
+        band.X(0.04f), 0.870f, 0.0155f, band.W(0.42f), kDim);
 
     // ── 右侧段位课题详情卡片 ({0.49, 0.16, 0.47, 0.72}) ──────────────────────
     VisualStyle::DrawGlassCard(renderer,
-        { 0.49f, 0.16f, 0.47f, 0.72f },
+        band.Rect(0.49f, 0.16f, 0.47f, 0.72f),
         { 24, 30, 56, 224 }, { 14, 18, 36, 238 },
         { 250, 216, 157, 182 }, { 168, 158, 214, 74 },
         0.018f, 0.56f);
@@ -405,35 +518,46 @@ void SceneCourse::OnRender(Renderer& renderer)
         const std::optional<CourseRecord> rec = (m_selected < static_cast<int>(m_records.size()))
             ? m_records[m_selected]
             : std::nullopt;
-        const bool cleared = rec.has_value() && rec->cleared;
+        const bool cleared  = rec.has_value() && rec->cleared;
+        const bool isKaiden = (course.danRank >= 6);
 
         VisualStyle::DrawBadgePill(renderer,
-            { 0.515f, 0.178f, 0.132f, 0.028f },
+            band.Rect(0.515f, 0.176f, 0.142f, 0.028f),
             "[" + course.badgeText + "]  DAN " + std::to_string(course.danRank),
-            m_font, 0.0135f,
-            { 58, 40, 82, 220 }, kGold, kGold, IconId::DanCrest);
+            m_font, 0.0132f,
+            { 58, 40, 82, 224 }, kGold, kGold,
+            isKaiden ? IconId::Crown : IconId::DanCrest);
 
         const std::string courseStateText = cleared
             ? "已获段位认定"
             : (std::to_string(course.stages.size()) + " 曲继承血槽考核");
         const Color courseStateCol = cleared ? kMint : kPink;
-        const float courseStateW = renderer.MeasureTextWidth(m_font, courseStateText, 0.0155f);
+        const float courseStateW   = renderer.MeasureTextWidth(m_font, courseStateText, 0.0152f);
+        const float csIconH        = 0.018f;
+        const float csIconW        = csIconH * invAspect;
+        const float rightInnerX    = band.X(0.935f);
         renderer.DrawText(m_font, courseStateText,
-            0.935f, 0.182f, 0.0155f, courseStateCol, TextAlign::Right);
-        UIIcon::Draw(renderer, cleared ? IconId::Check : IconId::OfflineRing,
-            { 0.935f - courseStateW - 0.016f, 0.182f, 0.013f, 0.018f }, courseStateCol);
+            rightInnerX, 0.180f, 0.0152f, courseStateCol, TextAlign::Right);
+        UIIcon::Draw(renderer, cleared ? IconId::Check : IconId::Sparkle,
+            { rightInnerX - courseStateW - 0.0045f - csIconW, 0.180f, csIconW, csIconH }, courseStateCol);
 
-        VisualStyle::DrawTextFit(renderer, m_font, course.title,
-            0.515f, 0.214f, 0.032f, 0.420f, kWhite);
-        VisualStyle::DrawTextFit(renderer, m_font, course.subtitle,
-            0.515f, 0.254f, 0.017f, 0.420f, kDim);
-        VisualStyle::DrawGildedDivider(renderer, 0.515f, 0.935f, 0.286f, 0.72f);
+        VisualStyle::DrawTextEllipsis(renderer, m_font, course.title,
+            band.X(0.515f), 0.210f, 0.030f, band.W(0.420f), kWhite);
+        VisualStyle::DrawTextEllipsis(renderer, m_font, course.subtitle,
+            band.X(0.515f), 0.248f, 0.0165f, band.W(0.420f), kDim);
+        VisualStyle::DrawGildedDivider(renderer, band.X(0.515f), rightInnerX, 0.278f, 0.72f);
 
-        // ── 生命槽法则 ────────────────────────────────────────────────────────
-        renderer.DrawText(m_font, "GAUGE RULES / 继承制血槽法则", 0.515f, 0.296f, 0.0135f, kDim);
-        renderer.DrawText(m_font,
-            "Good -" + FmtFloat(course.goodDamage, 1) + "%  ·  Bad -" + FmtFloat(course.badDamage, 1) + "%",
-            0.935f, 0.296f, 0.013f, kDim, TextAlign::Right);
+        // ── 圆角琉璃继承制血槽与法则卡片 ──────────────────────────────────────
+        renderer.DrawText(m_font, "GAUGE RULES / 继承制血槽法则", band.X(0.515f), 0.288f, 0.0132f, kDim);
+        const std::string dmgSummary =
+            "Good -" + FmtFloat(course.goodDamage, 1) + "%  ·  Bad -" + FmtFloat(course.badDamage, 1) + "%";
+        renderer.DrawText(m_font, dmgSummary, rightInnerX, 0.288f, 0.0128f, kDim, TextAlign::Right);
+
+        DrawRoundedGlassLifeGauge(
+            renderer,
+            band.Rect(0.515f, 0.308f, 0.420f, 0.012f),
+            std::clamp(course.initialLife / 100.0f, 0.0f, 1.0f),
+            kGold, kMint, kGold.WithAlpha(168));
 
         const char* ruleLabels[4] = { "初始血量", "Perfect 回复", "Miss 扣血", "曲间回复" };
         const std::string ruleVals[4] = {
@@ -446,36 +570,39 @@ void SceneCourse::OnRender(Renderer& renderer)
 
         for (int i = 0; i < 4; ++i)
         {
-            const float rx = 0.515f + static_cast<float>(i) * 0.107f;
-            const NormRect ruleBox{ rx, 0.318f, 0.099f, 0.060f };
-            renderer.DrawRoundedRect(ruleBox, 0.009f, { 16, 22, 42, 198 }, true);
-            renderer.DrawRoundedRectOutlineGradient(ruleBox, 0.009f,
-                { 250, 216, 157, 92 }, { 130, 142, 188, 42 }, 0.0011f);
-            renderer.DrawText(m_font, ruleLabels[i],
-                rx + 0.0495f, 0.326f, 0.013f, kDim, TextAlign::Center);
-            renderer.DrawText(m_font, ruleVals[i],
-                rx + 0.0495f, 0.347f, 0.0185f, ruleColors[i], TextAlign::Center);
+            const float rx          = 0.515f + static_cast<float>(i) * 0.107f;
+            const NormRect ruleCard = band.Rect(rx, 0.326f, 0.099f, 0.056f);
+            VisualStyle::DrawGlassCard(renderer, ruleCard,
+                { 22, 28, 52, 208 }, { 13, 17, 34, 224 },
+                ruleColors[i].WithAlpha(135), { 130, 142, 188, 46 },
+                0.009f, 0.22f);
+            VisualStyle::DrawTextEllipsis(renderer, m_font, ruleLabels[i],
+                ruleCard.x + ruleCard.width * 0.5f, 0.332f, 0.0125f, ruleCard.width - band.W(0.010f),
+                kDim, TextAlign::Center);
+            VisualStyle::DrawTextEllipsis(renderer, m_font, ruleVals[i],
+                ruleCard.x + ruleCard.width * 0.5f, 0.352f, 0.0180f, ruleCard.width - band.W(0.008f),
+                ruleColors[i], TextAlign::Center);
         }
 
-        // ── 课题曲目列表 (3 ~ 4 首) ───────────────────────────────────────────
-        renderer.DrawText(m_font, "COURSE STAGES / 考核课题曲目", 0.515f, 0.392f, 0.0135f, kDim);
+        // ── 圆角琉璃课题曲目卡片 (3 ~ 4 首) ───────────────────────────────────
+        renderer.DrawText(m_font, "COURSE STAGES / 考核课题曲目", band.X(0.515f), 0.392f, 0.0132f, kDim);
         const int stageCount = std::min(4, static_cast<int>(course.stages.size()));
         for (int s = 0; s < stageCount; ++s)
         {
-            const auto& stage = course.stages[s];
-            const float sy    = 0.414f + static_cast<float>(s) * 0.068f;
-            const NormRect stageCard{ 0.515f, sy, 0.420f, 0.060f };
+            const auto& stage        = course.stages[s];
+            const float sy           = 0.414f + static_cast<float>(s) * 0.068f;
+            const NormRect stageCard = band.Rect(0.515f, sy, 0.420f, 0.060f);
 
-            renderer.DrawRoundedGradientRect(stageCard, 0.010f,
-                { 20, 26, 48, 210 }, { 26, 30, 56, 210 },
-                { 14, 18, 36, 224 }, { 18, 22, 42, 224 });
-            renderer.DrawRoundedRectOutlineGradient(stageCard, 0.010f,
-                { 246, 178, 206, 98 }, { 140, 150, 196, 42 }, 0.0011f);
+            VisualStyle::DrawGlassCard(renderer, stageCard,
+                { 24, 30, 56, 214 }, { 14, 18, 36, 228 },
+                { 246, 178, 206, 132 }, { 140, 150, 196, 48 },
+                0.011f, 0.26f);
 
+            const NormRect stagePill = band.Rect(0.525f, sy + 0.014f, 0.074f, 0.032f);
             VisualStyle::DrawBadgePill(renderer,
-                { 0.525f, sy + 0.014f, 0.068f, 0.032f },
-                "STAGE " + std::to_string(s + 1), m_font, 0.013f,
-                { 48, 36, 72, 220 }, { 250, 216, 157, 145 }, kGold);
+                stagePill,
+                "STAGE " + std::to_string(s + 1), m_font, 0.0122f,
+                { 48, 36, 72, 224 }, { 250, 216, 157, 155 }, kGold, IconId::MusicNote);
 
             const ChartInfo* resolved = FindChartById(m_allCharts, stage.chartId);
             const std::string songTitle = (resolved && !resolved->title.empty())
@@ -486,62 +613,79 @@ void SceneCourse::OnRender(Renderer& renderer)
                    "  ·  " + FmtFloat(resolved->bpm, 0) + " BPM")
                 : ("谱面 ID: " + stage.chartId);
 
-            VisualStyle::DrawTextFit(renderer, m_font, songTitle,
-                0.604f, sy + 0.008f, 0.020f, 0.186f, kWhite);
-            VisualStyle::DrawTextFit(renderer, m_font, songMeta,
-                0.604f, sy + 0.034f, 0.0135f, 0.186f, resolved ? kDim : kCoral);
+            const NormRect diffPill = band.Rect(0.796f, sy + 0.014f, 0.129f, 0.032f);
+            const float songTextX   = stagePill.x + stagePill.width + band.W(0.010f);
+            const float songMaxW    = std::max(0.04f, diffPill.x - songTextX - band.W(0.010f));
+
+            VisualStyle::DrawTextEllipsis(renderer, m_font, songTitle,
+                songTextX, sy + 0.008f, 0.0195f, songMaxW, kWhite);
+            VisualStyle::DrawTextEllipsis(renderer, m_font, songMeta,
+                songTextX, sy + 0.034f, 0.0132f, songMaxW, resolved ? kDim : kCoral);
 
             const std::string diffBadge = FormatDifficultyBadge(stage.difficultyName, stage.expectedLevel);
             VisualStyle::DrawBadgePill(renderer,
-                { 0.798f, sy + 0.014f, 0.127f, 0.032f },
-                diffBadge, m_font, 0.0135f,
-                { 38, 44, 74, 215 }, { 246, 178, 206, 155 }, kPink);
+                diffPill,
+                diffBadge, m_font, 0.0126f,
+                { 38, 44, 74, 218 }, { 246, 178, 206, 160 }, kPink,
+                resolved ? IconId::Sparkle : IconId::Warning);
         }
 
         // ── 个人最佳段位记录卡片 ──────────────────────────────────────────────
-        renderer.DrawText(m_font, "PERSONAL BEST / 个人最佳认定记录", 0.515f, 0.696f, 0.0135f, kDim);
-        const NormRect bestCard{ 0.515f, 0.718f, 0.420f, 0.140f };
+        renderer.DrawText(m_font, "PERSONAL BEST / 个人最佳认定记录", band.X(0.515f), 0.694f, 0.0132f, kDim);
+        const NormRect bestCard = band.Rect(0.515f, 0.714f, 0.420f, 0.146f);
         VisualStyle::DrawGlassCard(renderer, bestCard,
-            cleared ? Color{ 32, 52, 62, 220 } : Color{ 20, 26, 48, 214 },
-            { 14, 18, 36, 230 },
-            cleared ? kMint : Color{ 250, 216, 157, 128 },
-            { 138, 148, 194, 54 }, 0.012f, 0.38f);
+            cleared ? Color{ 32, 52, 62, 222 } : Color{ 20, 26, 48, 216 },
+            { 14, 18, 36, 232 },
+            cleared ? kMint : Color{ 250, 216, 157, 132 },
+            { 138, 148, 194, 56 }, 0.012f, 0.38f);
 
         if (rec.has_value())
         {
             const std::string badgeLabel = !rec->badgeText.empty() ? rec->badgeText : course.badgeText;
-            const Color recHeaderCol = rec->cleared ? kMint : kPink;
+            const Color recHeaderCol     = rec->cleared ? kMint : kPink;
+            const float recIconH         = 0.019f;
+            const float recIconW         = recIconH * invAspect;
+            const float recLeftX         = band.X(0.532f);
             UIIcon::Draw(renderer, rec->cleared ? IconId::DanCrest : IconId::OfflineRing,
-                { 0.532f, 0.733f, 0.014f, 0.019f }, recHeaderCol);
+                { recLeftX, 0.728f, recIconW, recIconH }, recHeaderCol);
             const std::string recHeader = rec->cleared
                 ? ("段位认定合格  ·  已授称号 [" + badgeLabel + "]")
                 : "历史最佳尝试（尚未达成合格）";
-            renderer.DrawText(m_font, recHeader,
-                0.550f, 0.732f, 0.0165f, recHeaderCol);
+            const float hdrTextX = recLeftX + recIconW + 0.005f;
+            VisualStyle::DrawTextEllipsis(renderer, m_font, recHeader,
+                hdrTextX, 0.727f, 0.0160f, std::max(0.05f, band.X(0.918f) - hdrTextX), recHeaderCol);
 
-            renderer.DrawText(m_font, "总成绩", 0.532f, 0.772f, 0.013f, kDim);
-            renderer.DrawText(m_font, FormatScore(rec->totalScore), 0.532f, 0.795f, 0.025f, kWhite);
+            renderer.DrawText(m_font, "总成绩", band.X(0.532f), 0.760f, 0.0128f, kDim);
+            renderer.DrawText(m_font, FormatScore(rec->totalScore), band.X(0.532f), 0.782f, 0.0235f, kWhite);
 
-            renderer.DrawText(m_font, "平均准确率", 0.695f, 0.772f, 0.013f, kDim);
-            renderer.DrawText(m_font, FmtFloat(rec->avgAccuracy, 2) + "%", 0.695f, 0.795f, 0.025f, kGold);
+            renderer.DrawText(m_font, "平均准确率", band.X(0.695f), 0.760f, 0.0128f, kDim);
+            renderer.DrawText(m_font, FmtFloat(rec->avgAccuracy, 2) + "%", band.X(0.695f), 0.782f, 0.0235f, kGold);
 
-            renderer.DrawText(m_font, "剩余生命", 0.835f, 0.772f, 0.013f, kDim);
-            renderer.DrawText(m_font, FmtFloat(rec->remainingLife, 1) + "%", 0.835f, 0.795f, 0.025f,
+            renderer.DrawText(m_font, "剩余生命", band.X(0.835f), 0.760f, 0.0128f, kDim);
+            renderer.DrawText(m_font, FmtFloat(rec->remainingLife, 1) + "%", band.X(0.835f), 0.782f, 0.0235f,
                 rec->cleared ? kMint : kCoral);
+
+            DrawRoundedGlassLifeGauge(
+                renderer,
+                band.Rect(0.532f, 0.832f, 0.386f, 0.012f),
+                std::clamp(rec->remainingLife / 100.0f, 0.0f, 1.0f),
+                rec->cleared ? kMint : kCoral,
+                rec->cleared ? kGold : kPink,
+                (rec->cleared ? kMint : kCoral).WithAlpha(165));
         }
         else
         {
-            renderer.DrawText(m_font, "尚未留下该段位考核记录",
-                0.725f, 0.758f, 0.020f, kWhite, TextAlign::Center);
-            renderer.DrawText(m_font,
+            VisualStyle::DrawTextEllipsis(renderer, m_font, "尚未留下该段位考核记录",
+                band.X(0.725f), 0.754f, 0.0195f, band.W(0.390f), kWhite, TextAlign::Center);
+            VisualStyle::DrawTextEllipsis(renderer, m_font,
                 "完奏全部课题曲目且生命槽保持大于 0% 即可获授 [" + course.badgeText + "] 称号",
-                0.725f, 0.800f, 0.0145f, kDim, TextAlign::Center);
+                band.X(0.725f), 0.796f, 0.0142f, band.W(0.390f), kDim, TextAlign::Center);
         }
     }
     else
     {
         renderer.DrawText(m_font, "暂无可用段位课题",
-            0.725f, 0.50f, 0.024f, kDim, TextAlign::Center);
+            band.X(0.725f), 0.50f, 0.024f, kDim, TextAlign::Center);
     }
 
     if (m_btnBack)  m_btnBack->Render(renderer);
@@ -560,7 +704,7 @@ void SceneCourse::OnRender(Renderer& renderer)
 
         VisualStyle::DrawScrim(renderer, 0.72f);
         VisualStyle::DrawGlassCard(renderer,
-            { 0.26f, 0.24f, 0.48f, 0.52f },
+            band.Rect(0.26f, 0.24f, 0.48f, 0.52f),
             sum.cleared ? Color{ 38, 44, 74, 244 } : Color{ 44, 28, 54, 244 },
             { 14, 18, 36, 248 },
             sum.cleared ? kGold : kCoral,
@@ -568,12 +712,12 @@ void SceneCourse::OnRender(Renderer& renderer)
             0.018f, 0.66f);
 
         VisualStyle::DrawBadgePill(renderer,
-            { 0.41f, 0.266f, 0.18f, 0.028f },
+            band.Rect(0.41f, 0.266f, 0.18f, 0.028f),
             sum.cleared ? "DAN CERTIFIED" : "DAN CHALLENGE",
             m_font, 0.013f,
             { 52, 38, 76, 220 }, sum.cleared ? kGold : kCoral,
             sum.cleared ? kGold : kPink,
-            sum.cleared ? IconId::DanCrest : IconId::OfflineRing);
+            sum.cleared ? IconId::Crown : IconId::OfflineRing);
 
         const std::string sealText = sum.cleared
             ? ("段位认定合格 · 授予称号 [" + badgeText + "]")
@@ -581,44 +725,56 @@ void SceneCourse::OnRender(Renderer& renderer)
         const Color sealCol = sum.cleared ? kGold : kCoral;
         if (sum.cleared)
         {
-            const float sealW = renderer.MeasureTextWidth(m_font, sealText, 0.028f);
-            const float iconW = 0.020f;
-            const float gap   = 0.006f;
-            const float startX = 0.50f - (iconW + gap + sealW) * 0.5f;
-            UIIcon::Draw(renderer, IconId::DanCrest, { startX, 0.313f, iconW, 0.028f }, sealCol);
-            renderer.DrawText(m_font, sealText, startX + iconW + gap, 0.312f, 0.028f, sealCol, TextAlign::Left);
+            const float iconH  = 0.028f;
+            const float iconW  = iconH * invAspect;
+            const float maxTxt = band.W(0.41f) - iconW - 0.006f;
+            const float sealW  = std::min(maxTxt, renderer.MeasureTextWidth(m_font, sealText, 0.027f));
+            const float startX = band.X(0.50f) - (iconW + 0.006f + sealW) * 0.5f;
+            UIIcon::Draw(renderer, IconId::DanCrest, { startX, 0.313f, iconW, iconH }, sealCol);
+            VisualStyle::DrawTextEllipsis(renderer, m_font, sealText,
+                startX + iconW + 0.006f, 0.312f, 0.027f, maxTxt, sealCol, TextAlign::Left);
         }
         else
         {
-            renderer.DrawText(m_font, sealText, 0.50f, 0.312f, 0.028f, sealCol, TextAlign::Center);
+            VisualStyle::DrawTextEllipsis(renderer, m_font, sealText,
+                band.X(0.50f), 0.312f, 0.028f, band.W(0.42f), sealCol, TextAlign::Center);
         }
 
         if (def)
         {
-            renderer.DrawText(m_font, def->title + "  ·  " + def->subtitle,
-                0.50f, 0.362f, 0.0175f, kDim, TextAlign::Center);
+            VisualStyle::DrawTextEllipsis(renderer, m_font, def->title + "  ·  " + def->subtitle,
+                band.X(0.50f), 0.362f, 0.0172f, band.W(0.42f), kDim, TextAlign::Center);
         }
 
-        VisualStyle::DrawGildedDivider(renderer, 0.30f, 0.70f, 0.402f, 0.76f);
+        VisualStyle::DrawGildedDivider(renderer, band.X(0.30f), band.X(0.70f), 0.402f, 0.76f);
 
         renderer.DrawText(m_font, "总成绩  /  TOTAL SCORE",
-            0.50f, 0.426f, 0.0145f, kDim, TextAlign::Center);
+            band.X(0.50f), 0.426f, 0.0145f, kDim, TextAlign::Center);
         renderer.DrawText(m_font, FormatScore(sum.totalScore),
-            0.50f, 0.454f, 0.042f, kWhite, TextAlign::Center);
+            band.X(0.50f), 0.454f, 0.042f, kWhite, TextAlign::Center);
 
-        const NormRect accBox { 0.305f, 0.532f, 0.180f, 0.105f };
-        const NormRect lifeBox{ 0.515f, 0.532f, 0.180f, 0.105f };
-        renderer.DrawRoundedRect(accBox, 0.011f, { 18, 24, 46, 208 }, true);
-        renderer.DrawRoundedRect(lifeBox, 0.011f, { 18, 24, 46, 208 }, true);
-        renderer.DrawRoundedRectOutlineGradient(accBox, 0.011f, { 250, 216, 157, 110 }, { 140, 150, 196, 45 }, 0.0011f);
-        renderer.DrawRoundedRectOutlineGradient(lifeBox, 0.011f, { 250, 216, 157, 110 }, { 140, 150, 196, 45 }, 0.0011f);
+        const NormRect accBox  = band.Rect(0.305f, 0.530f, 0.180f, 0.112f);
+        const NormRect lifeBox = band.Rect(0.515f, 0.530f, 0.180f, 0.112f);
+        VisualStyle::DrawGlassCard(renderer, accBox,
+            { 22, 28, 52, 212 }, { 14, 18, 36, 226 },
+            { 250, 216, 157, 128 }, { 140, 150, 196, 48 }, 0.011f, 0.25f);
+        VisualStyle::DrawGlassCard(renderer, lifeBox,
+            { 22, 28, 52, 212 }, { 14, 18, 36, 226 },
+            (sum.cleared ? kMint : kCoral).WithAlpha(138), { 140, 150, 196, 48 }, 0.011f, 0.25f);
 
-        renderer.DrawText(m_font, "平均准确率", 0.395f, 0.548f, 0.014f, kDim, TextAlign::Center);
-        renderer.DrawText(m_font, FmtFloat(sum.avgAccuracy, 2) + "%", 0.395f, 0.578f, 0.028f, kGold, TextAlign::Center);
+        renderer.DrawText(m_font, "平均准确率", band.X(0.395f), 0.544f, 0.0138f, kDim, TextAlign::Center);
+        renderer.DrawText(m_font, FmtFloat(sum.avgAccuracy, 2) + "%", band.X(0.395f), 0.574f, 0.027f, kGold, TextAlign::Center);
 
-        renderer.DrawText(m_font, "剩余生命", 0.605f, 0.548f, 0.014f, kDim, TextAlign::Center);
-        renderer.DrawText(m_font, FmtFloat(sum.remainingLife, 1) + "%", 0.605f, 0.578f, 0.028f,
+        renderer.DrawText(m_font, "剩余生命", band.X(0.605f), 0.544f, 0.0138f, kDim, TextAlign::Center);
+        renderer.DrawText(m_font, FmtFloat(sum.remainingLife, 1) + "%", band.X(0.605f), 0.570f, 0.026f,
             sum.cleared ? kMint : kCoral, TextAlign::Center);
+        DrawRoundedGlassLifeGauge(
+            renderer,
+            band.Rect(0.529f, 0.616f, 0.152f, 0.011f),
+            std::clamp(sum.remainingLife / 100.0f, 0.0f, 1.0f),
+            sum.cleared ? kMint : kCoral,
+            sum.cleared ? kGold : kPink,
+            (sum.cleared ? kMint : kCoral).WithAlpha(165));
 
         if (m_btnCloseSummary)
             m_btnCloseSummary->Render(renderer);
@@ -633,6 +789,17 @@ void SceneCourse::OnRender(Renderer& renderer)
 
 void SceneCourse::OnEvent(const SDL_Event& event)
 {
+    if (event.type == SDL_EVENT_WINDOW_RESIZED || event.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED)
+    {
+        if (event.window.data1 > 0 && event.window.data2 > 0)
+        {
+            g_courseScreenW = event.window.data1;
+            g_courseScreenH = event.window.data2;
+            SyncCourseButtons(MakeCourseSafeBand(g_courseScreenW, g_courseScreenH),
+                              m_btnBack.get(), m_btnStart.get(), m_btnCloseSummary.get());
+        }
+    }
+
     if (m_topBar && m_topBar->HandleEvent(event))
         return;
     if (m_showSummaryModal && m_finishedSummary.has_value())
@@ -746,7 +913,10 @@ void SceneCourse::OnEvent(const SDL_Event& event)
     if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN && event.button.button == SDL_BUTTON_LEFT && totalCourses > 0)
     {
         const auto [mx, my] = Input::GetMousePosition();
-        if (mx >= COURSE_CARD_X && mx <= COURSE_CARD_X + COURSE_CARD_W)
+        const SafeBand band = MakeCourseSafeBand(g_courseScreenW, g_courseScreenH);
+        const float cardX0  = band.X(COURSE_CARD_X);
+        const float cardX1  = cardX0 + band.W(COURSE_CARD_W);
+        if (mx >= cardX0 && mx <= cardX1)
         {
             for (int row = 0; row < VISIBLE_COURSE_ROWS && (row + m_scroll) < totalCourses; ++row)
             {

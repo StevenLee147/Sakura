@@ -46,6 +46,7 @@ add_executable(SakuraTests
     test_v420_icons_and_ui_atlas.cpp
     test_v430_native_4k_and_hidpi.cpp
     test_v440_ui_editor_and_settings.cpp
+    test_v450_ui_select_and_online_hub.cpp
 )
 
 target_compile_definitions(SakuraTests PRIVATE

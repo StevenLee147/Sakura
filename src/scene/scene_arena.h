@@ -1,6 +1,6 @@
 #pragma once
 
-// scene_arena.h — 在线多人对战大厅与赛后领奖台场景 (v1.6.0)
+// scene_arena.h — 在线多人对战大厅与赛后领奖台场景 (v4.5.0)
 
 #include "scene.h"
 #include "scene_manager.h"
@@ -12,6 +12,7 @@
 #include "net/api_client.h"
 #include "ui/button.h"
 #include "ui/profile_card_modal.h"
+#include "ui/scroll_layout_math.h"
 #include "ui/text_input.h"
 #include "ui/top_bar.h"
 
@@ -45,6 +46,10 @@ private:
     sakura::core::FontHandle m_font = sakura::core::INVALID_HANDLE;
     std::unique_ptr<sakura::ui::TopBar> m_topBar;
     std::unique_ptr<sakura::ui::ProfileCardModal> m_profileModal;
+    sakura::ui::LayoutRect m_safeViewport{ 0.0f, 0.0f, 1.0f, 1.0f };
+    int   m_layoutW      = 0;
+    int   m_layoutH      = 0;
+    bool  m_layoutInRoom = false;
     sakura::effects::ParticleSystem m_particles;
     int   m_petalEmitter = -1;
     float m_time         = 0.0f;
@@ -82,6 +87,9 @@ private:
     std::unique_ptr<sakura::ui::Button> m_btnRefreshSeason;
     std::array<std::unique_ptr<sakura::ui::Button>, 3> m_btnPlaySeasonStage;
 
+    std::unique_ptr<sakura::ui::Button> m_btnGuideReconnect;
+    std::unique_ptr<sakura::ui::Button> m_btnGuideSoloGhost;
+
     std::unique_ptr<sakura::ui::Button> m_btnBack;
     std::unique_ptr<sakura::ui::Button> m_btnRefreshLobby;
     std::unique_ptr<sakura::ui::Button> m_btnCreateRoom;
@@ -98,6 +106,13 @@ private:
     std::unique_ptr<sakura::ui::Button> m_btnReadyOrStart;
     std::array<std::unique_ptr<sakura::ui::Button>, 6> m_chatButtons;
 
+    void ApplyLayout(int screenW, int screenH);
+    void SyncSelectorBounds();
+    bool ShouldShowGuidanceCard() const noexcept;
+    void RenderGuidanceCard(sakura::core::Renderer& renderer,
+                            sakura::core::NormRect unitCard,
+                            bool forSeasonTab,
+                            bool isOffline);
     void RescanLocalCharts();
     void AttachRoomRealtimeSubscription(const std::string& roomCode);
     void UpdateRoomChartSyncState(const sakura::net::ArenaRoomState& room);

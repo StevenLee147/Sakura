@@ -1,8 +1,9 @@
-// scene_arena.cpp — 在线多人对战大厅与赛后领奖台场景实现 (v1.6.0)
+// scene_arena.cpp — 在线多人对战大厅与赛后领奖台场景实现 (v4.5.0)
 
 #include "scene_arena.h"
 #include "scene_game.h"
 #include "scene_menu.h"
+#include "scene_select.h"
 #include "audio/audio_manager.h"
 #include "core/config.h"
 #include "core/input.h"
@@ -77,16 +78,52 @@ constexpr const char* kQuickPhraseLabels[kQuickPhraseCount] = {
     "再来一局！"
 };
 
-// 选曲按钮在大厅态与房间态的归一化矩形
-constexpr NormRect LOBBY_PREV_SONG_RECT { 0.590f, 0.514f, 0.042f, 0.050f };
-constexpr NormRect LOBBY_NEXT_SONG_RECT { 0.888f, 0.514f, 0.042f, 0.050f };
-constexpr NormRect LOBBY_PREV_DIFF_RECT { 0.580f, 0.640f, 0.046f, 0.046f };
-constexpr NormRect LOBBY_NEXT_DIFF_RECT { 0.894f, 0.640f, 0.046f, 0.046f };
+// 选曲与难度胶囊选择器在大厅态与房间态的归一化外框
+constexpr NormRect LOBBY_SONG_ROW_RECT  { 0.580f, 0.486f, 0.360f, 0.078f };
+constexpr NormRect LOBBY_DIFF_ROW_RECT  { 0.580f, 0.616f, 0.360f, 0.048f };
+constexpr NormRect ROOM_SONG_ROW_RECT   { 0.058f, 0.588f, 0.304f, 0.074f };
+constexpr NormRect ROOM_DIFF_ROW_RECT   { 0.058f, 0.678f, 0.304f, 0.046f };
 
-constexpr NormRect ROOM_PREV_SONG_RECT  { 0.066f, 0.614f, 0.038f, 0.048f };
-constexpr NormRect ROOM_NEXT_SONG_RECT  { 0.316f, 0.614f, 0.038f, 0.048f };
-constexpr NormRect ROOM_PREV_DIFF_RECT  { 0.058f, 0.698f, 0.042f, 0.044f };
-constexpr NormRect ROOM_NEXT_DIFF_RECT  { 0.320f, 0.698f, 0.042f, 0.044f };
+constexpr NormRect MapVP(const LayoutRect& vp, NormRect r) noexcept
+{
+    return NormRect{
+        vp.x + r.x * vp.width,
+        vp.y + r.y * vp.height,
+        r.width * vp.width,
+        r.height * vp.height
+    };
+}
+
+constexpr float MapVPX(const LayoutRect& vp, float x) noexcept { return vp.x + x * vp.width; }
+constexpr float MapVPY(const LayoutRect& vp, float y) noexcept { return vp.y + y * vp.height; }
+constexpr float MapVPW(const LayoutRect& vp, float w) noexcept { return w * vp.width; }
+constexpr float MapVPH(const LayoutRect& vp, float h) noexcept { return h * vp.height; }
+
+struct SelectorRowGeometry
+{
+    NormRect prevBtn;
+    NormRect capsule;
+    NormRect nextBtn;
+};
+
+SelectorRowGeometry ComputeSquareSelectorGeometry(const LayoutRect& vp,
+                                                  NormRect unitRow,
+                                                  float unitBtnH,
+                                                  float invAspect) noexcept
+{
+    const NormRect row = MapVP(vp, unitRow);
+    const float btnH   = MapVPH(vp, unitBtnH);
+    const float btnW   = std::clamp(btnH * invAspect, 0.012f, row.width * 0.22f);
+    const float btnY   = row.y + (row.height - btnH) * 0.5f;
+    const float gapX   = MapVPW(vp, 0.008f);
+    const float capX   = row.x + btnW + gapX;
+    const float capW   = std::max(0.02f, row.width - 2.0f * (btnW + gapX));
+    return SelectorRowGeometry{
+        NormRect{ row.x, btnY, btnW, btnH },
+        NormRect{ capX, row.y, capW, row.height },
+        NormRect{ row.x + row.width - btnW, btnY, btnW, btnH }
+    };
+}
 
 std::string TrimString(std::string_view sv)
 {
@@ -167,7 +204,10 @@ std::string ExtractArenaChatText(const MsgT& msg)
     {
         return QuickPhraseById(static_cast<int>(msg.phraseId));
     }
-    return {};
+    else
+    {
+        return {};
+    }
 }
 
 std::string FormatScore(int score)
@@ -508,29 +548,51 @@ void SceneArena::OnEnter()
         m_selectedDiffIdx = (m_selectedDiffIdx + diffCount + delta) % diffCount;
     };
 
-    m_btnPrevSong = MakeBtn(LOBBY_PREV_SONG_RECT, "", m_font,
+    m_btnGuideReconnect = MakeBtn({ 0.088f, 0.592f, 0.194f, 0.052f }, "立即重连刷新", m_font,
+        [this]()
+        {
+            auto& net = APIClient::GetInstance();
+            if (net.IsAuthenticated())
+            {
+                net.EnsureWebSocketConnectedAsync();
+                net.RefreshProfileAsync();
+            }
+            net.TriggerLatencyProbeAsync();
+            RefreshSeasonData();
+            RefreshLobby();
+        }, ButtonVariant::Primary, 0.0162f);
+    m_btnGuideReconnect->SetIcon(IconId::SyncSpin, 0.42f);
+
+    m_btnGuideSoloGhost = MakeBtn({ 0.298f, 0.592f, 0.194f, 0.052f }, "选歌挑战幽灵", m_font,
+        [this]()
+        {
+            m_manager.SwitchScene(std::make_unique<SceneSelect>(m_manager), TransitionType::SakuraSweep, 0.38f);
+        }, ButtonVariant::Accent, 0.0162f);
+    m_btnGuideSoloGhost->SetIcon(IconId::RivalSwords, 0.42f);
+
+    m_btnPrevSong = MakeBtn({ 0.580f, 0.499f, 0.028f, 0.052f }, "", m_font,
         [cycleSong]() { cycleSong(-1); }, ButtonVariant::Secondary, 0.019f);
     m_btnPrevSong->SetText("");
-    m_btnPrevSong->SetIcon(IconId::ChevronLeft, 0.52f);
-    m_btnNextSong = MakeBtn(LOBBY_NEXT_SONG_RECT, "", m_font,
+    m_btnPrevSong->SetIcon(IconId::ChevronLeft, 0.46f);
+    m_btnNextSong = MakeBtn({ 0.912f, 0.499f, 0.028f, 0.052f }, "", m_font,
         [cycleSong]() { cycleSong(+1); }, ButtonVariant::Secondary, 0.019f);
     m_btnNextSong->SetText("");
-    m_btnNextSong->SetIcon(IconId::ChevronRight, 0.52f);
-    m_btnPrevDiff = MakeBtn(LOBBY_PREV_DIFF_RECT, "", m_font,
+    m_btnNextSong->SetIcon(IconId::ChevronRight, 0.46f);
+    m_btnPrevDiff = MakeBtn({ 0.580f, 0.616f, 0.027f, 0.048f }, "", m_font,
         [cycleDiff]() { cycleDiff(-1); }, ButtonVariant::Secondary, 0.018f);
     m_btnPrevDiff->SetText("");
-    m_btnPrevDiff->SetIcon(IconId::ChevronLeft, 0.52f);
-    m_btnNextDiff = MakeBtn(LOBBY_NEXT_DIFF_RECT, "", m_font,
+    m_btnPrevDiff->SetIcon(IconId::ChevronLeft, 0.46f);
+    m_btnNextDiff = MakeBtn({ 0.913f, 0.616f, 0.027f, 0.048f }, "", m_font,
         [cycleDiff]() { cycleDiff(+1); }, ButtonVariant::Secondary, 0.018f);
     m_btnNextDiff->SetText("");
-    m_btnNextDiff->SetIcon(IconId::ChevronRight, 0.52f);
+    m_btnNextDiff->SetIcon(IconId::ChevronRight, 0.46f);
 
     // 房间内专属按钮
     m_btnLeaveRoom = MakeBtn({ 0.04f, 0.904f, 0.160f, 0.054f }, "离开房间 / Esc", m_font,
         [this]() { LeaveCurrentRoom(); }, ButtonVariant::Danger, 0.0195f);
     m_btnLeaveRoom->SetIcon(IconId::Back);
 
-    m_btnApplyChart = MakeBtn({ 0.058f, 0.758f, 0.304f, 0.050f }, "同步房间课题曲", m_font,
+    m_btnApplyChart = MakeBtn({ 0.058f, 0.742f, 0.304f, 0.048f }, "同步房间课题曲", m_font,
         [this]() { ApplyHostChartSelection(); }, ButtonVariant::Accent, 0.019f);
     m_btnApplyChart->SetIcon(IconId::SyncSpin);
 
@@ -555,11 +617,18 @@ void SceneArena::OnEnter()
             ButtonVariant::Secondary, 0.0130f);
     }
 
+    int initW = 1920;
+    int initH = 1080;
+    if (SDL_Window* win = SDL_GetKeyboardFocus())
+        SDL_GetWindowSizeInPixels(win, &initW, &initH);
+    ApplyLayout(initW, initH);
+
     // 优先检查持久化身份四态：绝不覆盖离线保活或过期会话为临时 SakuraPlayer
     auto& api = APIClient::GetInstance();
     if (api.IsAuthenticated())
     {
         api.EnsureWebSocketConnectedAsync();
+        api.TriggerLatencyProbeAsync();
     }
     const AuthState enterAuthState = api.GetAuthState();
     if (enterAuthState == AuthState::AuthenticatedOffline)
@@ -650,6 +719,8 @@ void SceneArena::OnExit()
 
     m_codeInput.reset();
     m_roomNameInput.reset();
+    m_btnGuideReconnect.reset();
+    m_btnGuideSoloGhost.reset();
     m_btnBack.reset();
     m_btnRefreshLobby.reset();
     m_btnCreateRoom.reset();
@@ -750,6 +821,183 @@ void SceneArena::LaunchSeasonStage(int slotIndex)
     opts.seasonId         = m_seasonSpec.seasonId;
     opts.seasonSlotIndex  = slotIndex;
     m_manager.SwitchScene(std::make_unique<SceneGame>(m_manager, *target, diffIdx, opts), TransitionType::SakuraSweep, 0.42f);
+}
+
+bool SceneArena::ShouldShowGuidanceCard() const noexcept
+{
+    if (m_currentRoom.has_value())
+        return false;
+    const auto& api = APIClient::GetInstance();
+    const bool isOffline = (api.GetStatus() == OnlineStatus::Offline) ||
+                           (api.GetAuthState() == AuthState::AuthenticatedOffline) ||
+                           (api.GetAuthState() == AuthState::SessionExpired);
+    if (m_arenaTabMode == 0)
+        return isOffline || m_seasonLbEntries.empty();
+    return isOffline || m_rooms.empty();
+}
+
+void SceneArena::RenderGuidanceCard(sakura::core::Renderer& renderer,
+                                    sakura::core::NormRect unitCard,
+                                    bool forSeasonTab,
+                                    bool isOffline)
+{
+    const auto& vp = m_safeViewport;
+    const int sw = std::max(1, renderer.GetScreenWidth());
+    const int sh = std::max(1, renderer.GetScreenHeight());
+    const float invAspect = static_cast<float>(sh) / static_cast<float>(sw);
+    const AuthState passState = APIClient::GetInstance().GetAuthState();
+
+    const NormRect gCard = MapVP(vp, unitCard);
+    VisualStyle::DrawGlassCard(renderer, gCard,
+        { 32, 34, 66, 232 }, { 16, 20, 42, 242 },
+        isOffline ? Color{ 250, 216, 157, 205 } : Color{ 246, 178, 206, 198 },
+        { 148, 158, 208, 76 }, 0.016f, 0.50f);
+
+    const float gCenterX = gCard.x + gCard.width * 0.5f;
+    const float haloCy   = MapVPY(vp, unitCard.y + 0.068f);
+    renderer.DrawRadialGradient(gCenterX, haloCy, 0.044f, 0.044f,
+        isOffline ? Color{ 250, 216, 157, 46 } : Color{ 246, 178, 206, 46 },
+        { 246, 178, 206, 0 }, 36);
+    renderer.DrawCircleOutline(gCenterX, haloCy, 0.032f,
+        isOffline ? Color{ 250, 216, 157, 138 } : Color{ 246, 178, 206, 138 }, 0.0014f, 40);
+
+    const IconId guideIcon = isOffline ? IconId::OfflineRing : IconId::RivalSwords;
+    const Color  guideTone = isOffline ? kGold : kPink;
+    UIIcon::Draw(renderer, guideIcon,
+        { gCenterX - 0.022f * invAspect, haloCy - 0.022f, 0.044f * invAspect, 0.044f },
+        guideTone, 0.88f);
+
+    VisualStyle::DrawBadgePill(renderer,
+        { gCenterX - MapVPW(vp, 0.078f), MapVPY(vp, unitCard.y + 0.118f), MapVPW(vp, 0.156f), MapVPH(vp, 0.025f) },
+        isOffline ? "OFFLINE STATUS" : "ARENA STANDBY",
+        m_font, 0.0115f,
+        { 44, 34, 68, 224 }, guideTone, guideTone);
+
+    std::string headline;
+    std::string desc1;
+    std::string desc2;
+    if (isOffline)
+    {
+        headline = m_busy ? "正在尝试连接竞技场服务器..."
+            : (passState == AuthState::SessionExpired ? "登录会话已过期 · 请重新验证账号" : "当前处于离线模式 · 实时大厅未连接");
+        desc1 = forSeasonTab
+            ? "离线状态下仍可自由出击左侧赛季课题，联网后自动同步全球 SP 天梯"
+            : "无法拉取实时公开对战房间，可点击下方立即重连服务器并刷新大厅";
+        desc2 = "或前往本地选歌大厅开启个人 PB / 幽灵对手同屏竞速热身";
+    }
+    else
+    {
+        headline = m_busy ? "正在搜寻实时竞技场数据..."
+            : (forSeasonTab ? "当季天梯虚位以待 · 抢占极星席位" : "当前暂无活跃公开对战房间");
+        desc1 = forSeasonTab
+            ? "完成左侧三阶赛季课题即可率先登榜，或立即刷新拉取最新全球排名"
+            : "可在右侧选定课题曲一键创建新房间，或输入好友 6 位邀请码秒进";
+        desc2 = "也可前往本地选歌台挑战个人最佳与线上劲敌幽灵回放";
+    }
+
+    const float copyMaxW = gCard.width - MapVPW(vp, 0.036f);
+    VisualStyle::DrawTextEllipsis(renderer, m_font, headline,
+        gCenterX, MapVPY(vp, unitCard.y + 0.158f), 0.0205f, copyMaxW, kWhite, TextAlign::Center);
+    VisualStyle::DrawTextEllipsis(renderer, m_font, desc1,
+        gCenterX, MapVPY(vp, unitCard.y + 0.200f), 0.0138f, copyMaxW, kDim, TextAlign::Center);
+    VisualStyle::DrawTextEllipsis(renderer, m_font, desc2,
+        gCenterX, MapVPY(vp, unitCard.y + 0.232f), 0.0138f, copyMaxW, kCyan, TextAlign::Center);
+
+    VisualStyle::DrawGildedDivider(renderer,
+        gCard.x + MapVPW(vp, 0.028f), gCard.x + gCard.width - MapVPW(vp, 0.028f),
+        MapVPY(vp, unitCard.y + 0.278f), 0.65f);
+
+    if (m_btnGuideReconnect) m_btnGuideReconnect->Render(renderer);
+    if (m_btnGuideSoloGhost) m_btnGuideSoloGhost->Render(renderer);
+
+    const std::string footNote = isOffline
+        ? "提示：按 F5 可快速发起重连探测 · 本地曲库与段位道场全程离线畅玩"
+        : "提示：支持最多 8 人同房实时竞速与未装市场谱面一键同步";
+    VisualStyle::DrawTextEllipsis(renderer, m_font, footNote,
+        gCenterX, MapVPY(vp, unitCard.y + 0.382f), 0.0122f, copyMaxW, kDim, TextAlign::Center);
+}
+
+void SceneArena::SyncSelectorBounds()
+{
+    const auto& vp = m_safeViewport;
+    const float invAspect = static_cast<float>(std::max(1, m_layoutH)) /
+                            static_cast<float>(std::max(1, m_layoutW));
+    const bool inRoom = m_currentRoom.has_value();
+    m_layoutInRoom    = inRoom;
+
+    const auto songGeo = inRoom
+        ? ComputeSquareSelectorGeometry(vp, ROOM_SONG_ROW_RECT, 0.048f, invAspect)
+        : ComputeSquareSelectorGeometry(vp, LOBBY_SONG_ROW_RECT, 0.052f, invAspect);
+    const auto diffGeo = inRoom
+        ? ComputeSquareSelectorGeometry(vp, ROOM_DIFF_ROW_RECT, 0.046f, invAspect)
+        : ComputeSquareSelectorGeometry(vp, LOBBY_DIFF_ROW_RECT, 0.048f, invAspect);
+
+    if (m_btnPrevSong) m_btnPrevSong->SetBounds(songGeo.prevBtn);
+    if (m_btnNextSong) m_btnNextSong->SetBounds(songGeo.nextBtn);
+    if (m_btnPrevDiff) m_btnPrevDiff->SetBounds(diffGeo.prevBtn);
+    if (m_btnNextDiff) m_btnNextDiff->SetBounds(diffGeo.nextBtn);
+
+    if (m_btnGuideReconnect && m_btnGuideSoloGhost)
+    {
+        if (m_arenaTabMode == 0)
+        {
+            m_btnGuideReconnect->SetBounds(MapVP(vp, { 0.596f, 0.592f, 0.158f, 0.050f }));
+            m_btnGuideSoloGhost->SetBounds(MapVP(vp, { 0.766f, 0.592f, 0.158f, 0.050f }));
+        }
+        else
+        {
+            m_btnGuideReconnect->SetBounds(MapVP(vp, { 0.088f, 0.596f, 0.194f, 0.052f }));
+            m_btnGuideSoloGhost->SetBounds(MapVP(vp, { 0.298f, 0.596f, 0.194f, 0.052f }));
+        }
+    }
+}
+
+void SceneArena::ApplyLayout(int screenW, int screenH)
+{
+    m_layoutW      = std::max(1, screenW);
+    m_layoutH      = std::max(1, screenH);
+    m_safeViewport = ComputeSafeAspectViewport(m_layoutW, m_layoutH);
+    const auto& vp = m_safeViewport;
+
+    if (m_codeInput)        m_codeInput->SetBounds(MapVP(vp, { 0.580f, 0.248f, 0.218f, 0.048f }));
+    if (m_roomNameInput)    m_roomNameInput->SetBounds(MapVP(vp, { 0.580f, 0.398f, 0.360f, 0.046f }));
+
+    if (m_btnBack)          m_btnBack->SetBounds(MapVP(vp, { 0.040f, 0.904f, 0.145f, 0.054f }));
+    if (m_btnJoinSelected)  m_btnJoinSelected->SetBounds(MapVP(vp, { 0.058f, 0.796f, 0.286f, 0.052f }));
+    if (m_btnRefreshLobby)  m_btnRefreshLobby->SetBounds(MapVP(vp, { 0.358f, 0.796f, 0.164f, 0.052f }));
+    if (m_btnJoinByCode)    m_btnJoinByCode->SetBounds(MapVP(vp, { 0.810f, 0.248f, 0.130f, 0.048f }));
+    if (m_btnCreateRoom)    m_btnCreateRoom->SetBounds(MapVP(vp, { 0.580f, 0.782f, 0.360f, 0.058f }));
+
+    if (m_btnTabSeason)     m_btnTabSeason->SetBounds(MapVP(vp, { 0.360f, 0.054f, 0.156f, 0.042f }));
+    if (m_btnTabRooms)      m_btnTabRooms->SetBounds(MapVP(vp, { 0.526f, 0.054f, 0.156f, 0.042f }));
+    if (m_btnRefreshSeason) m_btnRefreshSeason->SetBounds(MapVP(vp, { 0.790f, 0.798f, 0.150f, 0.048f }));
+    for (int i = 0; i < 3; ++i)
+    {
+        const float sy = 0.392f + static_cast<float>(i) * 0.152f;
+        if (auto& btn = m_btnPlaySeasonStage[static_cast<std::size_t>(i)])
+            btn->SetBounds(MapVP(vp, { 0.420f, sy + 0.036f, 0.102f, 0.058f }));
+    }
+
+    if (m_btnLeaveRoom)    m_btnLeaveRoom->SetBounds(MapVP(vp, { 0.040f, 0.904f, 0.160f, 0.054f }));
+    if (m_btnApplyChart)   m_btnApplyChart->SetBounds(MapVP(vp, { 0.058f, 0.742f, 0.304f, 0.048f }));
+    if (m_btnReadyOrStart) m_btnReadyOrStart->SetBounds(MapVP(vp, { 0.720f, 0.904f, 0.240f, 0.054f }));
+
+    for (int i = 0; i < kQuickPhraseCount; ++i)
+    {
+        const int col = i % 3;
+        const int row = i / 3;
+        if (auto& btn = m_chatButtons[static_cast<std::size_t>(i)])
+        {
+            btn->SetBounds(MapVP(vp, {
+                0.4180f + static_cast<float>(col) * 0.1773f,
+                0.8000f + static_cast<float>(row) * 0.0380f,
+                0.1693f,
+                0.0325f
+            }));
+        }
+    }
+
+    SyncSelectorBounds();
 }
 
 void SceneArena::RescanLocalCharts()
@@ -1599,21 +1847,46 @@ void SceneArena::OnUpdate(float dt)
             btn->Update(dt);
         }
 
+        SyncSelectorBounds();
+        if (m_btnGuideReconnect) m_btnGuideReconnect->SetVisible(false);
+        if (m_btnGuideSoloGhost) m_btnGuideSoloGhost->SetVisible(false);
+
         if (isHost)
         {
             const bool canSwitch = !m_busy && !m_charts.empty() && room.status != "playing";
-            if (m_btnPrevSong)   { m_btnPrevSong->SetBounds(ROOM_PREV_SONG_RECT); m_btnPrevSong->SetEnabled(canSwitch && m_charts.size() > 1); m_btnPrevSong->Update(dt); }
-            if (m_btnNextSong)   { m_btnNextSong->SetBounds(ROOM_NEXT_SONG_RECT); m_btnNextSong->SetEnabled(canSwitch && m_charts.size() > 1); m_btnNextSong->Update(dt); }
+            if (m_btnPrevSong)   { m_btnPrevSong->SetEnabled(canSwitch && m_charts.size() > 1); m_btnPrevSong->Update(dt); }
+            if (m_btnNextSong)   { m_btnNextSong->SetEnabled(canSwitch && m_charts.size() > 1); m_btnNextSong->Update(dt); }
             const int diffCount = (!m_charts.empty())
                 ? static_cast<int>(m_charts[std::clamp(m_selectedChartIdx, 0, static_cast<int>(m_charts.size()) - 1)].difficulties.size())
                 : 0;
-            if (m_btnPrevDiff)   { m_btnPrevDiff->SetBounds(ROOM_PREV_DIFF_RECT); m_btnPrevDiff->SetEnabled(canSwitch && diffCount > 1); m_btnPrevDiff->Update(dt); }
-            if (m_btnNextDiff)   { m_btnNextDiff->SetBounds(ROOM_NEXT_DIFF_RECT); m_btnNextDiff->SetEnabled(canSwitch && diffCount > 1); m_btnNextDiff->Update(dt); }
+            if (m_btnPrevDiff)   { m_btnPrevDiff->SetEnabled(canSwitch && diffCount > 1); m_btnPrevDiff->Update(dt); }
+            if (m_btnNextDiff)   { m_btnNextDiff->SetEnabled(canSwitch && diffCount > 1); m_btnNextDiff->Update(dt); }
             if (m_btnApplyChart) { m_btnApplyChart->SetEnabled(canSwitch); m_btnApplyChart->Update(dt); }
         }
     }
     else
     {
+        SyncSelectorBounds();
+        const auto& api = APIClient::GetInstance();
+        const bool isOffline = (api.GetStatus() == OnlineStatus::Offline) ||
+                               (api.GetAuthState() == AuthState::AuthenticatedOffline) ||
+                               (api.GetAuthState() == AuthState::SessionExpired);
+        const bool showGuide = ShouldShowGuidanceCard();
+        if (m_btnGuideReconnect)
+        {
+            m_btnGuideReconnect->SetVisible(showGuide);
+            m_btnGuideReconnect->SetEnabled(!m_busy);
+            m_btnGuideReconnect->SetText("立即重连刷新");
+            m_btnGuideReconnect->SetIcon(IconId::SyncSpin, 0.42f);
+            if (showGuide) m_btnGuideReconnect->Update(dt);
+        }
+        if (m_btnGuideSoloGhost)
+        {
+            m_btnGuideSoloGhost->SetVisible(showGuide);
+            m_btnGuideSoloGhost->SetEnabled(true);
+            if (showGuide) m_btnGuideSoloGhost->Update(dt);
+        }
+
         if (m_btnTabSeason)
         {
             VisualStyle::ApplyButton(m_btnTabSeason.get(), m_arenaTabMode == 0 ? ButtonVariant::Primary : ButtonVariant::Secondary);
@@ -1627,7 +1900,7 @@ void SceneArena::OnUpdate(float dt)
         if (m_btnBack) m_btnBack->Update(dt);
         if (m_arenaTabMode == 0)
         {
-            if (m_btnRefreshSeason) m_btnRefreshSeason->Update(dt);
+            if (m_btnRefreshSeason) { m_btnRefreshSeason->SetEnabled(!m_busy); m_btnRefreshSeason->Update(dt); }
             for (auto& btn : m_btnPlaySeasonStage)
                 if (btn) btn->Update(dt);
             return;
@@ -1636,11 +1909,11 @@ void SceneArena::OnUpdate(float dt)
         if (m_codeInput)     m_codeInput->Update(dt);
         if (m_roomNameInput) m_roomNameInput->Update(dt);
 
-        if (m_btnBack)         m_btnBack->Update(dt);
         if (m_btnRefreshLobby) { m_btnRefreshLobby->SetEnabled(!m_busy); m_btnRefreshLobby->Update(dt); }
         if (m_btnJoinSelected)
         {
-            const bool hasRoom = !m_rooms.empty() &&
+            const bool hasRoom = !isOffline &&
+                                 !m_rooms.empty() &&
                                  m_selectedRoomRow >= 0 &&
                                  m_selectedRoomRow < static_cast<int>(m_rooms.size());
             m_btnJoinSelected->SetEnabled(!m_busy && hasRoom);
@@ -1653,15 +1926,25 @@ void SceneArena::OnUpdate(float dt)
         const int diffCount = (!m_charts.empty())
             ? static_cast<int>(m_charts[std::clamp(m_selectedChartIdx, 0, static_cast<int>(m_charts.size()) - 1)].difficulties.size())
             : 0;
-        if (m_btnPrevSong) { m_btnPrevSong->SetBounds(LOBBY_PREV_SONG_RECT); m_btnPrevSong->SetEnabled(canSelectSong); m_btnPrevSong->Update(dt); }
-        if (m_btnNextSong) { m_btnNextSong->SetBounds(LOBBY_NEXT_SONG_RECT); m_btnNextSong->SetEnabled(canSelectSong); m_btnNextSong->Update(dt); }
-        if (m_btnPrevDiff) { m_btnPrevDiff->SetBounds(LOBBY_PREV_DIFF_RECT); m_btnPrevDiff->SetEnabled(!m_busy && diffCount > 1); m_btnPrevDiff->Update(dt); }
-        if (m_btnNextDiff) { m_btnNextDiff->SetBounds(LOBBY_NEXT_DIFF_RECT); m_btnNextDiff->SetEnabled(!m_busy && diffCount > 1); m_btnNextDiff->Update(dt); }
+        if (m_btnPrevSong) { m_btnPrevSong->SetEnabled(canSelectSong); m_btnPrevSong->Update(dt); }
+        if (m_btnNextSong) { m_btnNextSong->SetEnabled(canSelectSong); m_btnNextSong->Update(dt); }
+        if (m_btnPrevDiff) { m_btnPrevDiff->SetEnabled(!m_busy && diffCount > 1); m_btnPrevDiff->Update(dt); }
+        if (m_btnNextDiff) { m_btnNextDiff->SetEnabled(!m_busy && diffCount > 1); m_btnNextDiff->Update(dt); }
     }
 }
 
 void SceneArena::OnRender(sakura::core::Renderer& renderer)
 {
+    const int sw = std::max(1, renderer.GetScreenWidth());
+    const int sh = std::max(1, renderer.GetScreenHeight());
+    if (sw != m_layoutW || sh != m_layoutH || m_layoutInRoom != m_currentRoom.has_value())
+        ApplyLayout(sw, sh);
+    else
+        SyncSelectorBounds();
+
+    const auto& vp = m_safeViewport;
+    const float invAspect = static_cast<float>(sh) / static_cast<float>(sw);
+
     VisualStyle::DrawSceneBackground(renderer);
     VisualStyle::DrawSakuraLandscape(renderer, m_time, 0.64f);
     renderer.DrawGradientRect({ 0.0f, 0.0f, 1.0f, 1.0f },
@@ -1673,64 +1956,69 @@ void SceneArena::OnRender(sakura::core::Renderer& renderer)
     auto& api = APIClient::GetInstance();
     const auto me = api.GetCurrentUser();
     const auto [mx, my] = Input::GetMousePosition();
+    const AuthState passState = api.GetAuthState();
+    const bool isOffline = (api.GetStatus() == OnlineStatus::Offline) ||
+                           (passState == AuthState::AuthenticatedOffline) ||
+                           (passState == AuthState::SessionExpired);
 
     // ── 顶部标题栏与在线身份卡片 ──────────────────────────────────────────────
     VisualStyle::DrawBadgePill(renderer,
-        { 0.04f, 0.030f, 0.165f, 0.026f },
+        MapVP(vp, { 0.04f, 0.048f, 0.160f, 0.025f }),
         "SAKURA ARENA",
-        m_font, 0.013f,
+        m_font, 0.0125f,
         { 48, 36, 70, 212 }, { 250, 216, 157, 162 }, kGold);
 
     const std::string pageTitle = m_currentRoom.has_value()
         ? (m_currentRoom->status == "finished"
             ? "PODIUM / 多人赛果领奖台"
             : "ARENA ROOM / 多人对战房间")
-        : (m_arenaTabMode == 0 ? "SEASON RANKED / 樱华赛季排位赛" : "ARENA / 在线多人对战大厅");
-    renderer.DrawText(m_font, pageTitle, 0.04f, 0.060f, 0.033f, kWhite);
+        : (m_arenaTabMode == 0 ? "SEASON RANKED / 赛季排位" : "ARENA / 在线多人对战大厅");
+    const float titleMaxW = m_currentRoom.has_value() ? MapVPW(vp, 0.62f) : MapVPW(vp, 0.308f);
+    VisualStyle::DrawTextEllipsis(renderer, m_font, pageTitle,
+        MapVPX(vp, 0.04f), MapVPY(vp, 0.076f), 0.030f, titleMaxW, kWhite);
 
     const std::string subLine = m_statusText.empty()
         ? "最高 8 人实时同场竞速 · 6 位邀请码秒进 · 同步开局与赛后领奖台"
         : m_statusText;
-    VisualStyle::DrawTextFit(renderer, m_font, subLine,
-        0.04f, 0.112f, 0.0175f, 0.64f, m_busy ? kGold : kDim);
+    VisualStyle::DrawTextEllipsis(renderer, m_font, subLine,
+        MapVPX(vp, 0.04f), MapVPY(vp, 0.118f), 0.0168f, MapVPW(vp, 0.64f), m_busy ? kGold : kDim);
 
     {   // 右上角在线通行证状态铭牌
-        const NormRect userCard{ 0.70f, 0.040f, 0.26f, 0.068f };
+        const NormRect userCard = MapVP(vp, { 0.70f, 0.048f, 0.26f, 0.066f });
         VisualStyle::DrawGlassCard(renderer, userCard,
             { 30, 28, 58, 214 }, { 16, 18, 38, 228 },
             { 250, 216, 157, 168 }, { 246, 178, 206, 84 }, 0.013f, 0.42f);
-        renderer.DrawText(m_font, "ONLINE PASS / 当前选手身份", 0.716f, 0.050f, 0.012f, kDim);
-        const AuthState passState = api.GetAuthState();
+        renderer.DrawText(m_font, "ONLINE PASS / 当前选手身份", MapVPX(vp, 0.716f), MapVPY(vp, 0.056f), 0.0118f, kDim);
         const std::string badgePrefix = me.danBadge.empty() ? "" : ("[" + me.danBadge + "] ");
-        if (passState == AuthState::AuthenticatedOnline)
+        if (passState == AuthState::AuthenticatedOnline && !isOffline)
         {
-            UIIcon::Draw(renderer, IconId::OnlineDot, { 0.716f, 0.073f, 0.013f, 0.018f }, kMint);
-            const std::string userLabel = badgePrefix + me.username +
-                (me.isGuest ? " (访客)" : "");
-            VisualStyle::DrawTextFit(renderer, m_font, userLabel,
-                0.732f, 0.072f, 0.0175f, 0.212f, kMint);
+            UIIcon::Draw(renderer, IconId::OnlineDot, MapVP(vp, { 0.716f, 0.080f, 0.013f, 0.018f }), kMint);
+            const std::string userLabel = badgePrefix + me.username + (me.isGuest ? " (访客)" : "");
+            VisualStyle::DrawTextEllipsis(renderer, m_font, userLabel,
+                MapVPX(vp, 0.732f), MapVPY(vp, 0.079f), 0.0170f, MapVPW(vp, 0.212f), kMint);
         }
-        else if (passState == AuthState::AuthenticatedOffline)
+        else if (passState == AuthState::AuthenticatedOffline || (passState == AuthState::AuthenticatedOnline && isOffline))
         {
-            UIIcon::Draw(renderer, IconId::SyncSpin, { 0.716f, 0.073f, 0.013f, 0.018f }, kGold);
-            const std::string userLabel = badgePrefix + me.username + " · 离线保活";
-            VisualStyle::DrawTextFit(renderer, m_font, userLabel,
-                0.732f, 0.072f, 0.0165f, 0.212f, kGold);
+            UIIcon::Draw(renderer, IconId::OfflineRing, MapVP(vp, { 0.716f, 0.080f, 0.013f, 0.018f }), kGold);
+            const std::string userLabel = badgePrefix + (me.username.empty() ? std::string("本地选手") : me.username) + " · 离线保活";
+            VisualStyle::DrawTextEllipsis(renderer, m_font, userLabel,
+                MapVPX(vp, 0.732f), MapVPY(vp, 0.079f), 0.0162f, MapVPW(vp, 0.212f), kGold);
         }
         else if (passState == AuthState::SessionExpired)
         {
-            UIIcon::Draw(renderer, IconId::Warning, { 0.716f, 0.073f, 0.013f, 0.018f }, kCoral);
+            UIIcon::Draw(renderer, IconId::Warning, MapVP(vp, { 0.716f, 0.080f, 0.013f, 0.018f }), kCoral);
             const std::string expLabel = (me.username.empty() ? std::string("在线会话") : me.username) + " · 需重登";
-            VisualStyle::DrawTextFit(renderer, m_font, expLabel,
-                0.732f, 0.072f, 0.0165f, 0.212f, kCoral);
+            VisualStyle::DrawTextEllipsis(renderer, m_font, expLabel,
+                MapVPX(vp, 0.732f), MapVPY(vp, 0.079f), 0.0162f, MapVPW(vp, 0.212f), kCoral);
         }
         else
         {
-            UIIcon::Draw(renderer, IconId::OfflineRing, { 0.716f, 0.073f, 0.013f, 0.018f }, kGold);
-            VisualStyle::DrawTextFit(renderer, m_font, "未登录 · 建房/入房自动启用访客",
-                0.732f, 0.072f, 0.016f, 0.212f, kGold);
+            UIIcon::Draw(renderer, IconId::OfflineRing, MapVP(vp, { 0.716f, 0.080f, 0.013f, 0.018f }), kGold);
+            VisualStyle::DrawTextEllipsis(renderer, m_font, "未登录 · 建房/入房自动启用访客",
+                MapVPX(vp, 0.732f), MapVPY(vp, 0.079f), 0.0158f, MapVPW(vp, 0.212f), kGold);
         }
     }
+
 
     // =========================================================================
     // 视图 1：大厅视图 (!m_currentRoom.has_value())
@@ -1742,76 +2030,81 @@ void SceneArena::OnRender(sakura::core::Renderer& renderer)
 
         if (m_arenaTabMode == 0)
         {
-            VisualStyle::DrawGlassCard(renderer, LOBBY_LEFT_PANEL,
+            VisualStyle::DrawGlassCard(renderer, MapVP(vp, LOBBY_LEFT_PANEL),
                 { 24, 28, 56, 228 }, { 12, 16, 36, 240 },
                 { 250, 216, 157, 190 }, { 246, 178, 206, 92 }, 0.018f, 0.56f);
 
             const auto& tier = m_seasonStanding.tier;
             const Color tierCol{ tier.colorR, tier.colorG, tier.colorB, 255 };
-            VisualStyle::DrawBadgePill(renderer, { 0.058f, 0.186f, 0.165f, 0.026f },
+            VisualStyle::DrawBadgePill(renderer, MapVP(vp, { 0.058f, 0.186f, 0.165f, 0.026f }),
                 "SEASON " + m_seasonSpec.seasonId, m_font, 0.0128f, { 52, 38, 76, 224 }, kGold, kGold);
-            VisualStyle::DrawTextFit(renderer, m_font, m_seasonSpec.themeTitle, 0.232f, 0.184f, 0.0205f, 0.290f, kWhite);
+            VisualStyle::DrawTextEllipsis(renderer, m_font, m_seasonSpec.themeTitle,
+                MapVPX(vp, 0.232f), MapVPY(vp, 0.184f), 0.0205f, MapVPW(vp, 0.290f), kWhite);
 
-            const NormRect tierBanner{ 0.058f, 0.224f, 0.464f, 0.138f };
+            const NormRect tierBanner = MapVP(vp, { 0.058f, 0.224f, 0.464f, 0.138f });
             renderer.DrawRoundedGradientRect(tierBanner, 0.013f,
                 { 34, 28, 62, 226 }, { 20, 24, 50, 226 }, { 18, 20, 42, 236 }, { 14, 18, 36, 236 });
             renderer.DrawRoundedRectOutlineGradient(tierBanner, 0.013f, tierCol, kPink.WithAlpha(110), 0.0014f);
 
-            renderer.DrawText(m_font, "CURRENT TIER · 当季樱华段位", 0.076f, 0.238f, 0.0128f, kDim);
-            UIIcon::Draw(renderer, IconId::DanCrest, { 0.076f, 0.266f, 0.022f, 0.030f }, tierCol);
-            renderer.DrawText(m_font, "「" + tier.tierName + "」", 0.101f, 0.264f, 0.032f, tierCol);
+            renderer.DrawText(m_font, "CURRENT TIER · 当季樱华段位", MapVPX(vp, 0.076f), MapVPY(vp, 0.238f), 0.0128f, kDim);
+            UIIcon::Draw(renderer, IconId::DanCrest, MapVP(vp, { 0.076f, 0.266f, 0.022f, 0.030f }), tierCol);
+            renderer.DrawText(m_font, "「" + tier.tierName + "」", MapVPX(vp, 0.101f), MapVPY(vp, 0.264f), 0.031f, tierCol);
             const std::string spRight = std::to_string(m_seasonStanding.totalSP) + " / 3500 SP" +
                 (m_seasonMyRank.has_value() ? ("  ·  #" + std::to_string(*m_seasonMyRank)) : "");
-            renderer.DrawText(m_font, spRight, 0.504f, 0.268f, 0.021f, kGold, TextAlign::Right);
+            renderer.DrawText(m_font, spRight, MapVPX(vp, 0.504f), MapVPY(vp, 0.268f), 0.0205f, kGold, TextAlign::Right);
 
             const float denom = static_cast<float>(std::max(1, tier.nextTierThreshold - tier.minSP));
             const float prog  = tier.spToNextTier == 0
                 ? 1.0f
                 : std::clamp(static_cast<float>(m_seasonStanding.totalSP - tier.minSP) / denom, 0.03f, 1.0f);
-            renderer.DrawRoundedRect({ 0.076f, 0.318f, 0.428f, 0.014f }, 0.007f, { 26, 32, 58, 220 }, true);
-            renderer.DrawRoundedGradientRect({ 0.076f, 0.318f, 0.428f * prog, 0.014f }, 0.007f, tierCol, kGold, tierCol, kGold);
+            renderer.DrawRoundedRect(MapVP(vp, { 0.076f, 0.318f, 0.428f, 0.014f }), 0.007f, { 26, 32, 58, 220 }, true);
+            renderer.DrawRoundedGradientRect(MapVP(vp, { 0.076f, 0.318f, 0.428f * prog, 0.014f }), 0.007f, tierCol, kGold, tierCol, kGold);
             const std::string nextHint = tier.spToNextTier == 0
                 ? "已登顶最高段位「极星神乐」· 冲击 3500 满分神座"
                 : ("距离晋升「" + tier.nextTierName + "」还需 " + std::to_string(tier.spToNextTier) + " SP");
-            renderer.DrawText(m_font, nextHint, 0.076f, 0.338f, 0.0128f, kDim);
+            VisualStyle::DrawTextEllipsis(renderer, m_font, nextHint,
+                MapVPX(vp, 0.076f), MapVPY(vp, 0.338f), 0.0128f, MapVPW(vp, 0.428f), kDim);
 
             for (int i = 0; i < 3; ++i)
             {
                 const auto& st = m_seasonSpec.stages[static_cast<std::size_t>(i)];
                 const float sy = 0.382f + static_cast<float>(i) * 0.152f;
-                const NormRect card{ 0.058f, sy, 0.464f, 0.136f };
+                const NormRect card = MapVP(vp, { 0.058f, sy, 0.464f, 0.136f });
                 const Color roleCol = (i == 0) ? kMint : ((i == 1) ? kGold : kPink);
                 VisualStyle::DrawGlassCard(renderer, card,
                     { 20, 26, 50, 218 }, { 14, 18, 36, 232 }, roleCol.WithAlpha(165), { 120, 130, 180, 48 }, 0.012f, 0.36f);
-                VisualStyle::DrawBadgePill(renderer, { 0.072f, sy + 0.014f, 0.106f, 0.025f },
+                VisualStyle::DrawBadgePill(renderer, MapVP(vp, { 0.072f, sy + 0.014f, 0.106f, 0.025f }),
                     st.roleTitle, m_font, 0.0122f, { 38, 32, 66, 224 }, roleCol, roleCol);
-                VisualStyle::DrawBadgePill(renderer, { 0.186f, sy + 0.014f, 0.152f, 0.025f },
+                VisualStyle::DrawBadgePill(renderer, MapVP(vp, { 0.186f, sy + 0.014f, 0.152f, 0.025f }),
                     FormatDifficultyBadge(st.difficulty, st.difficultyLevel), m_font, 0.0122f, { 34, 38, 68, 224 }, kGold, kGold);
-                VisualStyle::DrawTextFit(renderer, m_font, st.chartTitle, 0.072f, sy + 0.048f, 0.021f, 0.335f, kWhite);
+                VisualStyle::DrawTextEllipsis(renderer, m_font, st.chartTitle,
+                    MapVPX(vp, 0.072f), MapVPY(vp, sy + 0.048f), 0.0205f, MapVPW(vp, 0.335f), kWhite);
                 const int mySc = m_seasonStanding.stageScores[static_cast<std::size_t>(i)];
                 const int mySp = m_seasonStanding.stageSP[static_cast<std::size_t>(i)];
                 const std::string recLine = mySc > 0
                     ? ("最佳 " + FormatScore(mySc) + " (" + FmtFloat(m_seasonStanding.stageAccuracies[static_cast<std::size_t>(i)], 2) +
                        "%)  ·  " + std::to_string(mySp) + " / " + std::to_string(st.maxStageSP) + " SP")
                     : ("尚未完赛 · 满额上限 " + std::to_string(st.maxStageSP) + " SP");
-                VisualStyle::DrawTextFit(renderer, m_font, recLine, 0.072f, sy + 0.090f, 0.0142f, 0.335f, mySp > 0 ? kGold : kDim);
+                VisualStyle::DrawTextEllipsis(renderer, m_font, recLine,
+                    MapVPX(vp, 0.072f), MapVPY(vp, sy + 0.090f), 0.0140f, MapVPW(vp, 0.335f), mySp > 0 ? kGold : kDim);
                 if (m_btnPlaySeasonStage[static_cast<std::size_t>(i)])
                     m_btnPlaySeasonStage[static_cast<std::size_t>(i)]->Render(renderer);
             }
 
-            VisualStyle::DrawGlassCard(renderer, LOBBY_RIGHT_PANEL,
+            VisualStyle::DrawGlassCard(renderer, MapVP(vp, LOBBY_RIGHT_PANEL),
                 { 24, 30, 58, 226 }, { 14, 18, 36, 240 },
                 { 250, 216, 157, 182 }, { 158, 240, 255, 84 }, 0.018f, 0.56f);
-            VisualStyle::DrawBadgePill(renderer, { 0.580f, 0.186f, 0.155f, 0.026f },
+            VisualStyle::DrawBadgePill(renderer, MapVP(vp, { 0.580f, 0.186f, 0.155f, 0.026f }),
                 "SEASON LADDER", m_font, 0.0125f, { 46, 36, 74, 222 }, kCyan, kCyan);
-            renderer.DrawText(m_font, "当季全球 SP 排位榜", 0.745f, 0.184f, 0.0195f, kWhite);
-            VisualStyle::DrawTextFit(renderer, m_font, m_seasonStatusText, 0.580f, 0.222f, 0.0135f, 0.360f, kDim);
-            VisualStyle::DrawGildedDivider(renderer, 0.580f, 0.940f, 0.250f, 0.72f);
+            VisualStyle::DrawTextEllipsis(renderer, m_font, "当季全球 SP 排位榜",
+                MapVPX(vp, 0.745f), MapVPY(vp, 0.184f), 0.0195f, MapVPW(vp, 0.195f), kWhite);
+            VisualStyle::DrawTextEllipsis(renderer, m_font, m_seasonStatusText,
+                MapVPX(vp, 0.580f), MapVPY(vp, 0.222f), 0.0135f, MapVPW(vp, 0.360f), kDim);
+            VisualStyle::DrawGildedDivider(renderer, MapVPX(vp, 0.580f), MapVPX(vp, 0.940f), MapVPY(vp, 0.250f), 0.72f);
 
-            if (m_seasonLbEntries.empty())
+            if (ShouldShowGuidanceCard())
             {
-                renderer.DrawText(m_font, "暂无排位上榜选手", 0.760f, 0.480f, 0.021f, kWhite, TextAlign::Center);
-                renderer.DrawText(m_font, "点击左侧三阶课题「出击」率先登榜", 0.760f, 0.520f, 0.0145f, kDim, TextAlign::Center);
+                RenderGuidanceCard(renderer, { 0.580f, 0.286f, 0.360f, 0.436f }, true, isOffline);
             }
             else
             {
@@ -1822,13 +2115,15 @@ void SceneArena::OnRender(sakura::core::Renderer& renderer)
                     const float ry  = 0.262f + static_cast<float>(s) * 0.064f;
                     const auto rowTier = SeasonEngine::EvaluateTier(row.totalSP);
                     const Color rCol{ rowTier.colorR, rowTier.colorG, rowTier.colorB, 255 };
-                    renderer.DrawRoundedRect({ 0.580f, ry, 0.360f, 0.056f }, 0.009f, { 18, 24, 46, 208 }, true);
-                    renderer.DrawText(m_font, "#" + std::to_string(row.rank), 0.592f, ry + 0.016f, 0.0175f,
+                    renderer.DrawRoundedRect(MapVP(vp, { 0.580f, ry, 0.360f, 0.056f }), 0.009f, { 18, 24, 46, 208 }, true);
+                    renderer.DrawText(m_font, "#" + std::to_string(row.rank), MapVPX(vp, 0.592f), MapVPY(vp, ry + 0.016f), 0.0175f,
                         row.rank == 1 ? kGold : kPink);
                     const std::string uname = (row.danBadge.empty() ? "" : ("[" + row.danBadge + "] ")) + row.username;
-                    VisualStyle::DrawTextFit(renderer, m_font, uname, 0.638f, ry + 0.008f, 0.0165f, 0.180f, kWhite);
-                    VisualStyle::DrawTextFit(renderer, m_font, "「" + row.rankTier + "」", 0.638f, ry + 0.031f, 0.0128f, 0.160f, rCol);
-                    renderer.DrawText(m_font, std::to_string(row.totalSP) + " SP", 0.928f, ry + 0.016f, 0.0175f, kGold, TextAlign::Right);
+                    VisualStyle::DrawTextEllipsis(renderer, m_font, uname,
+                        MapVPX(vp, 0.638f), MapVPY(vp, ry + 0.008f), 0.0162f, MapVPW(vp, 0.180f), kWhite);
+                    VisualStyle::DrawTextEllipsis(renderer, m_font, "「" + row.rankTier + "」",
+                        MapVPX(vp, 0.638f), MapVPY(vp, ry + 0.031f), 0.0128f, MapVPW(vp, 0.160f), rCol);
+                    renderer.DrawText(m_font, std::to_string(row.totalSP) + " SP", MapVPX(vp, 0.928f), MapVPY(vp, ry + 0.016f), 0.0175f, kGold, TextAlign::Right);
                 }
             }
 
@@ -1839,31 +2134,26 @@ void SceneArena::OnRender(sakura::core::Renderer& renderer)
             if (m_topBar) { m_topBar->Render(renderer); m_topBar->RenderDrawer(renderer); }
             return;
         }
-        // ── 左栏 ({0.04, 0.17, 0.50, 0.70})：公开房间列表 ────────────────────
-        VisualStyle::DrawGlassCard(renderer, LOBBY_LEFT_PANEL,
+        // ── 左栏 ({0.04, 0.17, 0.50, 0.70})：公开房间列表或离线/空状态流光引导卡 ──
+        VisualStyle::DrawGlassCard(renderer, MapVP(vp, LOBBY_LEFT_PANEL),
             { 22, 28, 54, 222 }, { 12, 16, 34, 236 },
             { 250, 216, 157, 176 }, { 164, 156, 212, 72 },
             0.018f, 0.54f);
 
         VisualStyle::DrawBadgePill(renderer,
-            { 0.058f, 0.188f, 0.130f, 0.025f },
+            MapVP(vp, { 0.058f, 0.188f, 0.130f, 0.025f }),
             "OPEN ROOMS", m_font, 0.0125f,
             { 50, 38, 76, 218 }, { 250, 216, 157, 152 }, kGold);
-        renderer.DrawText(m_font, "公开对战房间", 0.198f, 0.186f, 0.021f, kWhite);
+        renderer.DrawText(m_font, "公开对战房间", MapVPX(vp, 0.198f), MapVPY(vp, 0.186f), 0.0205f, kWhite);
         renderer.DrawText(m_font,
-            "共 " + std::to_string(m_rooms.size()) + " 间",
-            0.522f, 0.190f, 0.015f, kGold, TextAlign::Right);
-        VisualStyle::DrawGildedDivider(renderer, 0.058f, 0.522f, 0.224f, 0.72f);
+            isOffline ? std::string("离线") : ("共 " + std::to_string(m_rooms.size()) + " 间"),
+            MapVPX(vp, 0.522f), MapVPY(vp, 0.190f), 0.015f, isOffline ? kCoral : kGold, TextAlign::Right);
+        VisualStyle::DrawGildedDivider(renderer, MapVPX(vp, 0.058f), MapVPX(vp, 0.522f), MapVPY(vp, 0.224f), 0.72f);
 
         const int totalRooms = static_cast<int>(m_rooms.size());
-        if (totalRooms == 0)
+        if (ShouldShowGuidanceCard())
         {
-            renderer.DrawText(m_font,
-                m_busy ? "正在搜寻在线对战房间..." : "当前暂无公开对战房间",
-                0.29f, 0.455f, 0.024f, kWhite, TextAlign::Center);
-            renderer.DrawText(m_font,
-                "可在右侧选择曲目创建新房间，或输入好友的 6 位邀请码秒进",
-                0.29f, 0.500f, 0.0155f, kDim, TextAlign::Center);
+            RenderGuidanceCard(renderer, { 0.068f, 0.290f, 0.444f, 0.436f }, false, isOffline);
         }
         else
         {
@@ -1873,7 +2163,7 @@ void SceneArena::OnRender(sakura::core::Renderer& renderer)
                 const int idx      = scrollOffset + slot;
                 const auto& r      = m_rooms[idx];
                 const float rowY   = ROOM_ROW_Y0 + static_cast<float>(slot) * ROOM_ROW_STRIDE;
-                const NormRect row { ROOM_ROW_X, rowY, ROOM_ROW_W, ROOM_ROW_H };
+                const NormRect row = MapVP(vp, { ROOM_ROW_X, rowY, ROOM_ROW_W, ROOM_ROW_H });
                 const bool sel     = (idx == m_selectedRoomRow);
                 const bool hov     = (mx >= row.x && mx <= row.x + row.width &&
                                       my >= row.y && my < row.y + row.height);
@@ -1884,7 +2174,8 @@ void SceneArena::OnRender(sakura::core::Renderer& renderer)
                         { 84, 50, 90, 238 }, { 44, 32, 68, 242 },
                         { 250, 216, 157, 230 }, { 246, 178, 206, 140 }, 0.012f, 0.48f);
                     renderer.DrawRoundedGradientRect(
-                        { row.x + 0.0045f, rowY + 0.014f, 0.0034f, ROOM_ROW_H - 0.028f },
+                        { row.x + MapVPW(vp, 0.0045f), row.y + MapVPH(vp, 0.014f),
+                          MapVPW(vp, 0.0034f), MapVPH(vp, ROOM_ROW_H - 0.028f) },
                         0.0017f, kGold, kPink, kGold, kPink);
                 }
                 else
@@ -1896,18 +2187,15 @@ void SceneArena::OnRender(sakura::core::Renderer& renderer)
                         { 112, 122, 168, 36 }, 0.011f, 0.32f);
                 }
 
-                // [CODE] 胶囊
                 VisualStyle::DrawBadgePill(renderer,
-                    { row.x + 0.014f, rowY + 0.012f, 0.084f, 0.028f },
+                    MapVP(vp, { ROOM_ROW_X + 0.014f, rowY + 0.012f, 0.084f, 0.028f }),
                     "[" + r.code + "]", m_font, 0.0135f,
                     { 52, 38, 74, 224 }, kGold, kGold);
 
-                // 房间名
                 const std::string dispName = r.name.empty() ? ("Arena " + r.code) : r.name;
-                VisualStyle::DrawTextFit(renderer, m_font, dispName,
-                    row.x + 0.106f, rowY + 0.010f, 0.0205f, 0.198f, kWhite);
+                VisualStyle::DrawTextEllipsis(renderer, m_font, dispName,
+                    MapVPX(vp, ROOM_ROW_X + 0.106f), MapVPY(vp, rowY + 0.010f), 0.020f, MapVPW(vp, 0.198f), kWhite);
 
-                // 状态胶囊 (WAITING / PLAYING / PODIUM)
                 std::string stLabel = "WAITING";
                 Color stColor = kMint;
                 if (r.status == "playing")
@@ -1921,25 +2209,23 @@ void SceneArena::OnRender(sakura::core::Renderer& renderer)
                     stColor = kGold;
                 }
                 VisualStyle::DrawBadgePill(renderer,
-                    { row.x + 0.312f, rowY + 0.012f, 0.078f, 0.026f },
+                    MapVP(vp, { ROOM_ROW_X + 0.312f, rowY + 0.012f, 0.078f, 0.026f }),
                     stLabel, m_font, 0.012f,
                     { 28, 34, 58, 215 }, stColor, stColor);
 
-                // N/8 人数
                 const int pCount = static_cast<int>(r.players.size());
                 const std::string capStr = std::to_string(pCount) + "/" + std::to_string(MAX_ARENA_PLAYERS);
                 renderer.DrawText(m_font, capStr,
-                    row.x + row.width - 0.014f, rowY + 0.014f, 0.0165f,
+                    row.x + row.width - MapVPW(vp, 0.014f), MapVPY(vp, rowY + 0.014f), 0.0165f,
                     pCount >= MAX_ARENA_PLAYERS ? kCoral : kCyan, TextAlign::Right);
 
-                // 房主 + 曲名 + 难度
                 const std::string hostLabel = r.hostName.empty() ? "Unknown" : r.hostName;
                 const std::string songLabel = r.chartTitle.empty() ? r.chartId : r.chartTitle;
                 const std::string diffBadge = FormatDifficultyBadge(
                     r.difficulty.empty() ? "Normal" : r.difficulty, r.difficultyLevel);
                 const std::string metaLine = "房主 " + hostLabel + "  ·  " + songLabel + "  [" + diffBadge + "]";
-                VisualStyle::DrawTextFit(renderer, m_font, metaLine,
-                    row.x + 0.016f, rowY + 0.054f, 0.0148f, row.width - 0.032f,
+                VisualStyle::DrawTextEllipsis(renderer, m_font, metaLine,
+                    row.x + MapVPW(vp, 0.016f), MapVPY(vp, rowY + 0.054f), 0.0146f, row.width - MapVPW(vp, 0.032f),
                     sel ? Color{ 230, 220, 242, 242 } : kDim);
             }
         }
@@ -1947,50 +2233,54 @@ void SceneArena::OnRender(sakura::core::Renderer& renderer)
         if (m_btnJoinSelected) m_btnJoinSelected->Render(renderer);
         if (m_btnRefreshLobby) m_btnRefreshLobby->Render(renderer);
 
-        // ── 右栏 ({0.56, 0.17, 0.40, 0.70})：邀请码加入 & 选曲创建房间 ────────
-        VisualStyle::DrawGlassCard(renderer, LOBBY_RIGHT_PANEL,
+        // ── 右栏 ({0.56, 0.17, 0.40, 0.70})：邀请码加入 & 正方形按钮+胶囊建房面板 ─
+        VisualStyle::DrawGlassCard(renderer, MapVP(vp, LOBBY_RIGHT_PANEL),
             { 24, 30, 58, 226 }, { 14, 18, 36, 240 },
             { 250, 216, 157, 182 }, { 246, 178, 206, 82 },
             0.018f, 0.56f);
 
         VisualStyle::DrawBadgePill(renderer,
-            { 0.580f, 0.188f, 0.135f, 0.025f },
+            MapVP(vp, { 0.580f, 0.188f, 0.135f, 0.025f }),
             "JOIN BY CODE", m_font, 0.0125f,
             { 50, 38, 76, 218 }, { 250, 216, 157, 152 }, kGold);
-        renderer.DrawText(m_font, "输入 6 位邀请码直达房间", 0.724f, 0.186f, 0.0195f, kWhite);
-        renderer.DrawText(m_font, "房间邀请码（6 位字母或数字）", 0.580f, 0.224f, 0.014f, kDim);
+        VisualStyle::DrawTextEllipsis(renderer, m_font, "输入 6 位邀请码直达房间",
+            MapVPX(vp, 0.724f), MapVPY(vp, 0.186f), 0.0190f, MapVPW(vp, 0.216f), kWhite);
+        renderer.DrawText(m_font, "房间邀请码（6 位字母或数字）", MapVPX(vp, 0.580f), MapVPY(vp, 0.224f), 0.0138f, kDim);
 
         if (m_codeInput)     m_codeInput->Render(renderer);
         if (m_btnJoinByCode) m_btnJoinByCode->Render(renderer);
 
-        VisualStyle::DrawGildedDivider(renderer, 0.580f, 0.940f, 0.318f, 0.74f);
+        VisualStyle::DrawGildedDivider(renderer, MapVPX(vp, 0.580f), MapVPX(vp, 0.940f), MapVPY(vp, 0.318f), 0.74f);
 
         VisualStyle::DrawBadgePill(renderer,
-            { 0.580f, 0.336f, 0.145f, 0.025f },
+            MapVP(vp, { 0.580f, 0.336f, 0.145f, 0.025f }),
             "CREATE ROOM", m_font, 0.0125f,
             { 54, 36, 76, 220 }, { 246, 178, 206, 162 }, kPink);
-        renderer.DrawText(m_font, "创建新对战房间", 0.735f, 0.334f, 0.0195f, kWhite);
-        renderer.DrawText(m_font, "房间名称（选填）", 0.580f, 0.374f, 0.014f, kDim);
+        VisualStyle::DrawTextEllipsis(renderer, m_font, "创建新对战房间",
+            MapVPX(vp, 0.735f), MapVPY(vp, 0.334f), 0.0190f, MapVPW(vp, 0.205f), kWhite);
+        renderer.DrawText(m_font, "房间名称（选填）", MapVPX(vp, 0.580f), MapVPY(vp, 0.374f), 0.0138f, kDim);
         if (m_roomNameInput) m_roomNameInput->Render(renderer);
 
-        // 曲目选择卡片
+        // 曲目胶囊选择器（左右正方形 ChevronLeft/Right + 中间 DrawTextEllipsis 胶囊）
         const std::string songCountTag = m_charts.empty()
             ? "0 / 0"
             : (std::to_string(m_selectedChartIdx + 1) + " / " + std::to_string(m_charts.size()));
-        renderer.DrawText(m_font, "初始课题曲目", 0.580f, 0.460f, 0.014f, kDim);
-        renderer.DrawText(m_font, songCountTag, 0.940f, 0.460f, 0.014f, kGold, TextAlign::Right);
+        renderer.DrawText(m_font, "初始课题曲目", MapVPX(vp, 0.580f), MapVPY(vp, 0.458f), 0.0138f, kDim);
+        renderer.DrawText(m_font, songCountTag, MapVPX(vp, 0.940f), MapVPY(vp, 0.458f), 0.0138f, kGold, TextAlign::Right);
 
-        const NormRect lobbySongBox{ 0.580f, 0.484f, 0.360f, 0.110f };
-        renderer.DrawRoundedGradientRect(lobbySongBox, 0.012f,
-            { 18, 24, 46, 214 }, { 24, 28, 54, 214 },
-            { 12, 16, 34, 228 }, { 16, 20, 40, 228 });
-        renderer.DrawRoundedRectOutlineGradient(lobbySongBox, 0.012f,
-            { 250, 216, 157, 118 }, { 140, 150, 196, 48 }, 0.0012f);
+        const auto lobbySongGeo = ComputeSquareSelectorGeometry(vp, LOBBY_SONG_ROW_RECT, 0.052f, invAspect);
+        renderer.DrawRoundedGradientRect(lobbySongGeo.capsule, 0.014f,
+            { 24, 30, 58, 226 }, { 32, 34, 66, 226 },
+            { 14, 18, 38, 236 }, { 18, 22, 46, 236 });
+        renderer.DrawRoundedRectOutlineGradient(lobbySongGeo.capsule, 0.014f,
+            { 250, 216, 157, 152 }, { 246, 178, 206, 68 }, 0.0013f);
 
+        const float songCapCx = lobbySongGeo.capsule.x + lobbySongGeo.capsule.width * 0.5f;
+        const float songCapMaxW = std::max(0.04f, lobbySongGeo.capsule.width - MapVPW(vp, 0.024f));
         if (m_charts.empty())
         {
-            renderer.DrawText(m_font, "本地曲库暂无谱面",
-                0.760f, 0.524f, 0.019f, kCoral, TextAlign::Center);
+            VisualStyle::DrawTextEllipsis(renderer, m_font, "本地曲库暂无谱面",
+                songCapCx, lobbySongGeo.capsule.y + MapVPH(vp, 0.026f), 0.0185f, songCapMaxW, kCoral, TextAlign::Center);
         }
         else
         {
@@ -1998,18 +2288,18 @@ void SceneArena::OnRender(sakura::core::Renderer& renderer)
             const std::string sTitle = selChart.title.empty() ? selChart.id : selChart.title;
             const std::string sMeta  = (selChart.artist.empty() ? "Unknown Artist" : selChart.artist) +
                                        "  ·  " + FmtFloat(selChart.bpm, 0) + " BPM";
-            VisualStyle::DrawTextFit(renderer, m_font, sTitle,
-                0.640f, 0.504f, 0.0215f, 0.240f, kWhite);
-            VisualStyle::DrawTextFit(renderer, m_font, sMeta,
-                0.640f, 0.546f, 0.0145f, 0.240f, kDim);
+            VisualStyle::DrawTextEllipsis(renderer, m_font, sTitle,
+                songCapCx, lobbySongGeo.capsule.y + MapVPH(vp, 0.011f), 0.0205f, songCapMaxW, kWhite, TextAlign::Center);
+            VisualStyle::DrawTextEllipsis(renderer, m_font, sMeta,
+                songCapCx, lobbySongGeo.capsule.y + MapVPH(vp, 0.045f), 0.0138f, songCapMaxW, kDim, TextAlign::Center);
         }
 
         if (m_btnPrevSong) m_btnPrevSong->Render(renderer);
         if (m_btnNextSong) m_btnNextSong->Render(renderer);
 
-        // 难度选择栏
-        renderer.DrawText(m_font, "课题难度", 0.580f, 0.614f, 0.014f, kDim);
-        const NormRect diffBox{ 0.634f, 0.640f, 0.252f, 0.046f };
+        // 难度胶囊选择器（左右正方形 ChevronLeft/Right + 中间圆角胶囊 DrawTextEllipsis）
+        renderer.DrawText(m_font, "课题难度", MapVPX(vp, 0.580f), MapVPY(vp, 0.586f), 0.0138f, kDim);
+        const auto lobbyDiffGeo = ComputeSquareSelectorGeometry(vp, LOBBY_DIFF_ROW_RECT, 0.048f, invAspect);
         std::string diffLabel = "暂无难度";
         if (!m_charts.empty())
         {
@@ -2021,8 +2311,18 @@ void SceneArena::OnRender(sakura::core::Renderer& renderer)
                 diffLabel = FormatDifficultyBadge(d.name, d.level);
             }
         }
-        VisualStyle::DrawBadgePill(renderer, diffBox, diffLabel, m_font, 0.016f,
-            { 46, 36, 74, 224 }, { 246, 178, 206, 175 }, kGold);
+        const float diffRadius = lobbyDiffGeo.capsule.height * 0.5f;
+        renderer.DrawRoundedGradientRect(lobbyDiffGeo.capsule, diffRadius,
+            { 48, 36, 76, 228 }, { 40, 32, 68, 228 },
+            { 28, 24, 52, 236 }, { 24, 22, 48, 236 }, 10, true);
+        renderer.DrawRoundedRectOutlineGradient(lobbyDiffGeo.capsule, diffRadius,
+            { 246, 178, 206, 185 }, { 250, 216, 157, 92 }, 0.0013f, 10);
+        VisualStyle::DrawTextEllipsis(renderer, m_font, diffLabel,
+            lobbyDiffGeo.capsule.x + lobbyDiffGeo.capsule.width * 0.5f,
+            lobbyDiffGeo.capsule.y + MapVPH(vp, 0.012f),
+            0.0165f,
+            std::max(0.04f, lobbyDiffGeo.capsule.width - MapVPW(vp, 0.024f)),
+            kGold, TextAlign::Center);
         if (m_btnPrevDiff) m_btnPrevDiff->Render(renderer);
         if (m_btnNextDiff) m_btnNextDiff->Render(renderer);
 
@@ -2034,15 +2334,16 @@ void SceneArena::OnRender(sakura::core::Renderer& renderer)
             authHint = "登录凭据已过期 · 请先返回主菜单验证密码后再建房或入房";
         else if (hintState == AuthState::Unauthenticated)
             authHint = "未登录时点击建房将自动创建并持久化访客通行证";
-        renderer.DrawText(m_font, authHint, 0.760f, 0.720f, 0.0138f,
+        VisualStyle::DrawTextEllipsis(renderer, m_font, authHint,
+            MapVPX(vp, 0.760f), MapVPY(vp, 0.716f), 0.0135f, MapVPW(vp, 0.360f),
             hintState == AuthState::SessionExpired ? kCoral : kDim, TextAlign::Center);
 
         if (m_btnCreateRoom) m_btnCreateRoom->Render(renderer);
         if (m_btnBack)       m_btnBack->Render(renderer);
 
-        renderer.DrawText(m_font,
+        VisualStyle::DrawTextEllipsis(renderer, m_font,
             "↑ ↓ 选择房间   ·   双击或 Enter 加入选中   ·   F5 刷新大厅   ·   Esc 返回主页",
-            0.21f, 0.920f, 0.0155f, kDim);
+            MapVPX(vp, 0.21f), MapVPY(vp, 0.920f), 0.0150f, MapVPW(vp, 0.74f), kDim);
 
         m_particles.Render(renderer);
         if (m_topBar) { m_topBar->Render(renderer); m_topBar->RenderDrawer(renderer); }
@@ -2055,13 +2356,12 @@ void SceneArena::OnRender(sakura::core::Renderer& renderer)
     const auto& room  = *m_currentRoom;
     const bool isHost = IsCurrentUserRoomHost(room, me);
 
-    // ── 左栏 ({0.04, 0.165, 0.34, 0.715})：房间码胶囊 + 状态 + 课题曲 + 房主选曲 ─
-    VisualStyle::DrawGlassCard(renderer, ROOM_LEFT_PANEL,
+    // ── 左栏 ({0.04, 0.165, 0.34, 0.720})：房间码胶囊 + 状态 + 课题曲 + 房主选曲 ─
+    VisualStyle::DrawGlassCard(renderer, MapVP(vp, ROOM_LEFT_PANEL),
         { 24, 30, 58, 226 }, { 14, 18, 36, 240 },
         { 250, 216, 157, 184 }, { 164, 156, 212, 76 },
         0.018f, 0.56f);
 
-    // 房间状态胶囊 (WAITING / PLAYING / PODIUM · 赛果领奖台)
     std::string roomStatusLabel = "WAITING · 备战中";
     Color roomStatusColor       = kMint;
     if (room.status == "playing")
@@ -2075,44 +2375,41 @@ void SceneArena::OnRender(sakura::core::Renderer& renderer)
         roomStatusColor = kGold;
     }
     VisualStyle::DrawBadgePill(renderer,
-        { 0.058f, 0.184f, 0.196f, 0.030f },
+        MapVP(vp, { 0.058f, 0.184f, 0.196f, 0.030f }),
         roomStatusLabel, m_font, 0.013f,
         { 40, 34, 68, 226 }, roomStatusColor, roomStatusColor);
 
-    // 6 位房间邀请码胶囊
     VisualStyle::DrawBadgePill(renderer,
-        { 0.262f, 0.184f, 0.100f, 0.030f },
+        MapVP(vp, { 0.262f, 0.184f, 0.100f, 0.030f }),
         "[" + room.code + "]", m_font, 0.0145f,
         { 64, 44, 82, 232 }, kGold, kGold);
 
-    // 醒目房间码与房间信息铭牌
-    const NormRect codeBanner{ 0.058f, 0.224f, 0.304f, 0.082f };
+    const NormRect codeBanner = MapVP(vp, { 0.058f, 0.224f, 0.304f, 0.082f });
     renderer.DrawRoundedGradientRect(codeBanner, 0.011f,
         { 32, 26, 56, 218 }, { 20, 24, 48, 218 },
         { 18, 18, 38, 230 }, { 14, 18, 36, 230 });
     renderer.DrawRoundedRectOutlineGradient(codeBanner, 0.011f,
         { 250, 216, 157, 140 }, { 246, 178, 206, 62 }, 0.0012f);
-    renderer.DrawText(m_font, "ROOM CODE / 6 位邀请码", 0.072f, 0.234f, 0.0125f, kDim);
-    renderer.DrawText(m_font, room.code, 0.072f, 0.254f, 0.033f, kGold);
+    renderer.DrawText(m_font, "ROOM CODE / 6 位邀请码", MapVPX(vp, 0.072f), MapVPY(vp, 0.234f), 0.0125f, kDim);
+    renderer.DrawText(m_font, room.code, MapVPX(vp, 0.072f), MapVPY(vp, 0.254f), 0.032f, kGold);
     renderer.DrawText(m_font,
         std::to_string(room.players.size()) + " / " + std::to_string(MAX_ARENA_PLAYERS) + " 选手",
-        0.348f, 0.236f, 0.0145f, kCyan, TextAlign::Right);
-    VisualStyle::DrawTextFit(renderer, m_font,
+        MapVPX(vp, 0.348f), MapVPY(vp, 0.236f), 0.0145f, kCyan, TextAlign::Right);
+    VisualStyle::DrawTextEllipsis(renderer, m_font,
         "房主: " + (room.hostName.empty() ? "Unknown" : room.hostName),
-        0.195f, 0.268f, 0.014f, 0.153f, kDim);
+        MapVPX(vp, 0.195f), MapVPY(vp, 0.268f), 0.0140f, MapVPW(vp, 0.153f), kDim);
 
     const std::string dispRoomName = room.name.empty() ? ("Arena Room " + room.code) : room.name;
-    VisualStyle::DrawTextFit(renderer, m_font, dispRoomName,
-        0.058f, 0.318f, 0.021f, 0.304f, kWhite);
-    VisualStyle::DrawGildedDivider(renderer, 0.058f, 0.362f, 0.354f, 0.72f);
+    VisualStyle::DrawTextEllipsis(renderer, m_font, dispRoomName,
+        MapVPX(vp, 0.058f), MapVPY(vp, 0.318f), 0.0205f, MapVPW(vp, 0.304f), kWhite);
+    VisualStyle::DrawGildedDivider(renderer, MapVPX(vp, 0.058f), MapVPX(vp, 0.362f), MapVPY(vp, 0.354f), 0.72f);
 
-    // 当前房间课题曲目卡片
-    const NormRect stageCard{ 0.058f, 0.368f, 0.304f, 0.172f };
+    const NormRect stageCard = MapVP(vp, { 0.058f, 0.368f, 0.304f, 0.172f });
     VisualStyle::DrawGlassCard(renderer, stageCard,
         { 34, 28, 62, 224 }, { 18, 20, 42, 236 },
         { 246, 178, 206, 165 }, { 140, 150, 196, 58 }, 0.013f, 0.38f);
 
-    renderer.DrawText(m_font, "CURRENT SONG / 当前对战课题曲", 0.072f, 0.380f, 0.0125f, kDim);
+    renderer.DrawText(m_font, "CURRENT SONG / 当前课题曲", MapVPX(vp, 0.072f), MapVPY(vp, 0.380f), 0.0122f, kDim);
     const ChartInfo* localRoomChart = FindChartInList(m_charts, room.chartId, room.chartTitle);
     const bool needChartSync = !isHost && (localRoomChart == nullptr || m_roomChartMissing || m_roomChartHashMismatch);
     std::string installTag = "本地已安装";
@@ -2132,14 +2429,15 @@ void SceneArena::OnRender(sakura::core::Renderer& renderer)
         installColor = !room.marketChartId.empty() ? kGold : kCoral;
     }
     const float installTagW = renderer.MeasureTextWidth(m_font, installTag, 0.0125f);
-    renderer.DrawText(m_font, installTag, 0.348f, 0.380f, 0.0125f, installColor, TextAlign::Right);
-    UIIcon::Draw(renderer, installIcon, { 0.348f - installTagW - 0.014f, 0.380f, 0.011f, 0.015f }, installColor);
+    renderer.DrawText(m_font, installTag, MapVPX(vp, 0.348f), MapVPY(vp, 0.380f), 0.0125f, installColor, TextAlign::Right);
+    UIIcon::Draw(renderer, installIcon,
+        { MapVPX(vp, 0.348f) - installTagW - MapVPW(vp, 0.014f), MapVPY(vp, 0.380f), MapVPW(vp, 0.011f), MapVPH(vp, 0.015f) }, installColor);
 
     const std::string roomSongTitle = !room.chartTitle.empty()
         ? room.chartTitle
         : (localRoomChart && !localRoomChart->title.empty() ? localRoomChart->title : room.chartId);
-    VisualStyle::DrawTextFit(renderer, m_font, roomSongTitle,
-        0.072f, 0.408f, 0.024f, 0.276f, kWhite);
+    VisualStyle::DrawTextEllipsis(renderer, m_font, roomSongTitle,
+        MapVPX(vp, 0.072f), MapVPY(vp, 0.408f), 0.023f, MapVPW(vp, 0.276f), kWhite);
 
     std::string roomSongMeta = localRoomChart
         ? ((localRoomChart->artist.empty() ? "Unknown Artist" : localRoomChart->artist) +
@@ -2147,42 +2445,48 @@ void SceneArena::OnRender(sakura::core::Renderer& renderer)
         : ("谱面 ID: " + room.chartId);
     if (!localRoomChart && room.packageSize > 0)
         roomSongMeta += "  ·  " + FmtBytes(static_cast<std::size_t>(room.packageSize));
-    VisualStyle::DrawTextFit(renderer, m_font, roomSongMeta,
-        0.072f, 0.448f, 0.0145f, 0.276f, kDim);
+    VisualStyle::DrawTextEllipsis(renderer, m_font, roomSongMeta,
+        MapVPX(vp, 0.072f), MapVPY(vp, 0.448f), 0.0142f, MapVPW(vp, 0.276f), kDim);
 
     const std::string roomDiffBadge = FormatDifficultyBadge(
         room.difficulty.empty() ? "Normal" : room.difficulty, room.difficultyLevel);
     VisualStyle::DrawBadgePill(renderer,
-        { 0.072f, 0.486f, 0.165f, 0.036f },
-        roomDiffBadge, m_font, 0.0145f,
+        MapVP(vp, { 0.072f, 0.486f, 0.165f, 0.036f }),
+        roomDiffBadge, m_font, 0.0142f,
         { 52, 38, 78, 226 }, kGold, kGold);
 
-    // 房主切歌控件 / 队员就绪说明
+    // 房主切歌控件（正方形 ChevronLeft/Right + 中间 DrawTextEllipsis 胶囊）/ 队员就绪说明
     if (isHost)
     {
-        renderer.DrawText(m_font, "HOST SONG SWITCHER / 房主切换课题曲", 0.058f, 0.562f, 0.013f, kGold);
-        const NormRect switchBox{ 0.058f, 0.588f, 0.304f, 0.096f };
-        renderer.DrawRoundedRect(switchBox, 0.011f, { 16, 22, 42, 208 }, true);
-        renderer.DrawRoundedRectOutlineGradient(switchBox, 0.011f,
-            { 250, 216, 157, 108 }, { 140, 150, 196, 44 }, 0.0011f);
+        renderer.DrawText(m_font, "HOST SONG SWITCHER / 房主切换课题曲", MapVPX(vp, 0.058f), MapVPY(vp, 0.558f), 0.0128f, kGold);
+        const auto roomSongGeo = ComputeSquareSelectorGeometry(vp, ROOM_SONG_ROW_RECT, 0.048f, invAspect);
+        renderer.DrawRoundedGradientRect(roomSongGeo.capsule, 0.013f,
+            { 20, 26, 50, 222 }, { 28, 30, 58, 222 },
+            { 12, 16, 34, 234 }, { 16, 20, 40, 234 });
+        renderer.DrawRoundedRectOutlineGradient(roomSongGeo.capsule, 0.013f,
+            { 250, 216, 157, 138 }, { 246, 178, 206, 58 }, 0.0012f);
 
+        const float rSongCx   = roomSongGeo.capsule.x + roomSongGeo.capsule.width * 0.5f;
+        const float rSongMaxW = std::max(0.04f, roomSongGeo.capsule.width - MapVPW(vp, 0.020f));
         if (m_charts.empty())
         {
-            renderer.DrawText(m_font, "本地暂无可选谱面", 0.210f, 0.626f, 0.016f, kCoral, TextAlign::Center);
+            VisualStyle::DrawTextEllipsis(renderer, m_font, "本地暂无可选谱面",
+                rSongCx, roomSongGeo.capsule.y + MapVPH(vp, 0.024f), 0.0155f, rSongMaxW, kCoral, TextAlign::Center);
         }
         else
         {
             const auto& cand = m_charts[std::clamp(m_selectedChartIdx, 0, static_cast<int>(m_charts.size()) - 1)];
-            VisualStyle::DrawTextFit(renderer, m_font,
+            VisualStyle::DrawTextEllipsis(renderer, m_font,
                 cand.title.empty() ? cand.id : cand.title,
-                0.112f, 0.604f, 0.0185f, 0.196f, kWhite);
-            VisualStyle::DrawTextFit(renderer, m_font,
+                rSongCx, roomSongGeo.capsule.y + MapVPH(vp, 0.011f), 0.0185f, rSongMaxW, kWhite, TextAlign::Center);
+            VisualStyle::DrawTextEllipsis(renderer, m_font,
                 cand.artist.empty() ? "Unknown Artist" : cand.artist,
-                0.112f, 0.642f, 0.0135f, 0.196f, kDim);
+                rSongCx, roomSongGeo.capsule.y + MapVPH(vp, 0.042f), 0.0132f, rSongMaxW, kDim, TextAlign::Center);
         }
         if (m_btnPrevSong) m_btnPrevSong->Render(renderer);
         if (m_btnNextSong) m_btnNextSong->Render(renderer);
 
+        const auto roomDiffGeo = ComputeSquareSelectorGeometry(vp, ROOM_DIFF_ROW_RECT, 0.046f, invAspect);
         std::string candDiffLabel = "Normal";
         if (!m_charts.empty())
         {
@@ -2194,16 +2498,24 @@ void SceneArena::OnRender(sakura::core::Renderer& renderer)
                 candDiffLabel = FormatDifficultyBadge(d.name, d.level);
             }
         }
-        VisualStyle::DrawBadgePill(renderer,
-            { 0.106f, 0.698f, 0.208f, 0.044f },
-            candDiffLabel, m_font, 0.0145f,
-            { 42, 34, 68, 220 }, { 246, 178, 206, 160 }, kPink);
+        const float rDiffRad = roomDiffGeo.capsule.height * 0.5f;
+        renderer.DrawRoundedGradientRect(roomDiffGeo.capsule, rDiffRad,
+            { 44, 34, 70, 224 }, { 38, 30, 64, 224 },
+            { 26, 22, 48, 234 }, { 22, 20, 44, 234 }, 10, true);
+        renderer.DrawRoundedRectOutlineGradient(roomDiffGeo.capsule, rDiffRad,
+            { 246, 178, 206, 172 }, { 250, 216, 157, 84 }, 0.0012f, 10);
+        VisualStyle::DrawTextEllipsis(renderer, m_font, candDiffLabel,
+            roomDiffGeo.capsule.x + roomDiffGeo.capsule.width * 0.5f,
+            roomDiffGeo.capsule.y + MapVPH(vp, 0.011f),
+            0.0148f,
+            std::max(0.04f, roomDiffGeo.capsule.width - MapVPW(vp, 0.020f)),
+            kPink, TextAlign::Center);
         if (m_btnPrevDiff)   m_btnPrevDiff->Render(renderer);
         if (m_btnNextDiff)   m_btnNextDiff->Render(renderer);
         if (m_btnApplyChart) m_btnApplyChart->Render(renderer);
 
-        renderer.DrawText(m_font, "切换后点击「同步房间课题曲」广播给全员",
-            0.210f, 0.828f, 0.0132f, kDim, TextAlign::Center);
+        VisualStyle::DrawTextEllipsis(renderer, m_font, "切换后点击「同步房间课题曲」广播给全员",
+            MapVPX(vp, 0.210f), MapVPY(vp, 0.818f), 0.0130f, MapVPW(vp, 0.296f), kDim, TextAlign::Center);
     }
     else
     {
@@ -2213,80 +2525,92 @@ void SceneArena::OnRender(sakura::core::Renderer& renderer)
             if (p.ready || p.isHost)
                 ++readyCount;
         }
-        const NormRect guestBox{ 0.058f, 0.566f, 0.304f, 0.282f };
+        const NormRect guestBox = MapVP(vp, { 0.058f, 0.566f, 0.304f, 0.282f });
         renderer.DrawRoundedRect(guestBox, 0.012f, { 16, 22, 42, 202 }, true);
         renderer.DrawRoundedRectOutlineGradient(guestBox, 0.012f,
             { 250, 216, 157, 98 }, { 140, 150, 196, 42 }, 0.0011f);
 
-        renderer.DrawText(m_font, "MATCH SYNC / 对战同步指引", 0.074f, 0.584f, 0.013f, kGold);
+        renderer.DrawText(m_font, "MATCH SYNC / 对战同步指引", MapVPX(vp, 0.074f), MapVPY(vp, 0.584f), 0.013f, kGold);
         renderer.DrawText(m_font,
             "就绪人数：" + std::to_string(readyCount) + " / " + std::to_string(room.players.size()),
-            0.074f, 0.616f, 0.0195f, kMint);
+            MapVPX(vp, 0.074f), MapVPY(vp, 0.616f), 0.0195f, kMint);
 
+        const float guideMaxW = MapVPW(vp, 0.272f);
         if (m_chartSyncing)
         {
             const int pct = std::clamp(static_cast<int>(std::lround(m_chartSyncProgress * 100.0f)), 0, 100);
-            renderer.DrawText(m_font,
+            VisualStyle::DrawTextEllipsis(renderer, m_font,
                 "正在从谱面市场下载并校验安装包... " + std::to_string(pct) + "%",
-                0.074f, 0.658f, 0.0145f, kCyan);
-            const NormRect barBg{ 0.074f, 0.688f, 0.272f, 0.016f };
+                MapVPX(vp, 0.074f), MapVPY(vp, 0.658f), 0.0142f, guideMaxW, kCyan);
+            const NormRect barBg = MapVP(vp, { 0.074f, 0.688f, 0.272f, 0.016f });
             renderer.DrawRoundedRect(barBg, 0.008f, { 24, 30, 56, 224 }, true);
             const float fillW = std::clamp(m_chartSyncProgress, 0.03f, 1.0f) * barBg.width;
             renderer.DrawRoundedGradientRect(
                 { barBg.x, barBg.y, fillW, barBg.height }, 0.008f,
                 kPink, kGold, kPink, kGold);
-            renderer.DrawText(m_font, "· 下载完成后将自动重扫曲库并切换至准备态", 0.074f, 0.720f, 0.0138f, kDim);
-            renderer.DrawText(m_font, "· 已自动向房间发送同步提示短语", 0.074f, 0.756f, 0.0138f, kDim);
+            VisualStyle::DrawTextEllipsis(renderer, m_font, "· 下载完成后将自动重扫曲库并切换至准备态",
+                MapVPX(vp, 0.074f), MapVPY(vp, 0.720f), 0.0135f, guideMaxW, kDim);
+            VisualStyle::DrawTextEllipsis(renderer, m_font, "· 已自动向房间发送同步提示短语",
+                MapVPX(vp, 0.074f), MapVPY(vp, 0.756f), 0.0135f, guideMaxW, kDim);
         }
         else if (needChartSync && !room.marketChartId.empty())
         {
-            UIIcon::Draw(renderer, IconId::Warning, { 0.074f, 0.660f, 0.012f, 0.017f }, kGold);
-            renderer.DrawText(m_font,
+            UIIcon::Draw(renderer, IconId::Warning, MapVP(vp, { 0.074f, 0.660f, 0.012f, 0.017f }), kGold);
+            VisualStyle::DrawTextEllipsis(renderer, m_font,
                 m_roomChartHashMismatch ? "本地谱面版本与房主不一致" : "本地缺少房主所选谱面，可从谱面市场同步",
-                0.089f, 0.660f, 0.0145f, kGold);
-            renderer.DrawText(m_font, "· 点击右下角「一键同步房间谱面」自动安装", 0.074f, 0.698f, 0.0142f, kCyan);
-            renderer.DrawText(m_font, "· 同步期间将自动广播「稍等，正在同步房间谱面~」", 0.074f, 0.736f, 0.0138f, kDim);
-            renderer.DrawText(m_font, "· 安装校验完成后自动恢复「准备就绪」按钮", 0.074f, 0.774f, 0.0138f, kDim);
+                MapVPX(vp, 0.089f), MapVPY(vp, 0.660f), 0.0142f, MapVPW(vp, 0.256f), kGold);
+            VisualStyle::DrawTextEllipsis(renderer, m_font, "· 点击右下角「一键同步房间谱面」自动安装",
+                MapVPX(vp, 0.074f), MapVPY(vp, 0.698f), 0.0138f, guideMaxW, kCyan);
+            VisualStyle::DrawTextEllipsis(renderer, m_font, "· 同步期间将自动广播「稍等，正在同步房间谱面~」",
+                MapVPX(vp, 0.074f), MapVPY(vp, 0.736f), 0.0135f, guideMaxW, kDim);
+            VisualStyle::DrawTextEllipsis(renderer, m_font, "· 安装校验完成后自动恢复「准备就绪」按钮",
+                MapVPX(vp, 0.074f), MapVPY(vp, 0.774f), 0.0135f, guideMaxW, kDim);
         }
         else if (needChartSync && room.marketChartId.empty())
         {
-            UIIcon::Draw(renderer, IconId::Warning, { 0.074f, 0.660f, 0.012f, 0.017f }, kCoral);
-            renderer.DrawText(m_font, "房主选用了未发布的本地自制谱面", 0.089f, 0.660f, 0.0150f, kCoral);
-            renderer.DrawText(m_font, "· 该谱面尚未上架在线谱面市场，无法自动拉取", 0.074f, 0.698f, 0.0138f, kDim);
-            renderer.DrawText(m_font, "· 请提示房主先发布至谱面市场，或切换其他课题曲", 0.074f, 0.736f, 0.0138f, kGold);
-            renderer.DrawText(m_font, "· 您也可在「本地曲库 → 导入谱面」手动导入后返回", 0.074f, 0.774f, 0.0138f, kDim);
+            UIIcon::Draw(renderer, IconId::Warning, MapVP(vp, { 0.074f, 0.660f, 0.012f, 0.017f }), kCoral);
+            VisualStyle::DrawTextEllipsis(renderer, m_font, "房主选用了未发布的本地自制谱面",
+                MapVPX(vp, 0.089f), MapVPY(vp, 0.660f), 0.0145f, MapVPW(vp, 0.256f), kCoral);
+            VisualStyle::DrawTextEllipsis(renderer, m_font, "· 该谱面尚未上架在线谱面市场，无法自动拉取",
+                MapVPX(vp, 0.074f), MapVPY(vp, 0.698f), 0.0135f, guideMaxW, kDim);
+            VisualStyle::DrawTextEllipsis(renderer, m_font, "· 请提示房主先发布至谱面市场，或切换其他课题曲",
+                MapVPX(vp, 0.074f), MapVPY(vp, 0.736f), 0.0135f, guideMaxW, kGold);
+            VisualStyle::DrawTextEllipsis(renderer, m_font, "· 您也可在「本地曲库 → 导入谱面」手动导入后返回",
+                MapVPX(vp, 0.074f), MapVPY(vp, 0.774f), 0.0135f, guideMaxW, kDim);
         }
         else
         {
-            renderer.DrawText(m_font, "· 确认本地已安装当前课题谱面", 0.074f, 0.668f, 0.0145f, kDim);
-            renderer.DrawText(m_font, "· 点击右下角「准备就绪」等待房主开局", 0.074f, 0.706f, 0.0145f, kDim);
-            renderer.DrawText(m_font, "· 房主开局后将自动同步切入演奏舞台", 0.074f, 0.744f, 0.0145f, kDim);
-            renderer.DrawText(m_font, "· 全员完赛后揭晓金/银/铜赛果领奖台", 0.074f, 0.782f, 0.0145f, kDim);
+            VisualStyle::DrawTextEllipsis(renderer, m_font, "· 确认本地已安装当前课题谱面", MapVPX(vp, 0.074f), MapVPY(vp, 0.668f), 0.0142f, guideMaxW, kDim);
+            VisualStyle::DrawTextEllipsis(renderer, m_font, "· 点击右下角「准备就绪」等待房主开局", MapVPX(vp, 0.074f), MapVPY(vp, 0.706f), 0.0142f, guideMaxW, kDim);
+            VisualStyle::DrawTextEllipsis(renderer, m_font, "· 房主开局后将自动同步切入演奏舞台", MapVPX(vp, 0.074f), MapVPY(vp, 0.744f), 0.0142f, guideMaxW, kDim);
+            VisualStyle::DrawTextEllipsis(renderer, m_font, "· 全员完赛后揭晓金/银/铜赛果领奖台", MapVPX(vp, 0.074f), MapVPY(vp, 0.782f), 0.0142f, guideMaxW, kDim);
         }
     }
 
-    // ── 右栏 ({0.40, 0.165, 0.56, 0.715})：8 人实时排名席位与赛果领奖台 ──────
-    VisualStyle::DrawGlassCard(renderer, ROOM_RIGHT_PANEL,
+    // ── 右栏 ({0.40, 0.165, 0.56, 0.720})：8 人实时排名席位与赛果领奖台 ──────
+    VisualStyle::DrawGlassCard(renderer, MapVP(vp, ROOM_RIGHT_PANEL),
         { 22, 28, 54, 226 }, { 12, 16, 34, 240 },
         room.status == "finished" ? kGold : Color{ 250, 216, 157, 178 },
         { 168, 158, 214, 78 },
         0.018f, 0.58f);
 
     VisualStyle::DrawBadgePill(renderer,
-        { 0.418f, 0.182f, 0.175f, 0.026f },
+        MapVP(vp, { 0.418f, 0.182f, 0.175f, 0.026f }),
         room.status == "finished" ? "PODIUM · 赛果领奖台" : "RANKED PLAYERS",
         m_font, 0.0125f,
         { 54, 38, 76, 224 }, kGold, kGold);
 
     const std::string rightHeader = (room.status == "finished")
-        ? "PODIUM · 赛果领奖台最终名次"
+        ? "赛果领奖台最终名次"
         : ((room.status == "playing") ? "实时竞速积分榜" : "房间选手席位");
-    VisualStyle::DrawTextFit(renderer, m_font, rightHeader, 0.602f, 0.178f, 0.0195f, 0.138f, kWhite);
+    VisualStyle::DrawTextEllipsis(renderer, m_font, rightHeader,
+        MapVPX(vp, 0.602f), MapVPY(vp, 0.179f), 0.0188f, MapVPW(vp, 0.138f), kWhite);
 
     const bool wsChannelActive = api.IsWebSocketConnected();
+    const int  localLatencyMs  = api.GetLatencyMs();
     const Color channelAccent  = wsChannelActive ? kMint : kCyan;
     VisualStyle::DrawBadgePill(renderer,
-        { 0.748f, 0.181f, 0.136f, 0.026f },
+        MapVP(vp, { 0.748f, 0.181f, 0.136f, 0.026f }),
         wsChannelActive ? "实时全双工 WS" : "HTTP 同步",
         m_font, 0.0118f,
         wsChannelActive ? Color{ 20, 44, 42, 222 } : Color{ 22, 36, 58, 222 },
@@ -2295,8 +2619,8 @@ void SceneArena::OnRender(sakura::core::Renderer& renderer)
         wsChannelActive ? IconId::OnlineDot : IconId::SyncSpin);
     renderer.DrawText(m_font,
         "r" + std::to_string(room.revision),
-        0.942f, 0.184f, 0.0128f, channelAccent, TextAlign::Right);
-    VisualStyle::DrawGildedDivider(renderer, 0.418f, 0.942f, 0.211f, 0.74f);
+        MapVPX(vp, 0.942f), MapVPY(vp, 0.184f), 0.0128f, channelAccent, TextAlign::Right);
+    VisualStyle::DrawGildedDivider(renderer, MapVPX(vp, 0.418f), MapVPX(vp, 0.942f), MapVPY(vp, 0.211f), 0.74f);
 
     const auto rankedPlayers = BuildRankedPlayers(room);
     const bool showPodiumMedals = (room.status == "finished" || room.status == "playing" ||
@@ -2306,16 +2630,17 @@ void SceneArena::OnRender(sakura::core::Renderer& renderer)
     for (int slot = 0; slot < MAX_ARENA_PLAYERS; ++slot)
     {
         const float rowY = PLAYER_CARD_Y0 + static_cast<float>(slot) * PLAYER_CARD_STRIDE;
-        const NormRect card{ PLAYER_CARD_X, rowY, PLAYER_CARD_W, PLAYER_CARD_H };
+        const NormRect card = MapVP(vp, { PLAYER_CARD_X, rowY, PLAYER_CARD_W, PLAYER_CARD_H });
 
         if (slot >= static_cast<int>(rankedPlayers.size()))
         {
             renderer.DrawRoundedRect(card, 0.009f, { 14, 18, 36, 134 }, true);
             renderer.DrawRoundedRectOutlineGradient(card, 0.009f,
                 { 140, 150, 192, 40 }, { 98, 108, 148, 22 }, 0.0010f);
-            renderer.DrawText(m_font,
+            VisualStyle::DrawTextEllipsis(renderer, m_font,
                 "#" + std::to_string(slot + 1) + "   空置席位 · 等待选手加入",
-                card.x + 0.016f, rowY + 0.017f, 0.0142f, Color{ 132, 142, 172, 144 });
+                card.x + MapVPW(vp, 0.016f), MapVPY(vp, rowY + 0.017f), 0.0142f, card.width - MapVPW(vp, 0.032f),
+                Color{ 132, 142, 172, 144 });
             continue;
         }
 
@@ -2323,7 +2648,6 @@ void SceneArena::OnRender(sakura::core::Renderer& renderer)
         const int rank    = (showPodiumMedals && p.placement > 0) ? p.placement : (slot + 1);
         const bool isMe   = MatchesCurrentUser(p, me);
 
-        // #1 金 / #2 银 / #3 铜 领奖台高光配色
         Color topTint    { 24, 30, 56, 214 };
         Color botTint    { 14, 18, 36, 226 };
         Color topBorder  = isMe ? kCyan : Color{ 166, 176, 214, 78 };
@@ -2366,91 +2690,100 @@ void SceneArena::OnRender(sakura::core::Renderer& renderer)
         if (rank <= 3)
         {
             renderer.DrawRoundedGradientRect(
-                { card.x + 0.0045f, rowY + 0.009f, 0.0034f, PLAYER_CARD_H - 0.018f },
+                { card.x + MapVPW(vp, 0.0045f), MapVPY(vp, rowY + 0.009f),
+                  MapVPW(vp, 0.0034f), MapVPH(vp, PLAYER_CARD_H - 0.018f) },
                 0.0017f, medalColor, kPink, medalColor, kPink);
         }
 
-        // 名次徽章
+        // 1. 名次徽章
         VisualStyle::DrawBadgePill(renderer,
-            { card.x + 0.010f, rowY + 0.011f, 0.054f, 0.032f },
-            rankText, m_font, 0.0135f,
+            MapVP(vp, { PLAYER_CARD_X + 0.009f, rowY + 0.011f, 0.050f, 0.032f }),
+            rankText, m_font, 0.0132f,
             { 28, 26, 48, 224 }, medalColor, medalColor, rankIcon);
 
-        // 在线 / 断线保位指示图标
-        const Color connCol = p.connected ? kMint : kCoral;
-        UIIcon::Draw(renderer, p.connected ? IconId::OnlineDot : IconId::OfflineRing,
-            { card.x + 0.066f, rowY + 0.010f, 0.011f, 0.016f }, connCol);
+        // 2. 统一段位铭牌 (DanCrest + 段位名)
+        const bool hasDan = !p.danBadge.empty();
+        const std::string danText = hasDan ? p.danBadge : std::string("见习");
+        const Color danCol = hasDan ? kGold : Color{ 184, 194, 226, 215 };
+        VisualStyle::DrawBadgePill(renderer,
+            MapVP(vp, { PLAYER_CARD_X + 0.064f, rowY + 0.011f, 0.072f, 0.032f }),
+            danText, m_font, 0.0112f,
+            hasDan ? Color{ 54, 38, 76, 224 } : Color{ 28, 34, 58, 206 },
+            danCol, danCol, IconId::DanCrest);
 
-        // [danBadge] + 房主皇冠 + 用户名 + 连击/断线保位副行
-        float nameX = card.x + 0.080f;
+        // 3. 房主皇冠 + 用户名 (DrawTextEllipsis) + RTT 延迟色点与状态副行
+        float nameUnitX = PLAYER_CARD_X + 0.142f;
         if (p.isHost)
         {
-            UIIcon::Draw(renderer, IconId::Crown, { nameX, rowY + 0.008f, 0.013f, 0.019f }, kGold);
-            nameX += 0.016f;
+            UIIcon::Draw(renderer, IconId::Crown,
+                MapVP(vp, { nameUnitX, rowY + 0.008f, 0.013f, 0.018f }), kGold);
+            nameUnitX += 0.016f;
         }
-        if (!p.danBadge.empty())
-        {
-            VisualStyle::DrawBadgePill(renderer,
-                { nameX, rowY + 0.008f, 0.062f, 0.021f },
-                "[" + p.danBadge + "]", m_font, 0.0112f,
-                { 54, 38, 76, 224 }, kGold, kGold);
-            nameX += 0.067f;
-        }
-
         const std::string dispUser = (p.username.empty() ? p.userId : p.username) + (isMe ? " (我)" : "");
-        const float maxNameW = std::max(0.08f, (card.x + 0.278f) - nameX);
-        VisualStyle::DrawTextFit(renderer, m_font, dispUser,
-            nameX, rowY + 0.006f, 0.0172f, maxNameW,
+        const float maxNameUnitW   = std::max(0.06f, (PLAYER_CARD_X + 0.292f) - nameUnitX);
+        VisualStyle::DrawTextEllipsis(renderer, m_font, dispUser,
+            MapVPX(vp, nameUnitX), MapVPY(vp, rowY + 0.006f), 0.0168f, MapVPW(vp, maxNameUnitW),
             !p.connected ? kCoral : (isMe ? kCyan : kWhite));
 
-        std::string subStatusLine;
-        Color subStatusColor = kDim;
-        IconId subStatusIcon = IconId::OnlineDot;
-        Color subIconColor   = kMint;
+        // RTT 延迟色点与副状态文案
+        Color rttDotCol = kMint;
+        std::string rttLabel;
+        const long long staleDeltaMs = (room.updatedAt > 0 && p.lastSeenAt > 0)
+            ? std::max(0LL, room.updatedAt - p.lastSeenAt)
+            : 0LL;
         if (!p.connected)
         {
-            subStatusLine  = "断线重连保位中 (60s)";
-            subStatusColor = kCoral;
-            subStatusIcon  = IconId::SyncSpin;
-            subIconColor   = kCoral;
+            rttDotCol = kCoral;
+            rttLabel  = "断线重连中 (60s)";
         }
-        else if (p.maxCombo > 0 || p.combo > 0)
+        else if (isMe && localLatencyMs > 0)
         {
-            subStatusLine = "在线  ·  连击 " + std::to_string(p.combo) + "x / 最大 " + std::to_string(p.maxCombo) + "x";
+            rttDotCol = (localLatencyMs < 80) ? kMint : ((localLatencyMs < 180) ? kGold : kCoral);
+            rttLabel  = "RTT " + std::to_string(localLatencyMs) + "ms";
         }
-        else if (p.isHost)
+        else if (staleDeltaMs > 8000)
         {
-            subStatusLine = "在线  ·  房间主持人";
-            subStatusIcon = IconId::Crown;
-            subIconColor  = kGold;
+            rttDotCol = kGold;
+            rttLabel  = "RTT 波动";
         }
         else
         {
-            subStatusLine = "在线  ·  同场挑战者";
+            rttDotCol = kMint;
+            rttLabel  = wsChannelActive ? "WS 低延迟" : "在线稳定";
         }
-        UIIcon::Draw(renderer, subStatusIcon, { card.x + 0.080f, rowY + 0.031f, 0.011f, 0.015f }, subIconColor);
-        VisualStyle::DrawTextFit(renderer, m_font, subStatusLine,
-            card.x + 0.094f, rowY + 0.031f, 0.0122f, 0.184f, subStatusColor);
 
-        // 分数与准确率
+        if (p.connected && (p.maxCombo > 0 || p.combo > 0))
+            rttLabel += " · " + std::to_string(p.combo) + "x";
+        else if (p.connected && p.isHost)
+            rttLabel += " · 房主";
+
+        const float dotCx = MapVPX(vp, PLAYER_CARD_X + 0.147f);
+        const float dotCy = MapVPY(vp, rowY + 0.038f);
+        renderer.DrawCircleFilled(dotCx, dotCy, 0.0040f, rttDotCol, 24);
+        renderer.DrawCircleOutline(dotCx, dotCy, 0.0062f, rttDotCol.WithAlpha(92), 0.0010f, 24);
+        VisualStyle::DrawTextEllipsis(renderer, m_font, rttLabel,
+            MapVPX(vp, PLAYER_CARD_X + 0.156f), MapVPY(vp, rowY + 0.030f), 0.0120f, MapVPW(vp, 0.136f),
+            !p.connected ? kCoral : kDim);
+
+        // 4. 分数与准确率
         renderer.DrawText(m_font, FormatScore(p.score),
-            card.x + 0.376f, rowY + 0.007f, 0.0185f,
+            MapVPX(vp, PLAYER_CARD_X + 0.376f), MapVPY(vp, rowY + 0.007f), 0.0182f,
             rank == 1 ? kGold : kWhite, TextAlign::Right);
         renderer.DrawText(m_font, FmtFloat(p.accuracy, 2) + "%",
-            card.x + 0.376f, rowY + 0.031f, 0.0128f, kGold, TextAlign::Right);
+            MapVPX(vp, PLAYER_CARD_X + 0.376f), MapVPY(vp, rowY + 0.031f), 0.0126f, kGold, TextAlign::Right);
 
-        // 评级徽章 (Grade)
+        // 5. 评级徽章 (Grade)
         const std::string gradeStr = p.grade.empty() ? "D" : p.grade;
         const Color gColor = GradeBadgeColor(gradeStr);
         VisualStyle::DrawBadgePill(renderer,
-            { card.x + 0.384f, rowY + 0.011f, 0.040f, 0.032f },
-            gradeStr, m_font, 0.0138f,
+            MapVP(vp, { PLAYER_CARD_X + 0.384f, rowY + 0.011f, 0.038f, 0.032f }),
+            gradeStr, m_font, 0.0135f,
             { 28, 32, 56, 224 }, gColor, gColor);
 
-        // Ready / Host / Finished / Reconnecting 状态胶囊
-        std::string pillText = "未准备";
+        // 6. UIIcon 准备/完赛状态胶囊
+        std::string pillText = "待准备";
         Color pillColor      = kDim;
-        IconId pillIcon      = IconId::OfflineRing;
+        IconId pillIcon      = IconId::SyncSpin;
         if (!p.connected)
         {
             pillText  = "重连中";
@@ -2467,13 +2800,13 @@ void SceneArena::OnRender(sakura::core::Renderer& renderer)
         {
             pillText  = "演奏中";
             pillColor = kPink;
-            pillIcon  = IconId::OnlineDot;
+            pillIcon  = IconId::Play;
         }
         else if (p.isHost)
         {
             pillText  = p.ready ? "房主·就绪" : "房主";
             pillColor = kGold;
-            pillIcon  = IconId::Crown;
+            pillIcon  = p.ready ? IconId::Check : IconId::Crown;
         }
         else if (p.ready)
         {
@@ -2482,31 +2815,31 @@ void SceneArena::OnRender(sakura::core::Renderer& renderer)
             pillIcon  = IconId::Check;
         }
         VisualStyle::DrawBadgePill(renderer,
-            { card.x + 0.430f, rowY + 0.012f, 0.084f, 0.030f },
-            pillText, m_font, 0.0118f,
-            { 28, 34, 58, 220 }, pillColor, pillColor, pillIcon);
+            MapVP(vp, { PLAYER_CARD_X + 0.428f, rowY + 0.011f, 0.086f, 0.032f }),
+            pillText, m_font, 0.0116f,
+            { 28, 34, 58, 222 }, pillColor, pillColor, pillIcon);
     }
 
     // ── 房间快捷短语消息流与 6 枚预设短语按钮 ─────────────────────────────────
-    VisualStyle::DrawGildedDivider(renderer, 0.418f, 0.942f, 0.688f, 0.62f);
-    const NormRect chatFeedBox{ 0.418f, 0.696f, 0.524f, 0.096f };
+    VisualStyle::DrawGildedDivider(renderer, MapVPX(vp, 0.418f), MapVPX(vp, 0.942f), MapVPY(vp, 0.688f), 0.62f);
+    const NormRect chatFeedBox = MapVP(vp, { 0.418f, 0.696f, 0.524f, 0.096f });
     renderer.DrawRoundedRect(chatFeedBox, 0.010f, { 14, 18, 36, 196 }, true);
     renderer.DrawRoundedRectOutlineGradient(chatFeedBox, 0.010f,
         { 250, 216, 157, 92 }, { 140, 150, 196, 40 }, 0.0010f);
 
-    renderer.DrawText(m_font, "QUICK CHAT · 房间即时短语", 0.430f, 0.703f, 0.0118f, kGold);
+    renderer.DrawText(m_font, "QUICK CHAT · 房间即时短语", MapVPX(vp, 0.430f), MapVPY(vp, 0.703f), 0.0118f, kGold);
     if (m_chatCooldown > 0.01f)
     {
         renderer.DrawText(m_font,
             "冷却 " + FmtFloat(m_chatCooldown, 1) + "s",
-            0.930f, 0.703f, 0.0115f, kDim, TextAlign::Right);
+            MapVPX(vp, 0.930f), MapVPY(vp, 0.703f), 0.0115f, kDim, TextAlign::Right);
     }
 
     if (room.messages.empty())
     {
-        renderer.DrawText(m_font,
+        VisualStyle::DrawTextEllipsis(renderer, m_font,
             "暂无房间短语消息 · 点击下方快捷短语与同房选手打招呼吧",
-            0.430f, 0.742f, 0.0135f, kDim);
+            MapVPX(vp, 0.430f), MapVPY(vp, 0.742f), 0.0135f, MapVPW(vp, 0.500f), kDim);
     }
     else
     {
@@ -2519,8 +2852,8 @@ void SceneArena::OnRender(sakura::core::Renderer& renderer)
             const bool isLatest = (mIdx == showMsgs - 1);
             const float msgY   = 0.723f + static_cast<float>(mIdx) * 0.022f;
             const std::string line = "[" + ExtractArenaChatUser(msg) + "]: " + ExtractArenaChatText(msg);
-            VisualStyle::DrawTextFit(renderer, m_font, line,
-                0.430f, msgY, 0.0132f, 0.500f,
+            VisualStyle::DrawTextEllipsis(renderer, m_font, line,
+                MapVPX(vp, 0.430f), MapVPY(vp, msgY), 0.0132f, MapVPW(vp, 0.500f),
                 isLatest ? kWhite : kDim);
         }
     }
@@ -2534,9 +2867,9 @@ void SceneArena::OnRender(sakura::core::Renderer& renderer)
     if (m_btnLeaveRoom)    m_btnLeaveRoom->Render(renderer);
     if (m_btnReadyOrStart) m_btnReadyOrStart->Render(renderer);
 
-    renderer.DrawText(m_font,
+    VisualStyle::DrawTextEllipsis(renderer, m_font,
         "Space / Enter 准备或开局   ·   F5 立即同步   ·   Esc 离开房间",
-        0.215f, 0.920f, 0.0155f, kDim);
+        MapVPX(vp, 0.215f), MapVPY(vp, 0.920f), 0.0150f, MapVPW(vp, 0.49f), kDim);
 
     m_particles.Render(renderer);
     if (m_profileModal) m_profileModal->Render(renderer);
@@ -2553,6 +2886,7 @@ void SceneArena::OnEvent(const SDL_Event& event)
         if (m_profileModal->HandleEvent(event))
             return;
     }
+    const auto& vp = m_safeViewport;
     if (m_currentRoom.has_value())
     {
         if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN && event.button.button == SDL_BUTTON_LEFT)
@@ -2562,8 +2896,9 @@ void SceneArena::OnEvent(const SDL_Event& event)
             for (int slot = 0; slot < static_cast<int>(ranked.size()) && slot < MAX_ARENA_PLAYERS; ++slot)
             {
                 const float rowY = PLAYER_CARD_Y0 + static_cast<float>(slot) * PLAYER_CARD_STRIDE;
-                if (mx >= PLAYER_CARD_X && mx <= PLAYER_CARD_X + PLAYER_CARD_W &&
-                    my >= rowY && my < rowY + PLAYER_CARD_H && !ranked[slot].userId.empty())
+                const NormRect card = MapVP(vp, { PLAYER_CARD_X, rowY, PLAYER_CARD_W, PLAYER_CARD_H });
+                if (mx >= card.x && mx <= card.x + card.width &&
+                    my >= card.y && my < card.y + card.height && !ranked[slot].userId.empty())
                 {
                     sakura::audio::AudioManager::GetInstance().PlayUISFX(sakura::audio::UISFXType::ButtonClick);
                     m_profileModal->Open(ranked[slot].userId, ranked[slot].username);
@@ -2621,28 +2956,36 @@ void SceneArena::OnEvent(const SDL_Event& event)
     }
 
     // ── 大厅态事件处理 ────────────────────────────────────────────────────────
+    SyncSelectorBounds();
+    const bool showGuide = ShouldShowGuidanceCard();
     if (m_btnTabSeason && m_btnTabSeason->HandleEvent(event)) return;
     if (m_btnTabRooms  && m_btnTabRooms->HandleEvent(event))  return;
     if (m_arenaTabMode == 0)
     {
+        if (showGuide)
+        {
+            if (m_btnGuideReconnect && m_btnGuideReconnect->HandleEvent(event)) return;
+            if (m_btnGuideSoloGhost && m_btnGuideSoloGhost->HandleEvent(event)) return;
+        }
         if (m_btnBack && m_btnBack->HandleEvent(event)) return;
         if (m_btnRefreshSeason && m_btnRefreshSeason->HandleEvent(event)) return;
         for (auto& btn : m_btnPlaySeasonStage)
             if (btn && btn->HandleEvent(event)) return;
-        if (event.type == SDL_EVENT_MOUSE_WHEEL && !m_seasonLbEntries.empty())
+        if (!showGuide && event.type == SDL_EVENT_MOUSE_WHEEL && !m_seasonLbEntries.empty())
         {
             m_seasonLbScroll = std::clamp(m_seasonLbScroll - static_cast<int>(event.wheel.y),
                 0, std::max(0, static_cast<int>(m_seasonLbEntries.size()) - 8));
             return;
         }
-        if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN && event.button.button == SDL_BUTTON_LEFT)
+        if (!showGuide && event.type == SDL_EVENT_MOUSE_BUTTON_DOWN && event.button.button == SDL_BUTTON_LEFT)
         {
             const auto [mx, my] = Input::GetMousePosition();
             const int totalLb = static_cast<int>(m_seasonLbEntries.size());
             for (int s = 0; s < 8 && (m_seasonLbScroll + s) < totalLb; ++s)
             {
                 const float ry = 0.262f + static_cast<float>(s) * 0.064f;
-                if (mx >= 0.580f && mx <= 0.940f && my >= ry && my <= ry + 0.056f)
+                const NormRect lbRow = MapVP(vp, { 0.580f, ry, 0.360f, 0.056f });
+                if (mx >= lbRow.x && mx <= lbRow.x + lbRow.width && my >= lbRow.y && my <= lbRow.y + lbRow.height)
                 {
                     const auto& row = m_seasonLbEntries[static_cast<std::size_t>(m_seasonLbScroll + s)];
                     if (!row.userId.empty() && m_profileModal)
@@ -2685,6 +3028,11 @@ void SceneArena::OnEvent(const SDL_Event& event)
     if (inputConsumed && (event.type == SDL_EVENT_KEY_DOWN || event.type == SDL_EVENT_TEXT_INPUT))
         return;
 
+    if (showGuide)
+    {
+        if (m_btnGuideReconnect && m_btnGuideReconnect->HandleEvent(event)) return;
+        if (m_btnGuideSoloGhost && m_btnGuideSoloGhost->HandleEvent(event)) return;
+    }
     if (m_btnBack         && m_btnBack->HandleEvent(event))         return;
     if (m_btnJoinSelected && m_btnJoinSelected->HandleEvent(event)) return;
     if (m_btnRefreshLobby && m_btnRefreshLobby->HandleEvent(event)) return;
@@ -2697,11 +3045,12 @@ void SceneArena::OnEvent(const SDL_Event& event)
 
     const int totalRooms = static_cast<int>(m_rooms.size());
 
-    if (event.type == SDL_EVENT_MOUSE_WHEEL && totalRooms > 0)
+    if (!showGuide && event.type == SDL_EVENT_MOUSE_WHEEL && totalRooms > 0)
     {
         const auto [mx, my] = Input::GetMousePosition();
-        if (mx >= LOBBY_LEFT_PANEL.x && mx <= LOBBY_LEFT_PANEL.x + LOBBY_LEFT_PANEL.width &&
-            my >= LOBBY_LEFT_PANEL.y && my <= LOBBY_LEFT_PANEL.y + LOBBY_LEFT_PANEL.height)
+        const NormRect leftBounds = MapVP(vp, LOBBY_LEFT_PANEL);
+        if (mx >= leftBounds.x && mx <= leftBounds.x + leftBounds.width &&
+            my >= leftBounds.y && my <= leftBounds.y + leftBounds.height)
         {
             const int delta = (event.wheel.y > 0.0f) ? -1 : ((event.wheel.y < 0.0f) ? 1 : 0);
             if (delta != 0)
@@ -2717,16 +3066,19 @@ void SceneArena::OnEvent(const SDL_Event& event)
         }
     }
 
-    if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN && event.button.button == SDL_BUTTON_LEFT && totalRooms > 0)
+    if (!showGuide && event.type == SDL_EVENT_MOUSE_BUTTON_DOWN && event.button.button == SDL_BUTTON_LEFT && totalRooms > 0)
     {
         const auto [mx, my] = Input::GetMousePosition();
-        if (mx >= ROOM_ROW_X && mx <= ROOM_ROW_X + ROOM_ROW_W)
+        const float rowLeft  = MapVPX(vp, ROOM_ROW_X);
+        const float rowRight = MapVPX(vp, ROOM_ROW_X + ROOM_ROW_W);
+        if (mx >= rowLeft && mx <= rowRight)
         {
             const int scrollOffset = ComputeRoomScrollOffset(m_selectedRoomRow, totalRooms);
             for (int slot = 0; slot < VISIBLE_ROOM_ROWS && (scrollOffset + slot) < totalRooms; ++slot)
             {
-                const float rowY = ROOM_ROW_Y0 + static_cast<float>(slot) * ROOM_ROW_STRIDE;
-                if (my >= rowY && my < rowY + ROOM_ROW_H)
+                const float rowTop = MapVPY(vp, ROOM_ROW_Y0 + static_cast<float>(slot) * ROOM_ROW_STRIDE);
+                const float rowBot = rowTop + MapVPH(vp, ROOM_ROW_H);
+                if (my >= rowTop && my < rowBot)
                 {
                     const int idx = scrollOffset + slot;
                     const bool wasSelected = (idx == m_selectedRoomRow);

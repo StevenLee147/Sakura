@@ -58,30 +58,6 @@ int GradeIndex(sakura::game::Grade grade)
     }
 }
 
-std::string TruncateUtf8(std::string_view text, std::size_t maxCodepoints)
-{
-    if (text.empty() || maxCodepoints == 0)
-        return {};
-
-    std::size_t cpCount = 0;
-    std::size_t cutByte = text.size();
-    for (std::size_t i = 0; i < text.size(); ++i)
-    {
-        const unsigned char byte = static_cast<unsigned char>(text[i]);
-        if ((byte & 0xC0u) != 0x80u)
-        {
-            if (cpCount == maxCodepoints)
-            {
-                cutByte = i;
-                break;
-            }
-            ++cpCount;
-        }
-    }
-    if (cutByte == text.size())
-        return std::string(text);
-    return std::string(text.substr(0, cutByte)) + "…";
-}
 } // namespace
 
 SceneStats::SceneStats(SceneManager& mgr)
@@ -379,21 +355,27 @@ void SceneStats::OnRender(sakura::core::Renderer& renderer)
             renderer, sakura::ui::IconId::StarFilled,
             { 0.065f, 0.204f + (rtLineH - rtIconH) * 0.5f, rtIconW, rtIconH },
             palette.accent);
+        std::ostringstream ppSS;
+        ppSS << std::fixed << std::setprecision(2) << m_stats.totalPP << " PP";
+        const std::string ppText = ppSS.str();
+        const float ppWidth      = renderer.MeasureTextWidth(m_fontTitle, ppText, 0.027f);
+        const float ppSubWidth   = renderer.MeasureTextWidth(m_fontSmall, "综合表现 PP", 0.015f);
+
         const float rtTextX = 0.065f + rtIconW + 0.006f;
-        sakura::ui::VisualStyle::DrawTextFit(
+        const float rtMaxW  = std::max(0.05f, (0.455f - ppWidth - 0.012f) - rtTextX);
+        sakura::ui::VisualStyle::DrawTextEllipsis(
             renderer, m_fontTitle, ratingText,
-            rtTextX, 0.204f, rtFontSz, std::max(0.06f, 0.317f - rtTextX), palette.accent);
+            rtTextX, 0.204f, rtFontSz, rtMaxW, palette.accent);
 
         const std::string b30R10Text = "B30 "
             + sakura::game::PPCalculator::FormatRating(m_ratingSummary.b30Avg)
             + " / R10 "
             + sakura::game::PPCalculator::FormatRating(m_ratingSummary.r10Avg);
-        renderer.DrawText(m_fontSmall, b30R10Text,
-            0.065f, 0.248f, 0.0165f, palette.primary, sakura::core::TextAlign::Left);
+        const float b30MaxW = std::max(0.06f, (0.455f - ppSubWidth - 0.012f) - 0.065f);
+        sakura::ui::VisualStyle::DrawTextEllipsis(renderer, m_fontSmall, b30R10Text,
+            0.065f, 0.248f, 0.0165f, b30MaxW, palette.primary, sakura::core::TextAlign::Left);
 
-        std::ostringstream ppSS;
-        ppSS << std::fixed << std::setprecision(2) << m_stats.totalPP << " PP";
-        renderer.DrawText(m_fontTitle, ppSS.str(),
+        renderer.DrawText(m_fontTitle, ppText,
             0.455f, 0.206f, 0.027f, palette.text, sakura::core::TextAlign::Right);
         renderer.DrawText(m_fontSmall, "综合表现 PP",
             0.455f, 0.248f, 0.015f, palette.textDim, sakura::core::TextAlign::Right);
@@ -416,10 +398,10 @@ void SceneStats::OnRender(sakura::core::Renderer& renderer)
         const float tileY = 0.292f + static_cast<float>(row) * 0.066f;
         renderer.DrawRoundedGradientRect({ tileX, tileY, 0.126f, 0.056f }, 0.008f,
             { 24, 28, 48, 138 }, { 24, 28, 48, 138 }, { 16, 20, 36, 162 }, { 16, 20, 36, 162 });
-        renderer.DrawText(m_fontSmall, summaryRows[index].first,
-            tileX + 0.010f, tileY + 0.006f, 0.015f, palette.textDim, sakura::core::TextAlign::Left);
-        renderer.DrawText(m_fontBody, summaryRows[index].second,
-            tileX + 0.010f, tileY + 0.026f, 0.0205f, palette.text, sakura::core::TextAlign::Left);
+        sakura::ui::VisualStyle::DrawTextEllipsis(renderer, m_fontSmall, summaryRows[index].first,
+            tileX + 0.010f, tileY + 0.006f, 0.015f, 0.106f, palette.textDim, sakura::core::TextAlign::Left);
+        sakura::ui::VisualStyle::DrawTextEllipsis(renderer, m_fontBody, summaryRows[index].second,
+            tileX + 0.010f, tileY + 0.026f, 0.0205f, 0.106f, palette.text, sakura::core::TextAlign::Left);
     }
 
     // ── 卡片 2：评级勋章分布 ─────────────────────────────────────────────────
@@ -551,22 +533,32 @@ void SceneStats::OnRender(sakura::core::Renderer& renderer)
             : ((index == 1) ? sakura::core::Color{ 215, 224, 242, 240 }
             : ((index == 2) ? sakura::core::Color{ 232, 176, 138, 240 } : palette.textDim));
 
-        renderer.DrawText(m_fontSmall, "#" + std::to_string(index + 1),
+        const std::string rankTag = "#" + std::to_string(index + 1);
+        const float rankTagW      = renderer.MeasureTextWidth(m_fontSmall, rankTag, 0.0165f);
+        renderer.DrawText(m_fontSmall, rankTag,
             0.528f, rowY + 0.002f, 0.0165f, rankCol, sakura::core::TextAlign::Left);
-
-        const std::string titleWithDiff = play.result.chartTitle + " [" + play.result.difficulty + "]";
-        sakura::ui::VisualStyle::DrawTextFit(renderer, m_fontSmall, titleWithDiff,
-            0.566f, rowY + 0.002f, 0.0165f, 0.220f, index == 0 ? palette.accent : palette.text);
-
-        std::ostringstream accSS;
-        accSS << std::fixed << std::setprecision(2) << play.result.accuracy << "%";
-        renderer.DrawText(m_fontSmall, accSS.str(),
-            0.848f, rowY + 0.002f, 0.016f, palette.textDim, sakura::core::TextAlign::Right);
 
         std::ostringstream ppRowSS;
         ppRowSS << std::fixed << std::setprecision(1) << play.pp << " PP";
-        renderer.DrawText(m_fontSmall, ppRowSS.str(),
+        const std::string ppRowStr = ppRowSS.str();
+        const float ppRowW         = renderer.MeasureTextWidth(m_fontSmall, ppRowStr, 0.0165f);
+        renderer.DrawText(m_fontSmall, ppRowStr,
             0.932f, rowY + 0.002f, 0.0165f, rankCol, sakura::core::TextAlign::Right);
+
+        std::ostringstream accSS;
+        accSS << std::fixed << std::setprecision(2) << play.result.accuracy << "%";
+        const std::string accStr = accSS.str();
+        const float accRightX    = std::min(0.848f, 0.932f - ppRowW - 0.012f);
+        const float accW         = renderer.MeasureTextWidth(m_fontSmall, accStr, 0.016f);
+        renderer.DrawText(m_fontSmall, accStr,
+            accRightX, rowY + 0.002f, 0.016f, palette.textDim, sakura::core::TextAlign::Right);
+
+        const std::string songName      = play.result.chartTitle.empty() ? play.result.chartId : play.result.chartTitle;
+        const std::string titleWithDiff = songName + " [" + play.result.difficulty + "]";
+        const float titleX              = std::max(0.566f, 0.528f + rankTagW + 0.008f);
+        const float titleMaxW           = std::max(0.05f, (accRightX - accW - 0.010f) - titleX);
+        sakura::ui::VisualStyle::DrawTextEllipsis(renderer, m_fontSmall, titleWithDiff,
+            titleX, rowY + 0.002f, 0.0165f, titleMaxW, index == 0 ? palette.accent : palette.text);
     }
 
     if (m_inputTitle) m_inputTitle->Render(renderer);
@@ -616,13 +608,13 @@ void SceneStats::OnRender(sakura::core::Renderer& renderer)
     {
         sakura::ui::VisualStyle::DrawScrim(renderer, 0.70f);
         sakura::ui::VisualStyle::DrawPanel(renderer, { 0.14f, 0.14f, 0.72f, 0.72f }, true, true);
-        renderer.DrawText(m_fontTitle,
+        sakura::ui::VisualStyle::DrawTextEllipsis(renderer, m_fontTitle,
             m_socialOverlayMode == 1 ? "全球 Sakura Rating 天梯 Top 100" : "我的宿命劲敌名录 · RIVALS",
-            0.18f, 0.174f, 0.029f, palette.accent);
+            0.18f, 0.176f, 0.028f, 0.268f, palette.accent);
         if (m_btnSwitchLadderTab) m_btnSwitchLadderTab->Render(renderer);
         if (m_btnCloseOverlay) { m_btnCloseOverlay->SetBounds(kCloseBtnAchievementsRect); m_btnCloseOverlay->Render(renderer); }
         sakura::ui::VisualStyle::DrawGildedDivider(renderer, 0.18f, 0.82f, 0.228f, 0.72f);
-        renderer.DrawText(m_fontSmall, m_socialStatus, 0.18f, 0.238f, 0.0155f, palette.textDim);
+        sakura::ui::VisualStyle::DrawTextEllipsis(renderer, m_fontSmall, m_socialStatus, 0.18f, 0.238f, 0.0155f, 0.64f, palette.textDim);
 
         const int totalRows = (m_socialOverlayMode == 1)
             ? static_cast<int>(m_ladderRows.size())
@@ -634,46 +626,56 @@ void SceneStats::OnRender(sakura::core::Renderer& renderer)
             renderer.DrawRoundedRect({ 0.18f, ry, 0.64f, 0.056f }, 0.008f, { 20, 25, 46, 205 }, true);
             if (m_socialOverlayMode == 1)
             {
-                const auto& r = m_ladderRows[static_cast<std::size_t>(idx)];
-                renderer.DrawText(m_fontBody, "#" + std::to_string(r.rank), 0.195f, ry + 0.015f, 0.020f,
+                const auto& r           = m_ladderRows[static_cast<std::size_t>(idx)];
+                const std::string rkStr = "#" + std::to_string(r.rank);
+                const float rkW         = renderer.MeasureTextWidth(m_fontBody, rkStr, 0.020f);
+                renderer.DrawText(m_fontBody, rkStr, 0.195f, ry + 0.015f, 0.020f,
                     r.rank == 1 ? palette.accent : palette.primary);
-                std::string label = r.username;
-                if (!r.danBadge.empty()) label = "[" + r.danBadge + "] " + label;
-                if (!r.featuredTitle.empty()) label += "  ·  " + r.featuredTitle;
-                if (r.isRival) label += "  [劲敌]";
-                sakura::ui::VisualStyle::DrawTextFit(renderer, m_fontBody, label, 0.255f, ry + 0.015f, 0.019f, 0.36f, palette.text);
+
                 const std::string rowRt = sakura::game::PPCalculator::FormatRating(r.sakuraRating);
                 const auto rtM          = renderer.MeasureText(m_fontTitle, rowRt, 0.020f);
                 const float rowLineH    = std::max(0.020f, rtM.height);
                 const float rowIconH    = 0.021f;
                 const float rowIconW    = rowIconH * invAspect;
+                const float iconLeftX   = 0.805f - rtM.width - rowIconW - 0.004f;
                 renderer.DrawText(m_fontTitle, rowRt,
                     0.805f, ry + 0.015f, 0.020f, palette.accent, sakura::core::TextAlign::Right);
                 sakura::ui::UIIcon::Draw(
                     renderer, r.rank <= 3 ? sakura::ui::IconId::Trophy : sakura::ui::IconId::StarFilled,
-                    { 0.805f - rtM.width - rowIconW - 0.004f, ry + 0.015f + (rowLineH - rowIconH) * 0.5f, rowIconW, rowIconH },
+                    { iconLeftX, ry + 0.015f + (rowLineH - rowIconH) * 0.5f, rowIconW, rowIconH },
                     palette.accent);
+
+                std::string label = r.username;
+                if (!r.danBadge.empty()) label = "[" + r.danBadge + "] " + label;
+                if (!r.featuredTitle.empty()) label += "  ·  " + r.featuredTitle;
+                if (r.isRival) label += "  [劲敌]";
+                const float labelX    = std::max(0.255f, 0.195f + rkW + 0.012f);
+                const float labelMaxW = std::max(0.06f, iconLeftX - labelX - 0.014f);
+                sakura::ui::VisualStyle::DrawTextEllipsis(renderer, m_fontBody, label, labelX, ry + 0.015f, 0.019f, labelMaxW, palette.text);
             }
             else
             {
                 const auto& rv = m_rivalRows[static_cast<std::size_t>(idx)];
                 const double diff = m_ratingSummary.sakuraRating - rv.sakuraRating;
                 std::ostringstream dss; dss << std::showpos << std::fixed << std::setprecision(2) << diff;
-                std::string label = rv.username + (rv.isMutual ? "  [宿命互关]" : "");
-                if (!rv.featuredTitle.empty()) label += "  ·  " + rv.featuredTitle;
-                sakura::ui::VisualStyle::DrawTextFit(renderer, m_fontBody, label, 0.195f, ry + 0.014f, 0.0195f, 0.38f, palette.text);
                 const sakura::core::Color rvCol = diff >= 0 ? sakura::core::Color{ 152, 236, 194, 255 } : palette.primary;
                 const std::string rvRt = sakura::game::PPCalculator::FormatRating(rv.sakuraRating) + " (" + dss.str() + ")";
                 const auto rvM         = renderer.MeasureText(m_fontBody, rvRt, 0.019f);
                 const float rvLineH    = std::max(0.019f, rvM.height);
                 const float rvIconH    = 0.020f;
                 const float rvIconW    = rvIconH * invAspect;
+                const float rvIconX    = 0.805f - rvM.width - rvIconW - 0.004f;
                 renderer.DrawText(m_fontBody, rvRt,
                     0.805f, ry + 0.015f, 0.019f, rvCol, sakura::core::TextAlign::Right);
                 sakura::ui::UIIcon::Draw(
                     renderer, sakura::ui::IconId::StarFilled,
-                    { 0.805f - rvM.width - rvIconW - 0.004f, ry + 0.015f + (rvLineH - rvIconH) * 0.5f, rvIconW, rvIconH },
+                    { rvIconX, ry + 0.015f + (rvLineH - rvIconH) * 0.5f, rvIconW, rvIconH },
                     rvCol);
+
+                std::string label = rv.username + (rv.isMutual ? "  [宿命互关]" : "");
+                if (!rv.featuredTitle.empty()) label += "  ·  " + rv.featuredTitle;
+                const float labelMaxW = std::max(0.06f, rvIconX - 0.195f - 0.014f);
+                sakura::ui::VisualStyle::DrawTextEllipsis(renderer, m_fontBody, label, 0.195f, ry + 0.014f, 0.0195f, labelMaxW, palette.text);
             }
         }
         if (m_socialOverlayMode == 1 && m_ladderMyRank.has_value())
@@ -900,9 +902,10 @@ void SceneStats::RenderB30MatrixContent(sakura::core::Renderer& renderer, bool e
             sakura::ui::IconId::DanCrest);
     }
 
-    sakura::ui::VisualStyle::DrawTextFit(
+    const float kpiGuardX = x0 + w * 0.47f;
+    sakura::ui::VisualStyle::DrawTextEllipsis(
         renderer, m_fontTitle, username,
-        textStartX, hdrY + hdrH * 0.34f, hdrH * 0.27f, 0.28f, palette.text);
+        textStartX, hdrY + hdrH * 0.34f, hdrH * 0.27f, std::max(0.08f, kpiGuardX - textStartX - 0.016f), palette.text);
 
     std::string ratingBanner = "Sakura Rating "
         + sakura::game::PPCalculator::FormatRating(m_ratingSummary.sakuraRating)
@@ -920,10 +923,11 @@ void SceneStats::RenderB30MatrixContent(sakura::core::Renderer& renderer, bool e
         renderer, sakura::ui::IconId::StarFilled,
         { textStartX, bannerY + (bannerLineH - bannerIconH) * 0.5f, bannerIconW, bannerIconH },
         palette.accent);
-    const float bannerAdv = bannerIconW + 0.005f;
-    sakura::ui::VisualStyle::DrawTextFit(
+    const float bannerAdv  = bannerIconW + 0.005f;
+    const float bannerMaxW = std::max(0.08f, kpiGuardX - (textStartX + bannerAdv) - 0.016f);
+    sakura::ui::VisualStyle::DrawTextEllipsis(
         renderer, m_fontBody, ratingBanner,
-        textStartX + bannerAdv, bannerY, bannerSz, std::max(0.08f, 0.38f - bannerAdv), palette.accent);
+        textStartX + bannerAdv, bannerY, bannerSz, bannerMaxW, palette.accent);
 
     // 右侧 6 项生涯核心指标矩阵 (3 列 × 2 行)
     std::ostringstream totalPpSS;
@@ -959,13 +963,16 @@ void SceneStats::RenderB30MatrixContent(sakura::core::Renderer& renderer, bool e
         renderer.DrawRoundedRectOutlineGradient(
             { kx, ky, kpiW, kpiH }, 0.007f,
             { 250, 216, 157, 86 }, { 148, 158, 204, 42 }, 0.001f);
-        renderer.DrawText(
-            m_fontSmall, kpis[i].first,
-            kx + 0.009f, ky + kpiH * 0.22f, kpiH * 0.40f, palette.textDim, sakura::core::TextAlign::Left);
+        const float valSz = kpiH * 0.48f;
+        const float valW  = renderer.MeasureTextWidth(m_fontTitle, kpis[i].second, valSz);
         renderer.DrawText(
             m_fontTitle, kpis[i].second,
-            kx + kpiW - 0.009f, ky + kpiH * 0.18f, kpiH * 0.48f,
+            kx + kpiW - 0.009f, ky + kpiH * 0.18f, valSz,
             i < 3 ? palette.accent : palette.text, sakura::core::TextAlign::Right);
+        const float lblMaxW = std::max(0.02f, (kx + kpiW - 0.009f - valW - 0.006f) - (kx + 0.009f));
+        sakura::ui::VisualStyle::DrawTextEllipsis(
+            renderer, m_fontSmall, kpis[i].first,
+            kx + 0.009f, ky + kpiH * 0.22f, kpiH * 0.40f, lblMaxW, palette.textDim);
     }
 
     sakura::ui::VisualStyle::DrawGildedDivider(
@@ -1014,56 +1021,65 @@ void SceneStats::RenderB30MatrixContent(sakura::core::Renderer& renderer, bool e
                 : (slot == 1 ? sakura::core::Color{ 222, 230, 246, 245 }
                 : (slot == 2 ? sakura::core::Color{ 236, 182, 144, 245 }
                 : (isTop10 ? palette.primary : palette.textDim)));
-            renderer.DrawText(
-                m_fontTitle, "#" + std::to_string(slot + 1),
-                tx + 0.008f, ty + tileH * 0.07f, tileH * 0.175f, rankCol, sakura::core::TextAlign::Left);
+            const float rtPillW = std::min(0.066f, tileW * 0.44f);
+            const float rtPillX = tx + tileW - 0.008f - rtPillW;
+            sakura::ui::VisualStyle::DrawTextEllipsis(
+                renderer, m_fontTitle, "#" + std::to_string(slot + 1),
+                tx + 0.008f, ty + tileH * 0.07f, tileH * 0.175f,
+                std::max(0.02f, rtPillX - (tx + 0.008f) - 0.005f), rankCol);
 
             const std::string rtText = "Rt " + sakura::game::PPCalculator::FormatRating(entry.rating);
             sakura::ui::VisualStyle::DrawBadgePill(
                 renderer,
-                { tx + tileW - 0.074f, ty + tileH * 0.06f, 0.066f, tileH * 0.22f },
+                { rtPillX, ty + tileH * 0.06f, rtPillW, tileH * 0.22f },
                 rtText, m_fontSmall, tileH * 0.125f,
                 isTop3 ? sakura::core::Color{ 68, 44, 76, 228 } : sakura::core::Color{ 28, 34, 58, 215 },
                 isTop3 ? palette.accent : palette.primary,
                 isTop3 ? palette.accent : palette.text);
 
-            // 曲名（UTF-8 安全截断 + 自适应宽度）
+            // 曲名（UTF-8 安全省略号防越界）
             const std::string rawTitle = res.chartTitle.empty() ? res.chartId : res.chartTitle;
-            const std::string displayTitle = TruncateUtf8(rawTitle, 22);
-            sakura::ui::VisualStyle::DrawTextFit(
-                renderer, m_fontBody, displayTitle,
-                tx + 0.008f, ty + tileH * 0.31f, tileH * 0.180f, tileW - 0.016f, palette.text);
+            sakura::ui::VisualStyle::DrawTextEllipsis(
+                renderer, m_fontBody, rawTitle,
+                tx + 0.008f, ty + tileH * 0.31f, tileH * 0.180f, std::max(0.04f, tileW - 0.016f), palette.text);
 
             // 难度徽标 + 评级彩色胶囊
+            const float gradePillW = 0.032f;
+            const float gradePillX = tx + tileW - 0.008f - gradePillW;
             const std::string diffBadge = sakura::game::FormatDifficultyBadge(
                 res.difficulty.empty() ? "Normal" : res.difficulty, res.difficultyLevel);
-            sakura::ui::VisualStyle::DrawTextFit(
+            sakura::ui::VisualStyle::DrawTextEllipsis(
                 renderer, m_fontSmall, diffBadge,
-                tx + 0.008f, ty + tileH * 0.55f, tileH * 0.140f, tileW - 0.052f, palette.primary);
+                tx + 0.008f, ty + tileH * 0.55f, tileH * 0.140f,
+                std::max(0.03f, gradePillX - (tx + 0.008f) - 0.006f), palette.primary);
 
             const int gIdx = GradeIndex(res.grade);
             const sakura::core::Color gradeCol = palette.gradeColors[gIdx];
             sakura::ui::VisualStyle::DrawBadgePill(
                 renderer,
-                { tx + tileW - 0.040f, ty + tileH * 0.52f, 0.032f, tileH * 0.21f },
+                { gradePillX, ty + tileH * 0.52f, gradePillW, tileH * 0.21f },
                 kGradeLabels[gIdx], m_fontSmall, tileH * 0.125f,
                 { static_cast<uint8_t>(gradeCol.r / 4), static_cast<uint8_t>(gradeCol.g / 4), static_cast<uint8_t>(gradeCol.b / 4), 220 },
                 gradeCol, gradeCol);
 
-            // 分数 + 准确率%
+            // 分数 + 准确率%（先测右侧准确率宽度，确保永不重叠）
+            std::ostringstream accSS;
+            accSS << std::fixed << std::setprecision(2) << res.accuracy << "%";
+            const std::string accStr = accSS.str();
+            const float accFontSz    = tileH * 0.148f;
+            const float accW         = renderer.MeasureTextWidth(m_fontSmall, accStr, accFontSz);
+            renderer.DrawText(
+                m_fontSmall, accStr,
+                tx + tileW - 0.008f, ty + tileH * 0.77f, accFontSz,
+                palette.accent, sakura::core::TextAlign::Right);
+
             std::string scoreLine = std::to_string(res.score);
             if (res.isAllPerfect) scoreLine += " · AP";
             else if (res.isFullCombo) scoreLine += " · FC";
-            sakura::ui::VisualStyle::DrawTextFit(
+            const float scoreMaxW = std::max(0.03f, (tx + tileW - 0.008f - accW - 0.006f) - (tx + 0.008f));
+            sakura::ui::VisualStyle::DrawTextEllipsis(
                 renderer, m_fontSmall, scoreLine,
-                tx + 0.008f, ty + tileH * 0.77f, tileH * 0.142f, tileW * 0.56f, palette.textDim);
-
-            std::ostringstream accSS;
-            accSS << std::fixed << std::setprecision(2) << res.accuracy << "%";
-            renderer.DrawText(
-                m_fontSmall, accSS.str(),
-                tx + tileW - 0.008f, ty + tileH * 0.77f, tileH * 0.148f,
-                palette.accent, sakura::core::TextAlign::Right);
+                tx + 0.008f, ty + tileH * 0.77f, tileH * 0.142f, scoreMaxW, palette.textDim);
         }
         else
         {

@@ -1,5 +1,6 @@
 #include "scene_select.h"
 #include "scene_menu.h"
+#include "scene_arena.h"
 #include "scene_course.h"
 #include "scene_market.h"
 #include "scene_game.h"
@@ -40,7 +41,7 @@ using namespace sakura::core;
 using namespace sakura::ui;
 using namespace sakura::game;
 namespace {
-constexpr float kSongRowHeight = 0.084f;
+constexpr float kSongRowHeight = 0.088f;
 constexpr float kSongRowGap    = 0.010f;
 constexpr float kSongRowStep   = kSongRowHeight + kSongRowGap;
 
@@ -51,6 +52,15 @@ constexpr float kLbRowStep     = kLbRowHeight + kLbRowGap;
 constexpr float kReplayRowHeight = 0.042f;
 constexpr float kReplayRowGap    = 0.006f;
 constexpr float kReplayRowStep   = kReplayRowHeight + kReplayRowGap;
+
+constexpr std::pair<float, float> kLevelPresets[5] = {
+    { 1.0f, 15.0f }, { 1.0f, 6.5f }, { 7.0f, 10.0f }, { 10.5f, 13.0f }, { 13.0f, 15.0f }
+};
+constexpr const char* kLampLabels[5]     = { "灯态:全", "未游玩", "CLR+", "FC+", "AP" };
+constexpr const char* kRightTabLabels[3] = { "曲目详情", "排行天梯", "练习与回放" };
+constexpr const char* kLbScopeLabels[3]  = { "本地记录", "全球天梯", "劲敌对决" };
+constexpr const char* kPlayModeLabels[3] = { "常规", "练习", "自动演示" };
+constexpr const char* kPresetColNames[3] = { "热身曲单", "右手特训", "高难冲分" };
 
 std::string Number(float v, int precision = 1) {
     std::ostringstream s;
@@ -150,6 +160,24 @@ constexpr NormRect SubNorm(const NormRect& p, float rx, float ry, float rw, floa
 
 bool HitNormRect(const NormRect& r, float px, float py) noexcept {
     return px >= r.x && px <= r.x + r.width && py >= r.y && py <= r.y + r.height;
+}
+
+constexpr NormRect SongCardStarRect(const NormRect& cardRect) noexcept {
+    constexpr float kStarW = 0.025f;
+    constexpr float kStarH = 0.028f;
+    return {
+        cardRect.x + cardRect.width - kStarW - 0.008f,
+        cardRect.y + (cardRect.height - kStarH) * 0.5f,
+        kStarW,
+        kStarH
+    };
+}
+
+constexpr NormRect SecondaryDockSlotRect(const LayoutRect& dock, int slot) noexcept {
+    constexpr float kGapRx  = 0.012f;
+    constexpr float kPillRw = (1.0f - 5.0f * kGapRx) / 6.0f;
+    const float rx = static_cast<float>(slot) * (kPillRw + kGapRx);
+    return SubRect(dock, rx, 0.04f, kPillRw, 0.92f);
 }
 
 std::pair<int, int> QueryWindowDimensions() noexcept {
@@ -385,7 +413,7 @@ std::unique_ptr<Button> SceneSelect::Button(NormRect rect, const std::string& la
 }
 
 NormRect SceneSelect::SongListViewport() const noexcept {
-    return SubRect(m_layout.songListPanel, 0.018f, 0.016f, 0.964f, 0.908f);
+    return SubRect(m_layout.songListPanel, 0.018f, 0.056f, 0.964f, 0.892f);
 }
 
 NormRect SceneSelect::LeaderboardViewport() const noexcept {
@@ -445,12 +473,14 @@ void SceneSelect::ApplyLayout(int screenW, int screenH) {
     m_layoutH = sh;
     m_layout  = ComputeSelectScreenLayout(sw, sh);
 
-    const auto& fb = m_layout.filterBar;
+    const auto& sr = m_layout.sourceRow;
+    const auto& qr = m_layout.searchRow;
     const auto& sl = m_layout.songListPanel;
     const auto& tc = m_layout.rightTabContent;
+    const NormRect chipBar = SubRect(sl, 0.018f, 0.010f, 0.964f, 0.036f);
 
     if (m_search) {
-        m_search->SetBounds(SubRect(fb, 0.008f, 0.08f, 0.214f, 0.84f));
+        m_search->SetBounds(SubRect(qr, 0.000f, 0.03f, 0.612f, 0.94f));
     }
     if (m_startInput) {
         m_startInput->SetBounds(SubRect(tc, 0.135f, 0.504f, 0.220f, 0.102f));
@@ -459,29 +489,36 @@ void SceneSelect::ApplyLayout(int screenW, int screenH) {
         m_endInput->SetBounds(SubRect(tc, 0.505f, 0.504f, 0.220f, 0.102f));
     }
 
-    if (m_buttons.size() >= 13) {
-        m_buttons[0]->SetBounds(SubRect(fb, 0.228f, 0.08f, 0.088f, 0.84f)); // 曲单/收藏夹
-        m_buttons[1]->SetBounds(SubRect(fb, 0.322f, 0.08f, 0.060f, 0.84f)); // +曲单
-        m_buttons[2]->SetBounds(SubRect(fb, 0.388f, 0.08f, 0.060f, 0.84f)); // 入单
-        m_buttons[3]->SetBounds(SubRect(fb, 0.454f, 0.08f, 0.092f, 0.84f)); // 定数区间
-        m_buttons[4]->SetBounds(SubRect(fb, 0.552f, 0.08f, 0.072f, 0.84f)); // 通关灯
-        m_buttons[5]->SetBounds(SubRect(fb, 0.630f, 0.08f, 0.072f, 0.84f)); // 排序
-        m_buttons[6]->SetBounds(SubRect(fb, 0.708f, 0.08f, 0.078f, 0.84f)); // 随机 F2
-        m_buttons[7]->SetBounds(SubRect(fb, 0.792f, 0.08f, 0.082f, 0.84f)); // 今日课题
-        m_buttons[8]->SetBounds(SubRect(fb, 0.880f, 0.08f, 0.054f, 0.84f)); // 导入
-        m_buttons[9]->SetBounds(SubRect(fb, 0.940f, 0.08f, 0.052f, 0.84f)); // 道场
+    if (m_buttons.size() >= 12) {
+        // Row 1: Source segmented capsules + Collection selector
+        m_buttons[0]->SetBounds(SubRect(sr, 0.000f, 0.03f, 0.145f, 0.94f)); // 全部
+        m_buttons[1]->SetBounds(SubRect(sr, 0.153f, 0.03f, 0.195f, 0.94f)); // 官方曲库
+        m_buttons[2]->SetBounds(SubRect(sr, 0.356f, 0.03f, 0.195f, 0.94f)); // 社区导入
+        m_buttons[3]->SetBounds(SubRect(sr, 0.559f, 0.03f, 0.205f, 0.94f)); // 在线市场 ↗
+        m_buttons[4]->SetBounds(SubRect(sr, 0.772f, 0.03f, 0.228f, 0.94f)); // 曲单: 全部 ▼
 
-        // Song list panel footer quick navigation pills
-        m_buttons[10]->SetBounds(SubRect(sl, 0.632f, 0.936f, 0.112f, 0.048f)); // 市场
-        m_buttons[11]->SetBounds(SubRect(sl, 0.752f, 0.936f, 0.112f, 0.048f)); // 新建
-        m_buttons[12]->SetBounds(SubRect(sl, 0.872f, 0.936f, 0.110f, 0.048f)); // 设置
+        // Row 2: Sort capsule + Random Roulette dice button
+        m_buttons[5]->SetBounds(SubRect(qr, 0.624f, 0.03f, 0.206f, 0.94f)); // 排序
+        m_buttons[6]->SetBounds(SubRect(qr, 0.840f, 0.03f, 0.160f, 0.94f)); // 随机 F2
+
+        // Song list top lightweight chip strip
+        m_buttons[7]->SetBounds(SubNorm(chipBar, 0.000f, 0.0f, 0.220f, 1.0f));  // 定数区间
+        m_buttons[8]->SetBounds(SubNorm(chipBar, 0.230f, 0.0f, 0.195f, 1.0f));  // 通关灯
+        m_buttons[9]->SetBounds(SubNorm(chipBar, 0.435f, 0.0f, 0.175f, 1.0f));  // +曲单
+        m_buttons[10]->SetBounds(SubNorm(chipBar, 0.620f, 0.0f, 0.200f, 1.0f)); // 今日课题
+        m_buttons[11]->SetBounds(SubNorm(chipBar, 0.830f, 0.0f, 0.170f, 1.0f)); // 制谱向导
     }
 
+    if (m_dockButtons.size() >= 5) {
+        for (int s = 0; s < 5; ++s) {
+            m_dockButtons[static_cast<size_t>(s)]->SetBounds(SecondaryDockSlotRect(m_layout.secondaryDock, s));
+        }
+    }
     if (m_modsButton) {
-        m_modsButton->SetBounds(SubRect(m_layout.startButtonArea, 0.0f, 0.06f, 0.395f, 0.88f));
+        m_modsButton->SetBounds(SecondaryDockSlotRect(m_layout.secondaryDock, 5));
     }
     if (m_startButton) {
-        m_startButton->SetBounds(SubRect(m_layout.startButtonArea, 0.415f, 0.06f, 0.585f, 0.88f));
+        m_startButton->SetBounds(ToNorm(m_layout.heroStartButton));
     }
     if (m_modDrawerOpen) {
         BuildModDrawerControls();
@@ -494,26 +531,60 @@ void SceneSelect::ApplyLayout(int screenW, int screenH) {
 }
 
 void SceneSelect::RefreshFilterButtons() {
-    if (m_buttons.size() < 10) return;
+    if (m_buttons.size() < 12) return;
+
+    for (int src = 0; src < 3; ++src) {
+        VisualStyle::ApplyButton(m_buttons[static_cast<size_t>(src)].get(),
+                                 m_sourceFilter == src ? ButtonVariant::Primary : ButtonVariant::Secondary);
+    }
 
     if (m_collectionFilter == 0) {
-        m_buttons[0]->SetText("曲单:全部");
-        m_buttons[0]->SetIcon(IconId::None);
-        m_buttons[0]->SetFontSize(0.0155f);
+        m_buttons[4]->SetText("曲单:全部 ▼");
+        m_buttons[4]->SetIcon(IconId::None);
+        m_buttons[4]->SetFontSize(0.0138f);
     } else if (m_collectionFilter == 1) {
-        m_buttons[0]->SetText("收藏夹");
-        m_buttons[0]->SetIcon(IconId::StarFilled);
-        m_buttons[0]->SetFontSize(0.0155f);
+        m_buttons[4]->SetText("收藏夹 ▼");
+        m_buttons[4]->SetIcon(IconId::StarFilled, 0.42f);
+        m_buttons[4]->SetFontSize(0.0138f);
     } else {
-        m_buttons[0]->SetText(m_collections[static_cast<size_t>(m_collectionFilter - 2)].name);
-        m_buttons[0]->SetIcon(IconId::None);
-        m_buttons[0]->SetFontSize(0.0145f);
+        m_buttons[4]->SetText(m_collections[static_cast<size_t>(m_collectionFilter - 2)].name + " ▼");
+        m_buttons[4]->SetIcon(IconId::Folder, 0.42f);
+        m_buttons[4]->SetFontSize(0.0132f);
     }
-    VisualStyle::ApplyButton(m_buttons[0].get(),
+    VisualStyle::ApplyButton(m_buttons[4].get(),
                              m_collectionFilter > 0 ? ButtonVariant::Primary : ButtonVariant::Secondary);
 
+    m_buttons[5]->SetText(m_sort == 0 ? "排序:曲名" : (m_sort == 1 ? "排序:BPM" : "排序:定数"));
+    m_buttons[5]->SetIcon(IconId::Sort, 0.42f);
+    VisualStyle::ApplyButton(m_buttons[5].get(), m_sort != 0 ? ButtonVariant::Primary : ButtonVariant::Secondary);
+
+    const bool fullRange = (m_filterMinLevel <= 1.01f && m_filterMaxLevel >= 14.99f);
+    m_buttons[7]->SetText(fullRange
+        ? std::string("全定数")
+        : ("Lv." + FormatDifficultyLevel(m_filterMinLevel) + "~" + FormatDifficultyLevel(m_filterMaxLevel)));
+    m_buttons[7]->SetIcon(IconId::Filter, 0.42f);
+    VisualStyle::ApplyButton(m_buttons[7].get(), !fullRange ? ButtonVariant::Primary : ButtonVariant::Secondary);
+
+    m_buttons[8]->SetText(kLampLabels[static_cast<int>(m_lampFilter)]);
+    m_buttons[8]->SetIcon(m_lampFilter == SelectLampFilter::AllPerfectOnly ? IconId::Sparkle : IconId::None, 0.42f);
+    VisualStyle::ApplyButton(m_buttons[8].get(),
+                             m_lampFilter != SelectLampFilter::All ? ButtonVariant::Accent : ButtonVariant::Secondary);
+
+    RefreshDockButtons();
+}
+
+void SceneSelect::RefreshDockButtons() {
+    if (m_dockButtons.size() < 5) return;
+
+    const bool hasSel = (m_selected >= 0 && m_selected < static_cast<int>(m_charts.size()));
+    const bool isFav  = hasSel && m_favorites.contains(m_charts[m_selected].id);
+    m_dockButtons[0]->SetEnabled(hasSel);
+    m_dockButtons[0]->SetText(isFav ? "已收藏" : "收藏");
+    m_dockButtons[0]->SetIcon(isFav ? IconId::StarFilled : IconId::StarOutline, 0.44f);
+    VisualStyle::ApplyButton(m_dockButtons[0].get(), isFav ? ButtonVariant::Accent : ButtonVariant::Secondary);
+
     bool inTargetCol = false;
-    if (m_selected >= 0 && m_selected < static_cast<int>(m_charts.size()) && !m_collections.empty()) {
+    if (hasSel && !m_collections.empty()) {
         int targetIdx = 0;
         if (m_collectionFilter >= 2 && m_collectionFilter - 2 < static_cast<int>(m_collections.size()))
             targetIdx = m_collectionFilter - 2;
@@ -522,24 +593,10 @@ void SceneSelect::RefreshFilterButtons() {
         inTargetCol = CollectionManager::ContainsChart(
             m_collections[static_cast<size_t>(targetIdx)], m_charts[m_selected].id);
     }
-    m_buttons[2]->SetText(inTargetCol ? "已入单" : "入单");
-    m_buttons[2]->SetEnabled(m_selected >= 0);
-    VisualStyle::ApplyButton(m_buttons[2].get(), inTargetCol ? ButtonVariant::Primary : ButtonVariant::Secondary);
-
-    const bool fullRange = (m_filterMinLevel <= 1.01f && m_filterMaxLevel >= 14.99f);
-    m_buttons[3]->SetText(fullRange
-        ? std::string("全定数")
-        : ("Lv." + FormatDifficultyLevel(m_filterMinLevel) + "~" + FormatDifficultyLevel(m_filterMaxLevel)));
-    VisualStyle::ApplyButton(m_buttons[3].get(), !fullRange ? ButtonVariant::Primary : ButtonVariant::Secondary);
-
-    static constexpr const char* kLampLabels[5] = { "通关灯", "未游", "CLR+", "FC+", "AP" };
-    m_buttons[4]->SetText(kLampLabels[static_cast<int>(m_lampFilter)]);
-    m_buttons[4]->SetIcon(m_lampFilter == SelectLampFilter::AllPerfectOnly ? IconId::Sparkle : IconId::None);
-    VisualStyle::ApplyButton(m_buttons[4].get(),
-                             m_lampFilter != SelectLampFilter::All ? ButtonVariant::Accent : ButtonVariant::Secondary);
-
-    m_buttons[5]->SetText(m_sort == 0 ? "排序:曲名" : (m_sort == 1 ? "排序:BPM" : "排序:定数"));
-    VisualStyle::ApplyButton(m_buttons[5].get(), m_sort != 0 ? ButtonVariant::Primary : ButtonVariant::Secondary);
+    m_dockButtons[1]->SetEnabled(hasSel);
+    m_dockButtons[1]->SetText(inTargetCol ? "已入单" : "加曲单");
+    m_dockButtons[1]->SetIcon(inTargetCol ? IconId::Check : IconId::Folder, 0.44f);
+    VisualStyle::ApplyButton(m_dockButtons[1].get(), inTargetCol ? ButtonVariant::Primary : ButtonVariant::Secondary);
 }
 
 bool SceneSelect::IsFixedLaneModContext() const noexcept {
@@ -577,26 +634,17 @@ void SceneSelect::SyncModFlags(bool persistToConfig) {
 void SceneSelect::RefreshModsButtonLabel() {
     if (!m_modsButton) return;
     if (m_options.modFlags == 0u) {
-        m_modsButton->SetText("模组 Mods [F4]");
-        m_modsButton->SetIcon(IconId::Controls);
-        m_modsButton->SetFontSize(0.0158f);
+        m_modsButton->SetText("模组");
+        m_modsButton->SetIcon(IconId::Controls, 0.44f);
+        m_modsButton->SetFontSize(0.0138f);
         VisualStyle::ApplyButton(m_modsButton.get(),
                                  m_modDrawerOpen ? ButtonVariant::Primary : ButtonVariant::Secondary);
         return;
     }
     const std::string badge = SafeFormatModBadge(m_options.modFlags, "+");
-    const bool assisted     = (m_options.mode != PlayMode::Standard);
-    const float effRate     = (m_options.mode == PlayMode::Standard) ? 1.0f : m_options.rate;
-    const auto elig         = QueryModEligibility(m_options.modFlags, effRate, assisted, false);
-    std::string rankTag     = " · Ranked";
-    if (!IsRankedEligibleVal(elig)) {
-        rankTag = " · 练习";
-    } else if (HasRandomBadgeVal(elig) || HasMod(m_options.modFlags, ModFlags::Random)) {
-        rankTag = " · Ranked[RD]";
-    }
-    m_modsButton->SetText("Mods: " + badge + rankTag);
-    m_modsButton->SetIcon(IconId::Sparkle);
-    m_modsButton->SetFontSize(0.0142f);
+    m_modsButton->SetText(badge);
+    m_modsButton->SetIcon(IconId::Sparkle, 0.44f);
+    m_modsButton->SetFontSize(0.0132f);
     VisualStyle::ApplyButton(m_modsButton.get(), ButtonVariant::Accent);
 }
 
@@ -813,22 +861,54 @@ void SceneSelect::BuildModDrawerControls() {
 
 void SceneSelect::RefreshStartButtonLabel() {
     RefreshModsButtonLabel();
+    RefreshDockButtons();
     if (!m_startButton) return;
-    m_startButton->SetIcon(IconId::Play);
+    m_startButton->SetIcon(IconId::Play, 0.48f);
+    m_startButton->SetCornerRadius(0.012f);
     m_startButton->SetEnabled(m_selected >= 0);
+
+    const bool asDaily  = (m_options.mode == PlayMode::Standard && m_playAsDaily && IsSelectedMatchingDaily());
+    const bool asSeason = m_options.isSeasonMatch;
+
+    ButtonColors heroColors;
+    if (asDaily) {
+        heroColors.normal   = { 156, 98, 42, 242 };
+        heroColors.hover    = { 184, 122, 54, 250 };
+        heroColors.pressed  = { 126, 78, 32, 245 };
+        heroColors.disabled = { 54, 48, 62, 140 };
+        heroColors.text     = { 255, 248, 232, 255 };
+        heroColors.border   = { 255, 226, 152, 235 };
+    } else if (asSeason) {
+        heroColors.normal   = { 44, 108, 148, 242 };
+        heroColors.hover    = { 58, 134, 178, 250 };
+        heroColors.pressed  = { 34, 86, 122, 245 };
+        heroColors.disabled = { 48, 54, 68, 140 };
+        heroColors.text     = { 244, 252, 255, 255 };
+        heroColors.border   = { 156, 238, 255, 235 };
+    } else {
+        heroColors.normal   = { 182, 64, 114, 244 };
+        heroColors.hover    = { 212, 82, 134, 252 };
+        heroColors.pressed  = { 148, 48, 92, 246 };
+        heroColors.disabled = { 58, 48, 68, 140 };
+        heroColors.text     = { 255, 246, 250, 255 };
+        heroColors.border   = { 252, 218, 158, 238 };
+    }
+    m_startButton->SetColors(heroColors);
+
     if (m_selected < 0) {
-        m_startButton->SetText("开始演奏");
+        m_startButton->SetText("开始演奏  ENTER");
         return;
     }
-    const bool asDaily = (m_options.mode == PlayMode::Standard && m_playAsDaily && IsSelectedMatchingDaily());
     if (asDaily) {
-        m_startButton->SetText("开始今日课题挑战");
+        m_startButton->SetText("开始今日课题挑战  ENTER");
+    } else if (asSeason) {
+        m_startButton->SetText("开始赛季排位对决  ENTER");
     } else if (m_options.mode == PlayMode::Practice) {
-        m_startButton->SetText("开始区间练习 (" + Number(m_options.rate, 2) + "x)");
+        m_startButton->SetText("开始区间练习 (" + Number(m_options.rate, 2) + "x)  ENTER");
     } else if (m_options.mode == PlayMode::AutoPlay) {
-        m_startButton->SetText("开始自动演示 (" + Number(m_options.rate, 2) + "x)");
+        m_startButton->SetText("开始自动演示 (" + Number(m_options.rate, 2) + "x)  ENTER");
     } else {
-        m_startButton->SetText("开始演奏");
+        m_startButton->SetText("开始演奏  ENTER");
     }
 }
 
@@ -1006,20 +1086,23 @@ void SceneSelect::OnEnter() {
         : 0u;
     m_buttons.clear();
     m_detailButtons.clear();
+    m_dockButtons.clear();
 
     const auto [initW, initH] = QueryWindowDimensions();
     m_layoutW = initW;
     m_layoutH = initH;
     m_layout  = ComputeSelectScreenLayout(initW, initH);
 
-    const auto& fb = m_layout.filterBar;
+    const auto& sr = m_layout.sourceRow;
+    const auto& qr = m_layout.searchRow;
     const auto& sl = m_layout.songListPanel;
     const auto& tc = m_layout.rightTabContent;
+    const NormRect chipBar = SubRect(sl, 0.018f, 0.010f, 0.964f, 0.036f);
 
-    m_search = std::make_unique<TextInput>(SubRect(fb, 0.008f, 0.08f, 0.214f, 0.84f), m_font, 0.0175f);
+    m_search = std::make_unique<TextInput>(SubRect(qr, 0.000f, 0.03f, 0.612f, 0.94f), m_font, 0.0160f);
     m_search->SetLeadingIcon(IconId::Search);
     m_search->SetPlaceholder("搜索曲名/曲师/标签 (Ctrl+F)");
-    m_search->SetOnChange([this](const std::string&) { Filter(); PersistSelectContext(false); });
+    m_search->SetOnChange([=, this](const std::string&) { Filter(); PersistSelectContext(false); });
 
     m_startInput = std::make_unique<TextInput>(SubRect(tc, 0.135f, 0.504f, 0.220f, 0.102f), m_font, 0.019f, 8);
     m_endInput   = std::make_unique<TextInput>(SubRect(tc, 0.505f, 0.504f, 0.220f, 0.102f), m_font, 0.019f, 8);
@@ -1027,14 +1110,14 @@ void SceneSelect::OnEnter() {
     m_endInput->SetText("0");
     m_startInput->SetVisible(false);
     m_endInput->SetVisible(false);
-    m_startInput->SetOnChange([this](const std::string&) {
+    m_startInput->SetOnChange([=, this](const std::string&) {
         if (m_options.mode == PlayMode::Standard) {
             m_options.mode = PlayMode::Practice;
             RefreshStartButtonLabel();
             m_rebuild = true;
         }
     });
-    m_endInput->SetOnChange([this](const std::string&) {
+    m_endInput->SetOnChange([=, this](const std::string&) {
         if (m_options.mode == PlayMode::Standard) {
             m_options.mode = PlayMode::Practice;
             RefreshStartButtonLabel();
@@ -1046,88 +1129,130 @@ void SceneSelect::OnEnter() {
     m_leaderboardScrollPanel = CreateScrollPanel(LeaderboardViewport());
     m_replayScrollPanel      = CreateScrollPanel(ReplayListViewport());
 
-    // Unified Top Filter Pill Bar (indices 0..9)
-    m_buttons.push_back(Button(SubRect(fb, 0.228f, 0.08f, 0.088f, 0.84f), "曲单:全部", [this] {
+    // Row 1: Source Segmented Capsule Bar (indices 0..4)
+    m_buttons.push_back(Button(SubRect(sr, 0.000f, 0.03f, 0.145f, 0.94f), "全部", [=, this] {
+        m_sourceFilter = 0;
+        Filter();
+    }, true, 0.0142f));
+
+    m_buttons.push_back(Button(SubRect(sr, 0.153f, 0.03f, 0.195f, 0.94f), "官方曲库", [=, this] {
+        m_sourceFilter = 1;
+        Filter();
+    }, false, 0.0140f));
+
+    m_buttons.push_back(Button(SubRect(sr, 0.356f, 0.03f, 0.195f, 0.94f), "社区导入", [=, this] {
+        m_sourceFilter = 2;
+        Filter();
+    }, false, 0.0140f));
+
+    auto marketSegBtn = Button(SubRect(sr, 0.559f, 0.03f, 0.205f, 0.94f), "在线市场", [=, this] {
+        PersistSelectContext(true);
+        m_manager.SwitchScene(std::make_unique<SceneMarket>(m_manager), TransitionType::SilkShutter, 0.38f);
+    }, false, 0.0138f);
+    marketSegBtn->SetIcon(IconId::External, 0.40f);
+    m_buttons.push_back(std::move(marketSegBtn));
+
+    m_buttons.push_back(Button(SubRect(sr, 0.772f, 0.03f, 0.228f, 0.94f), "曲单:全部 ▼", [=, this] {
         const int totalStates = 2 + static_cast<int>(m_collections.size());
         m_collectionFilter = (m_collectionFilter + 1) % totalStates;
         if (m_collectionFilter >= 2) m_activeCollectionIndex = m_collectionFilter - 2;
         Filter();
         PersistSelectContext(false);
-    }, false, 0.0155f));
+    }, false, 0.0138f));
 
-    m_buttons.push_back(Button(SubRect(fb, 0.322f, 0.08f, 0.060f, 0.84f), "+曲单", [this] {
-        CreatePresetCollection();
-    }, false, 0.0155f));
-
-    m_buttons.push_back(Button(SubRect(fb, 0.388f, 0.08f, 0.060f, 0.84f), "入单", [this] {
-        ToggleCurrentInCollection();
-    }, false, 0.0155f));
-
-    m_buttons.push_back(Button(SubRect(fb, 0.454f, 0.08f, 0.092f, 0.84f), "全定数", [this] {
-        static constexpr std::pair<float, float> kPresets[5] = {
-            { 1.0f, 15.0f }, { 1.0f, 6.5f }, { 7.0f, 10.0f }, { 10.5f, 13.0f }, { 13.0f, 15.0f }
-        };
-        m_levelPresetIdx = (m_levelPresetIdx + 1) % 5;
-        m_filterMinLevel = kPresets[m_levelPresetIdx].first;
-        m_filterMaxLevel = kPresets[m_levelPresetIdx].second;
-        Filter();
-        PersistSelectContext(false);
-    }, false, 0.0150f));
-
-    m_buttons.push_back(Button(SubRect(fb, 0.552f, 0.08f, 0.072f, 0.84f), "通关灯", [this] {
-        m_lampFilter = static_cast<SelectLampFilter>((static_cast<int>(m_lampFilter) + 1) % 5);
-        Filter();
-        PersistSelectContext(false);
-    }, false, 0.0150f));
-
-    m_buttons.push_back(Button(SubRect(fb, 0.630f, 0.08f, 0.072f, 0.84f), "排序:曲名", [this] {
+    // Row 2: Sort Capsule + Random Roulette Dice Button (indices 5..6)
+    auto sortBtn = Button(SubRect(qr, 0.624f, 0.03f, 0.206f, 0.94f), "排序:曲名", [=, this] {
         m_sort = (m_sort + 1) % 3;
         Filter();
         PersistSelectContext(false);
-    }, false, 0.0150f));
+    }, false, 0.0138f);
+    sortBtn->SetIcon(IconId::Sort, 0.42f);
+    m_buttons.push_back(std::move(sortBtn));
 
-    m_buttons.push_back(Button(SubRect(fb, 0.708f, 0.08f, 0.078f, 0.84f), "随机 F2", [this] {
+    auto randBtn = Button(SubRect(qr, 0.840f, 0.03f, 0.160f, 0.94f), "随机 F2", [=, this] {
         TriggerRandomRoulette();
-    }, false, 0.0155f));
+    }, false, 0.0138f);
+    randBtn->SetIcon(IconId::Sparkle, 0.42f);
+    m_buttons.push_back(std::move(randBtn));
 
-    auto dailyBtn = Button(SubRect(fb, 0.792f, 0.08f, 0.082f, 0.84f), "今日课题", [this] {
+    // Lightweight Chip Strip at top of songListPanel (indices 7..11)
+    auto lvlChip = Button(SubNorm(chipBar, 0.000f, 0.0f, 0.220f, 1.0f), "全定数", [=, this] {
+        m_levelPresetIdx = (m_levelPresetIdx + 1) % 5;
+        m_filterMinLevel = kLevelPresets[m_levelPresetIdx].first;
+        m_filterMaxLevel = kLevelPresets[m_levelPresetIdx].second;
+        Filter();
+        PersistSelectContext(false);
+    }, false, 0.0132f);
+    lvlChip->SetIcon(IconId::Filter, 0.42f);
+    m_buttons.push_back(std::move(lvlChip));
+
+    m_buttons.push_back(Button(SubNorm(chipBar, 0.230f, 0.0f, 0.195f, 1.0f), "灯态:全", [=, this] {
+        m_lampFilter = static_cast<SelectLampFilter>((static_cast<int>(m_lampFilter) + 1) % 5);
+        Filter();
+        PersistSelectContext(false);
+    }, false, 0.0132f));
+
+    auto newColChip = Button(SubNorm(chipBar, 0.435f, 0.0f, 0.175f, 1.0f), "+曲单", [=, this] {
+        CreatePresetCollection();
+    }, false, 0.0132f);
+    newColChip->SetIcon(IconId::Folder, 0.40f);
+    m_buttons.push_back(std::move(newColChip));
+
+    auto dailyChip = Button(SubNorm(chipBar, 0.620f, 0.0f, 0.200f, 1.0f), "今日课题", [=, this] {
         ActivateDailyChallenge();
-    }, false, 0.0155f);
-    VisualStyle::ApplyButton(dailyBtn.get(), ButtonVariant::Accent);
-    m_buttons.push_back(std::move(dailyBtn));
+    }, false, 0.0132f);
+    dailyChip->SetIcon(IconId::Sparkle, 0.42f);
+    VisualStyle::ApplyButton(dailyChip.get(), ButtonVariant::Accent);
+    m_buttons.push_back(std::move(dailyChip));
 
-    m_buttons.push_back(Button(SubRect(fb, 0.880f, 0.08f, 0.054f, 0.84f), "导入", [this] {
-        ImportFolder();
-    }, false, 0.0155f));
-
-    m_buttons.push_back(Button(SubRect(fb, 0.940f, 0.08f, 0.052f, 0.84f), "道场", [this] {
-        PersistSelectContext(true);
-        m_manager.SwitchScene(std::make_unique<SceneCourse>(m_manager), TransitionType::SilkShutter, 0.38f);
-    }, false, 0.0155f));
-
-    // Song list panel footer utility buttons (indices 10..12)
-    m_buttons.push_back(Button(SubRect(sl, 0.632f, 0.936f, 0.112f, 0.048f), "市场", [this] {
-        PersistSelectContext(true);
-        m_manager.SwitchScene(std::make_unique<SceneMarket>(m_manager), TransitionType::SilkShutter, 0.38f);
-    }, false, 0.0145f));
-
-    m_buttons.push_back(Button(SubRect(sl, 0.752f, 0.936f, 0.112f, 0.048f), "新建", [this] {
+    auto wizardChip = Button(SubNorm(chipBar, 0.830f, 0.0f, 0.170f, 1.0f), "制谱向导", [=, this] {
         PersistSelectContext(true);
         m_manager.SwitchScene(std::make_unique<SceneChartWizard>(m_manager), TransitionType::SilkShutter, 0.38f);
-    }, false, 0.0145f));
+    }, false, 0.0130f);
+    wizardChip->SetIcon(IconId::EditPen, 0.40f);
+    m_buttons.push_back(std::move(wizardChip));
 
-    m_buttons.push_back(Button(SubRect(sl, 0.872f, 0.936f, 0.110f, 0.048f), "设置", [this] {
+    // Bottom Secondary Action Dock (6 compact icon pills inside m_layout.secondaryDock)
+    auto dockFav = Button(SecondaryDockSlotRect(m_layout.secondaryDock, 0), "收藏", [=, this] {
+        Favorite();
+    }, false, 0.0138f);
+    dockFav->SetIcon(IconId::StarOutline, 0.44f);
+    m_dockButtons.push_back(std::move(dockFav));
+
+    auto dockCol = Button(SecondaryDockSlotRect(m_layout.secondaryDock, 1), "加曲单", [=, this] {
+        ToggleCurrentInCollection();
+    }, false, 0.0138f);
+    dockCol->SetIcon(IconId::Folder, 0.44f);
+    m_dockButtons.push_back(std::move(dockCol));
+
+    auto dockImport = Button(SecondaryDockSlotRect(m_layout.secondaryDock, 2), "导入", [=, this] {
+        ImportFolder();
+    }, false, 0.0138f);
+    dockImport->SetIcon(IconId::Upload, 0.44f);
+    m_dockButtons.push_back(std::move(dockImport));
+
+    auto dockCourse = Button(SecondaryDockSlotRect(m_layout.secondaryDock, 3), "道场", [=, this] {
         PersistSelectContext(true);
-        m_manager.SwitchScene(std::make_unique<SceneSettings>(m_manager), TransitionType::SilkShutter, 0.38f);
-    }, false, 0.0145f));
+        m_manager.SwitchScene(std::make_unique<SceneCourse>(m_manager), TransitionType::SilkShutter, 0.38f);
+    }, false, 0.0138f);
+    dockCourse->SetIcon(IconId::DanCrest, 0.44f);
+    m_dockButtons.push_back(std::move(dockCourse));
 
-    m_modsButton = Button(SubRect(m_layout.startButtonArea, 0.0f, 0.06f, 0.395f, 0.88f),
-                          "模组 Mods [F4]", [this] { ToggleModDrawer(); }, false, 0.0158f);
-    m_modsButton->SetIcon(IconId::Controls);
-    m_startButton = Button(SubRect(m_layout.startButtonArea, 0.415f, 0.06f, 0.585f, 0.88f),
-                           "开始演奏", [this] { Start(m_options.mode); }, true, 0.020f);
-    m_startButton->SetIcon(IconId::Play);
-    RefreshModsButtonLabel();
+    auto dockArena = Button(SecondaryDockSlotRect(m_layout.secondaryDock, 4), "对战", [=, this] {
+        PersistSelectContext(true);
+        m_manager.SwitchScene(std::make_unique<SceneArena>(m_manager), TransitionType::SilkShutter, 0.38f);
+    }, false, 0.0138f);
+    dockArena->SetIcon(IconId::RivalSwords, 0.44f);
+    m_dockButtons.push_back(std::move(dockArena));
+
+    m_modsButton = Button(SecondaryDockSlotRect(m_layout.secondaryDock, 5),
+                          "模组", [=, this] { ToggleModDrawer(); }, false, 0.0138f);
+    m_modsButton->SetIcon(IconId::Controls, 0.44f);
+
+    m_startButton = Button(ToNorm(m_layout.heroStartButton),
+                           "开始演奏  ENTER", [=, this] { Start(m_options.mode); }, true, 0.021f);
+    m_startButton->SetIcon(IconId::Play, 0.48f);
+    RefreshStartButtonLabel();
 
     m_particles.Clear();
     m_petalEmitter = m_particles.EmitContinuous(0.5f, -0.02f, 2.6f, sakura::effects::ParticlePresets::SakuraPetal());
@@ -1150,13 +1275,21 @@ void SceneSelect::Scan() {
     if (m_activeCollectionIndex >= static_cast<int>(m_collections.size())) m_activeCollectionIndex = 0;
 
     ChartLoader loader;
+    m_officialChartIds.clear();
     m_charts = loader.ScanCharts("resources/charts");
+    for (const auto& oc : m_charts) {
+        m_officialChartIds.insert(oc.id);
+    }
     auto custom = loader.ScanCharts(Paths::User("charts"));
     for (auto& c : custom) {
         auto existing = std::find_if(m_charts.begin(), m_charts.end(),
                                      [&](const ChartInfo& other) { return other.id == c.id; });
-        if (existing == m_charts.end()) m_charts.push_back(std::move(c));
-        else *existing = std::move(c);
+        if (existing == m_charts.end()) {
+            m_charts.push_back(std::move(c));
+        } else {
+            m_officialChartIds.erase(existing->id);
+            *existing = std::move(c);
+        }
     }
     RefreshChartLamps();
     m_selected = -1;
@@ -1164,6 +1297,7 @@ void SceneSelect::Scan() {
 
     auto target = SelectContextManager::ResolveRestoredSelection(m_charts, m_visible, desired);
     if (target.clearedObscuringFilters) {
+        m_sourceFilter     = 0;
         m_collectionFilter = 0;
         m_filterMinLevel   = 1.0f;
         m_filterMaxLevel   = 15.0f;
@@ -1204,6 +1338,9 @@ void SceneSelect::Filter(bool allowFallbackSelect) {
     const auto query = Lower(m_search ? m_search->GetText() : std::string{});
     for (int i = 0; i < static_cast<int>(m_charts.size()); ++i) {
         const auto& c = m_charts[i];
+        const bool isOfficial = m_officialChartIds.contains(c.id);
+        if (m_sourceFilter == 1 && !isOfficial) continue;
+        if (m_sourceFilter == 2 && isOfficial) continue;
         bool matchCol = true;
         if (m_collectionFilter == 1)
             matchCol = m_favorites.contains(c.id);
@@ -1269,6 +1406,7 @@ void SceneSelect::Select(int index, int difficulty) {
 
     if (changed) {
         m_previewTimer   = 0.30f;
+        m_marqueeTimer   = 0.0f;
         m_previewPlaying = false;
         ResourceManager::GetInstance().UnloadTexture(m_cover);
         const std::string coverPath = c.coverFile.empty() ? "" : (c.folderPath + "/" + c.coverFile);
@@ -1280,6 +1418,14 @@ void SceneSelect::Select(int index, int difficulty) {
             m_bgCover.SetDimming(0.68f);
             m_bgCover.SetBlurEnabled(Config::GetInstance().Get<bool>("graphics.background_blur", true));
             m_bgCover.SetBlurStrength(0.84f);
+        }
+    }
+
+    m_diffBestGrades.assign(c.difficulties.size(), std::nullopt);
+    for (size_t di = 0; di < c.difficulties.size(); ++di) {
+        const auto topRecs = sakura::data::Database::GetInstance().GetTopScores(c.id, c.difficulties[di].name, 1);
+        if (!topRecs.empty()) {
+            m_diffBestGrades[di] = topRecs.front().grade;
         }
     }
 
@@ -1477,13 +1623,12 @@ void SceneSelect::WatchOnlineReplay(const sakura::net::LeaderboardRow& row) {
 }
 
 void SceneSelect::CreatePresetCollection() {
-    static constexpr const char* kPresets[] = { "热身曲单", "右手特训", "高难冲分" };
-    auto exists = [this](std::string_view name) {
+    auto exists = [=, this](std::string_view name) {
         return std::any_of(m_collections.begin(), m_collections.end(),
                            [&](const SongCollection& col) { return col.name == name; });
     };
     std::string chosen;
-    for (const char* preset : kPresets) {
+    for (const char* preset : kPresetColNames) {
         if (!exists(preset)) { chosen = preset; break; }
     }
     if (chosen.empty()) {
@@ -1554,6 +1699,7 @@ void SceneSelect::ActivateDailyChallenge() {
     const int chartIdx = resolveChartIndex(todaySpec);
     if (std::find(m_visible.begin(), m_visible.end(), chartIdx) == m_visible.end()) {
         if (m_search) m_search->SetText("");
+        m_sourceFilter     = 0;
         m_collectionFilter = 0;
         Filter();
     }
@@ -1584,6 +1730,7 @@ void SceneSelect::ActivateDailyChallenge() {
                         if (m_playAsDaily && m_selected != i) {
                             if (std::find(m_visible.begin(), m_visible.end(), i) == m_visible.end()) {
                                 if (m_search) m_search->SetText("");
+                                m_sourceFilter     = 0;
                                 m_collectionFilter = 0;
                                 Filter();
                             }
@@ -1631,102 +1778,106 @@ void SceneSelect::BuildDetail() {
     const auto& ts = m_layout.rightTabStrip;
     const auto& tc = m_layout.rightTabContent;
 
-    // 1. Permanent Difficulty Strip (difficulty pills + favorite toggle)
+    // 1. Horizontal Difficulty Chip Selector (up to 5 chips across full diffStrip with PB grade badge)
     const int count = static_cast<int>(c.difficulties.size());
-    const int first = (m_difficulty / 4) * 4;
-    if (count > 4) {
-        m_detailButtons.push_back(Button(SubRect(ds, 0.0f, 0.08f, 0.058f, 0.84f), "‹",
-            [this, count] { Select(m_selected, (m_difficulty + count - 1) % count); }, false, 0.017f));
+    const int pageCap = 5;
+    const int first = (m_difficulty / pageCap) * pageCap;
+    if (count > pageCap) {
+        m_detailButtons.push_back(Button(SubRect(ds, 0.0f, 0.06f, 0.052f, 0.88f), "‹",
+            [=, this] { Select(m_selected, (m_difficulty + count - 1) % count); }, false, 0.017f));
     }
-    const float diffStartRx = (count > 4) ? 0.068f : 0.0f;
-    const float diffSpanRw  = (count > 4) ? 0.664f : 0.800f;
-    const int visDiffs      = std::max(1, std::min(count - first, 4));
-    const float slotRw      = diffSpanRw / static_cast<float>(visDiffs);
-    for (int i = first; i < std::min(first + 4, count); ++i) {
+    const float diffStartRx = (count > pageCap) ? 0.062f : 0.0f;
+    const float diffSpanRw  = (count > pageCap) ? 0.876f : 1.0f;
+    const int visDiffs      = std::max(1, std::min(count - first, pageCap));
+    const float gapRx       = (visDiffs > 1) ? 0.012f : 0.0f;
+    const float pillRw      = (diffSpanRw - static_cast<float>(visDiffs - 1) * gapRx) / static_cast<float>(visDiffs);
+    for (int i = first; i < std::min(first + pageCap, count); ++i) {
         const int slot = i - first;
-        m_detailButtons.push_back(Button(
-            SubRect(ds, diffStartRx + static_cast<float>(slot) * slotRw, 0.08f, std::max(0.05f, slotRw - 0.012f), 0.84f),
-            c.difficulties[i].name + " Lv." + FormatDifficultyLevel(c.difficulties[i].level),
-            [this, i] { Select(m_selected, i); },
-            i == m_difficulty, 0.0155f));
+        std::string diffLabel = c.difficulties[i].name + " " + FormatDifficultyLevel(c.difficulties[i].level);
+        if (static_cast<size_t>(i) < m_diffBestGrades.size() && m_diffBestGrades[static_cast<size_t>(i)].has_value()) {
+            diffLabel += std::string(" · ") + GradeLabel(*m_diffBestGrades[static_cast<size_t>(i)]);
+        }
+        auto diffBtn = Button(
+            SubRect(ds, diffStartRx + static_cast<float>(slot) * (pillRw + gapRx), 0.06f, std::max(0.05f, pillRw), 0.88f),
+            diffLabel,
+            [=, this] { Select(m_selected, i); },
+            i == m_difficulty, visDiffs >= 5 ? 0.0135f : 0.0148f);
+        if (i == m_difficulty) {
+            VisualStyle::ApplyButton(diffBtn.get(), ButtonVariant::Accent);
+        }
+        m_detailButtons.push_back(std::move(diffBtn));
     }
-    if (count > 4) {
-        m_detailButtons.push_back(Button(SubRect(ds, 0.742f, 0.08f, 0.058f, 0.84f), "›",
-            [this, count] { Select(m_selected, (m_difficulty + 1) % count); }, false, 0.017f));
+    if (count > pageCap) {
+        m_detailButtons.push_back(Button(SubRect(ds, 0.948f, 0.06f, 0.052f, 0.88f), "›",
+            [=, this] { Select(m_selected, (m_difficulty + 1) % count); }, false, 0.017f));
     }
-    const bool isFav = m_favorites.contains(c.id);
-    auto favBtn = Button(SubRect(ds, 0.815f, 0.08f, 0.185f, 0.84f),
-                         isFav ? "已收藏" : "收藏", [this] { Favorite(); }, isFav, 0.0155f);
-    favBtn->SetIcon(isFav ? IconId::StarFilled : IconId::StarOutline);
-    if (isFav) VisualStyle::ApplyButton(favBtn.get(), ButtonVariant::Accent);
-    m_detailButtons.push_back(std::move(favBtn));
 
     // 2. Permanent 3-Tab Moonlit Glass Strip
-    static constexpr const char* kTabLabels[3] = { "曲目详情", "排行天梯", "练习与回放" };
     for (int t = 0; t < 3; ++t) {
         const float rx = static_cast<float>(t) * 0.338f;
         const float rw = (t == 1) ? 0.324f : 0.323f;
         m_detailButtons.push_back(Button(
             SubRect(ts, rx, 0.06f, rw, 0.88f),
-            kTabLabels[t],
-            [this, t] { SetRightTab(t); },
-            m_rightTab == t, 0.0165f));
+            kRightTabLabels[t],
+            [=, this] { SetRightTab(t); },
+            m_rightTab == t, 0.0160f));
     }
 
-    // 3. Active Tab Controls inside rightTabContent
+    // 3. Active Tab Controls inside rightTabContent (keep Practice button centered on y=0.615f for smoke-test)
     if (m_rightTab == 0) {
-        const float quickH  = tc.height * 0.105f;
-        const float minQY   = tc.y + tc.height * 0.370f;
-        const float maxQY   = std::max(minQY, tc.y + tc.height * 0.525f - quickH);
+        const float quickH  = tc.height * 0.108f;
+        const float minQY   = tc.y + tc.height * 0.485f;
+        const float maxQY   = std::max(minQY, tc.y + tc.height * 0.625f - quickH);
         const float quickY  = std::clamp(0.615f - quickH * 0.5f, minQY, maxQY);
 
         if (IsSelectedMatchingDaily()) {
             auto dToggle = Button(
                 { tc.x, quickY, tc.width * 0.315f, quickH },
                 m_playAsDaily ? "今日课题：开" : "今日课题：关",
-                [this] { m_playAsDaily = !m_playAsDaily; SyncModFlags(true); RefreshStartButtonLabel(); m_rebuild = true; },
-                m_playAsDaily, 0.0150f);
+                [=, this] { m_playAsDaily = !m_playAsDaily; SyncModFlags(true); RefreshStartButtonLabel(); m_rebuild = true; },
+                m_playAsDaily, 0.0148f);
             if (m_playAsDaily) VisualStyle::ApplyButton(dToggle.get(), ButtonVariant::Accent);
             m_detailButtons.push_back(std::move(dToggle));
         } else {
             m_detailButtons.push_back(Button(
                 { tc.x, quickY, tc.width * 0.315f, quickH },
                 "排行天梯 ▸",
-                [this] {
+                [=, this] {
                     if (m_leaderboardViewMode == 0) m_leaderboardViewMode = 1;
                     SetRightTab(1);
                 },
-                false, 0.0150f));
+                false, 0.0148f));
         }
 
         m_detailButtons.push_back(Button(
             { tc.x + tc.width * 0.335f, quickY, tc.width * 0.330f, quickH },
             m_options.mode == PlayMode::Practice ? "区间练习中 ▸" : "区间练习 ▸",
-            [this] {
+            [=, this] {
                 m_options.mode = PlayMode::Practice;
                 RefreshStartButtonLabel();
                 SetRightTab(2);
             },
-            m_options.mode == PlayMode::Practice, 0.0150f));
+            m_options.mode == PlayMode::Practice, 0.0148f));
 
-        m_detailButtons.push_back(Button(
+        auto editBtn = Button(
             { tc.x + tc.width * 0.685f, quickY, tc.width * 0.315f, quickH },
             "在工房中编辑",
-            [this] {
+            [=, this] {
                 PersistSelectContext(true);
                 const auto& cur = m_charts[m_selected];
                 m_manager.SwitchScene(
                     std::make_unique<SceneEditor>(m_manager, cur.folderPath, cur.difficulties[m_difficulty].chartFile),
                     TransitionType::SilkShutter, 0.38f);
             },
-            false, 0.0150f));
+            false, 0.0148f);
+        editBtn->SetIcon(IconId::EditPen, 0.42f);
+        m_detailButtons.push_back(std::move(editBtn));
     } else if (m_rightTab == 1) {
-        static constexpr const char* kScopeLabels[3] = { "本地记录", "全球天梯", "劲敌对决" };
         for (int s = 0; s < 3; ++s) {
             m_detailButtons.push_back(Button(
                 SubRect(tc, static_cast<float>(s) * 0.255f, 0.010f, 0.240f, 0.105f),
-                kScopeLabels[s],
-                [this, s] {
+                kLbScopeLabels[s],
+                [=, this] {
                     m_leaderboardViewMode   = s;
                     m_showGlobalLeaderboard = (s > 0);
                     if (m_leaderboardScrollPanel) SetPanelScrollTarget(*m_leaderboardScrollPanel, 0.0f, true);
@@ -1752,12 +1903,11 @@ void SceneSelect::BuildDetail() {
             },
             false, 0.0150f));
     } else if (m_rightTab == 2) {
-        static constexpr const char* kModes[3] = { "常规", "练习", "自动演示" };
         for (int m = 0; m < 3; ++m) {
             m_detailButtons.push_back(Button(
                 SubRect(tc, static_cast<float>(m) * 0.238f, 0.008f, 0.224f, 0.104f),
-                kModes[m],
-                [this, m] {
+                kPlayModeLabels[m],
+                [=, this] {
                     m_options.mode = static_cast<PlayMode>(m);
                     if (m == 0) m_options.rate = 1.0f;
                     RefreshStartButtonLabel();
@@ -1845,16 +1995,7 @@ void SceneSelect::FavoriteById(const std::string& chartId) {
     if (m_favorites.contains(chartId)) m_favorites.erase(chartId);
     else m_favorites.insert(chartId);
     Config::GetInstance().Set("library.favorites", std::vector<std::string>(m_favorites.begin(), m_favorites.end()));
-    if (m_selected >= 0 && m_selected < static_cast<int>(m_charts.size()) && m_charts[m_selected].id == chartId) {
-        const bool nowFav = m_favorites.contains(chartId);
-        for (auto& b : m_detailButtons) {
-            if (b && (b->GetIcon() == IconId::StarFilled || b->GetIcon() == IconId::StarOutline)) {
-                b->SetIcon(nowFav ? IconId::StarFilled : IconId::StarOutline);
-                b->SetText(nowFav ? "已收藏" : "收藏");
-                VisualStyle::ApplyButton(b.get(), nowFav ? ButtonVariant::Accent : ButtonVariant::Secondary);
-            }
-        }
-    }
+    RefreshDockButtons();
     m_rebuild = true;
     Filter();
 }
@@ -2015,10 +2156,11 @@ void SceneSelect::ImportFolder() {
 void SceneSelect::AcceptImport(const std::string& path) {
     if(path.empty())return;
     const auto target=sakura::utils::Utf8ToPath(Paths::User("imports"))/sakura::utils::Utf8ToPath("import-"+std::to_string(SDL_GetTicksNS()));
-    auto finishConvertedImport=[this](const sakura::game::ConversionResult& convRes){
+    auto finishConvertedImport=[=, this](const sakura::game::ConversionResult& convRes){
         Scan();
         if(!SelectChart(convRes.chartInfo.id,0)) {
             if(m_search) m_search->SetText("");
+            m_sourceFilter=0;
             m_collectionFilter=0;
             Filter();
             SelectChart(convRes.chartInfo.id,0);
@@ -2103,6 +2245,7 @@ void SceneSelect::AcceptImport(const std::string& path) {
         const auto destination=destChartsRoot/target.filename();
         std::filesystem::create_directories(destination.parent_path());
         std::filesystem::rename(target,destination);
+        if (m_sourceFilter == 1) m_sourceFilter = 0;
         Scan();ToastManager::Instance().Show("谱面已导入曲库："+info->title,ToastType::Success);
     }catch(const std::exception& e){std::error_code ec;std::filesystem::remove_all(target,ec);ToastManager::Instance().Show(e.what(),ToastType::Error,5);}
 }
@@ -2129,6 +2272,9 @@ void SceneSelect::OnExit() {
     m_songScrollPanel.reset();
     m_leaderboardScrollPanel.reset();
     m_replayScrollPanel.reset();
+    m_buttons.clear();
+    m_detailButtons.clear();
+    m_dockButtons.clear();
     m_modsButton.reset();
     m_startButton.reset();
     m_profileModal.reset();
@@ -2138,6 +2284,7 @@ void SceneSelect::OnExit() {
 
 void SceneSelect::OnUpdate(float dt) {
     m_time += dt;
+    m_marqueeTimer += dt;
     if (m_topBar) m_topBar->Update(dt);
     if (m_profileModal) m_profileModal->Update(dt);
 
@@ -2209,6 +2356,7 @@ void SceneSelect::OnUpdate(float dt) {
     m_particles.Update(dt);
     for (auto& b : m_buttons) b->Update(dt);
     for (auto& b : m_detailButtons) b->Update(dt);
+    for (auto& b : m_dockButtons) b->Update(dt);
     if (m_modsButton) m_modsButton->Update(dt);
     if (m_startButton) m_startButton->Update(dt);
     if (m_modDrawerOpen) {
@@ -2259,17 +2407,19 @@ void SceneSelect::OnRender(Renderer& r) {
     const float invAspect = static_cast<float>(sh) / static_cast<float>(sw);
     const auto [mx, my]   = Input::GetMousePosition();
 
-    // ── 1. Unified Top Filter Pill Bar ────────────────────────────────────────
+    // ── 1. Compact 2-Row Left Filter Header (sourceRow + searchRow) ──────────
     VisualStyle::DrawGlassCard(r, ToNorm(m_layout.filterBar),
-                               { 22, 28, 52, 206 }, { 14, 18, 36, 224 },
-                               { 250, 216, 157, 135 }, { 156, 166, 208, 48 }, 0.012f, 0.36f);
+                               { 22, 28, 52, 212 }, { 14, 18, 36, 228 },
+                               { 250, 216, 157, 145 }, { 156, 166, 208, 52 }, 0.012f, 0.38f);
     if (m_search) m_search->Render(r);
 
-    // ── 2. Spacious Song List Panel (ScrollPanel-backed) ─────────────────────
+    // ── 2. Spacious Song List Panel (ScrollPanel-backed, >= 0.78f height) ────
     const NormRect slPanel = ToNorm(m_layout.songListPanel);
     VisualStyle::DrawGlassCard(r, slPanel,
-                               { 18, 24, 46, 198 }, { 12, 16, 32, 218 },
-                               { 246, 178, 206, 110 }, { 138, 148, 194, 42 }, 0.015f, 0.44f);
+                               { 18, 24, 46, 202 }, { 12, 16, 32, 220 },
+                               { 246, 178, 206, 118 }, { 138, 148, 194, 46 }, 0.015f, 0.44f);
+    VisualStyle::DrawGildedDivider(r, slPanel.x + 0.016f, slPanel.x + slPanel.width - 0.016f,
+                                   slPanel.y + slPanel.height * 0.050f, 0.48f);
 
     const NormRect songVp = SongListViewport();
     if (m_songScrollPanel && !m_visible.empty()) {
@@ -2296,40 +2446,43 @@ void SceneSelect::OnRender(Renderer& r) {
 
             if (selected) {
                 VisualStyle::DrawGlassCard(r, cardRect,
-                                           { 84, 52, 90, 238 }, { 44, 34, 68, 244 },
-                                           { 250, 216, 157, 228 }, { 246, 178, 206, 140 }, 0.011f, 0.52f);
-                r.DrawRoundedGradientRect({ cardRect.x + 0.0045f, y + 0.013f, 0.0035f, kSongRowHeight - 0.026f },
-                                          0.0017f, gold, pink, gold, pink, 6, true);
+                                           { 88, 54, 94, 240 }, { 46, 34, 70, 246 },
+                                           { 250, 216, 157, 232 }, { 246, 178, 206, 148 }, 0.011f, 0.54f);
+                r.DrawRoundedGradientRect({ cardRect.x + 0.0045f, y + 0.012f, 0.0040f, kSongRowHeight - 0.024f },
+                                          0.0020f, gold, pink, gold, pink, 6, true);
             } else {
                 VisualStyle::DrawGlassCard(r, cardRect,
-                                           hovered ? Color{ 38, 46, 78, 224 } : Color{ 22, 28, 52, 206 },
-                                           hovered ? Color{ 24, 30, 56, 232 } : Color{ 14, 18, 36, 220 },
-                                           hovered ? Color{ 246, 178, 206, 140 } : Color{ 166, 176, 214, 68 },
-                                           { 112, 122, 168, 36 }, 0.010f, 0.30f);
+                                           hovered ? Color{ 38, 46, 78, 226 } : Color{ 22, 28, 52, 208 },
+                                           hovered ? Color{ 24, 30, 56, 234 } : Color{ 14, 18, 36, 222 },
+                                           hovered ? Color{ 246, 178, 206, 144 } : Color{ 166, 176, 214, 70 },
+                                           { 112, 122, 168, 38 }, 0.010f, 0.30f);
             }
 
-            // Cover thumbnail / Moonlit emblem accent
+            // Left cover thumbnail + selected Play indicator
             const float thumbH = kSongRowHeight * 0.74f;
             const float thumbW = std::min(cardRect.width * 0.14f, thumbH * invAspect);
-            const NormRect thumbRect{ cardRect.x + 0.012f, y + (kSongRowHeight - thumbH) * 0.5f, thumbW, thumbH };
+            const NormRect thumbRect{ cardRect.x + 0.013f, y + (kSongRowHeight - thumbH) * 0.5f, thumbW, thumbH };
             if (selected && m_cover != INVALID_HANDLE) {
                 r.DrawSprite(m_cover, thumbRect, 0.0f, Color::White, 1.0f);
-                r.DrawRoundedRectOutlineGradient(thumbRect, 0.006f, gold, pink, 0.0014f, 6);
+                r.DrawFilledRect(thumbRect, { 12, 14, 28, 76 });
+                UIIcon::Draw(r, IconId::Play, thumbRect, gold, 0.44f);
+                r.DrawRoundedRectOutlineGradient(thumbRect, 0.006f, gold, pink, 0.0015f, 6);
             } else {
                 r.DrawRoundedGradientRect(thumbRect, 0.007f,
-                                          selected ? Color{ 98, 58, 86, 235 } : Color{ 32, 38, 66, 220 },
+                                          selected ? Color{ 98, 58, 86, 238 } : Color{ 32, 38, 66, 220 },
                                           { 24, 30, 54, 220 }, { 18, 22, 42, 230 }, { 48, 38, 68, 225 }, 6, true);
                 UIIcon::Draw(r, selected ? IconId::Play : IconId::MusicNote,
                              thumbRect, selected ? gold : dim, 0.48f);
             }
 
-            // Favorite star toggle
-            const bool fav = m_favorites.contains(c.id);
-            const NormRect starRect{ thumbRect.x + thumbRect.width + 0.006f, y + 0.011f, 0.022f, 0.026f };
-            const bool starHover = hovered && HitNormRect(starRect, mx, my);
+            // Right-edge clickable StarFilled / StarOutline favorite toggle
+            const bool fav           = m_favorites.contains(c.id);
+            const NormRect starRect  = SongCardStarRect(cardRect);
+            const bool starHover     = hovered && HitNormRect(starRect, mx, my);
             UIIcon::Draw(r, fav ? IconId::StarFilled : IconId::StarOutline,
-                         starRect, starHover ? gold : (fav ? pink : dim), 0.80f);
+                         starRect, starHover ? gold : (fav ? pink : dim), 0.82f);
 
+            // Right difficulty level badge & clear lamp plaque (to the left of starRect)
             int dispDiffIdx = static_cast<int>(c.difficulties.size()) - 1;
             if (selected) {
                 dispDiffIdx = std::clamp(m_difficulty, 0, static_cast<int>(c.difficulties.size()) - 1);
@@ -2340,12 +2493,13 @@ void SceneSelect::OnRender(Renderer& r) {
                     c, curChart.difficulties[curDiffIdx].name, curChart.difficulties[curDiffIdx].level);
             }
             const auto& cardDiff = c.difficulties[dispDiffIdx];
-            const float badgeW   = std::min(0.112f, cardRect.width * 0.28f);
+            const float rightEdge = starRect.x - 0.007f;
+            const float badgeW    = std::min(0.108f, cardRect.width * 0.27f);
             VisualStyle::DrawBadgePill(
-                r, { cardRect.x + cardRect.width - badgeW - 0.008f, y + 0.011f, badgeW, 0.025f },
-                cardDiff.name + " Lv." + FormatDifficultyLevel(cardDiff.level), m_font, 0.0125f,
-                selected ? Color{ 104, 64, 98, 225 } : Color{ 36, 44, 74, 198 },
-                selected ? gold : Color{ 174, 184, 218, 95 }, selected ? gold : pink);
+                r, { rightEdge - badgeW, y + 0.011f, badgeW, 0.026f },
+                cardDiff.name + " " + FormatDifficultyLevel(cardDiff.level), m_font, 0.0124f,
+                selected ? Color{ 108, 66, 102, 228 } : Color{ 36, 44, 74, 200 },
+                selected ? gold : Color{ 174, 184, 218, 98 }, selected ? gold : pink);
 
             const auto lampIt     = m_chartLamps.find(c.id);
             const SelectLamp lamp = (lampIt != m_chartLamps.end()) ? lampIt->second : SelectLamp::Unplayed;
@@ -2357,18 +2511,27 @@ void SceneSelect::OnRender(Renderer& r) {
                 const Color lampCol = (lamp == SelectLamp::AllPerfect ? cyan
                                      : (lamp == SelectLamp::FullCombo ? gold : mint));
                 VisualStyle::DrawBadgePill(
-                    r, { cardRect.x + cardRect.width - 0.064f, y + 0.047f, 0.056f, 0.023f },
-                    lampTxt, m_font, 0.0118f, { 28, 34, 58, 218 }, lampCol, lampCol, lampIcon);
+                    r, { rightEdge - 0.058f, y + 0.049f, 0.058f, 0.024f },
+                    lampTxt, m_font, 0.0118f, { 28, 34, 58, 220 }, lampCol, lampCol, lampIcon);
             } else {
-                r.DrawText(m_font, std::to_string(c.difficulties.size()) + " 谱面",
-                           cardRect.x + cardRect.width - 0.010f, y + 0.050f, 0.0138f, dim, TextAlign::Right);
+                const std::string srcTag = m_officialChartIds.contains(c.id) ? "官方" : "社区";
+                r.DrawText(m_font, srcTag + " · " + std::to_string(c.difficulties.size()) + "谱",
+                           rightEdge, y + 0.052f, 0.0132f, dim, TextAlign::Right);
             }
 
-            const float textX    = starRect.x + starRect.width + 0.004f;
-            const float textMaxW = std::max(0.04f, (cardRect.x + cardRect.width - badgeW - 0.016f) - textX);
-            VisualStyle::DrawTextFit(r, m_font, c.title, textX, y + 0.010f, 0.0235f, textMaxW, white);
-            VisualStyle::DrawTextFit(r, m_font, c.artist + "  ·  " + Number(c.bpm, 0) + " BPM",
-                                     textX, y + 0.048f, 0.0150f, textMaxW, dim);
+            // Title (DrawTextMarquee when selected, DrawTextEllipsis otherwise) + Artist/BPM subtitle
+            const float textX    = thumbRect.x + thumbRect.width + 0.010f;
+            const float textMaxW = std::max(0.04f, (rightEdge - badgeW - 0.010f) - textX);
+            if (selected) {
+                VisualStyle::DrawTextMarquee(r, m_font, c.title,
+                                             { textX, y + 0.009f, textMaxW, 0.032f },
+                                             0.0225f, white, m_marqueeTimer, true);
+            } else {
+                VisualStyle::DrawTextEllipsis(r, m_font, c.title,
+                                              textX, y + 0.012f, 0.0220f, textMaxW, white);
+            }
+            VisualStyle::DrawTextEllipsis(r, m_font, c.artist + "  ·  " + Number(c.bpm, 0) + " BPM",
+                                          textX, y + 0.050f, 0.0145f, textMaxW, selected ? pink : dim);
         }
         EndPanelClipped(*m_songScrollPanel, r);
         DrawPanelScrollbar(*m_songScrollPanel, r);
@@ -2380,16 +2543,16 @@ void SceneSelect::OnRender(Renderer& r) {
         r.DrawText(m_font, "没有匹配的曲目",
                    emptyCard.x + emptyCard.width * 0.5f, emptyCard.y + emptyCard.height * 0.26f,
                    0.025f, white, TextAlign::Center);
-        r.DrawText(m_font, "清空搜索、切换灯态/定数筛选，或导入新谱面",
+        r.DrawText(m_font, "切换来源标签、清空搜索，或使用下方「导入」添加新谱面",
                    emptyCard.x + emptyCard.width * 0.5f, emptyCard.y + emptyCard.height * 0.60f,
-                   0.0155f, dim, TextAlign::Center);
+                   0.0150f, dim, TextAlign::Center);
     }
 
-    const NormRect slFooter = SubRect(m_layout.songListPanel, 0.022f, 0.942f, 0.595f, 0.042f);
-    VisualStyle::DrawTextFit(
+    const NormRect slFooter = SubRect(m_layout.songListPanel, 0.022f, 0.956f, 0.956f, 0.036f);
+    VisualStyle::DrawTextEllipsis(
         r, m_font,
-        std::to_string(m_visible.size()) + " 首  ·  ↑↓选曲  ←→难度  Tab切页  Space演奏",
-        slFooter.x, slFooter.y + 0.004f, 0.0142f, slFooter.width, dim);
+        std::to_string(m_visible.size()) + " 首匹配  ·  ↑↓选曲  ←→难度  Tab切页  F4模组  Enter演奏",
+        slFooter.x, slFooter.y + 0.002f, 0.0136f, slFooter.width, dim);
 
     // ── 3. 3-Tab Moonlit Glass Right Panel ───────────────────────────────────
     VisualStyle::DrawGlassCard(r, ToNorm(m_layout.rightPanel),
@@ -2422,11 +2585,14 @@ void SceneSelect::OnRender(Renderer& r) {
         const NormRect coverRect{ sb.x + sb.width * 0.026f, sb.y + (sb.height - coverH) * 0.5f, coverW, coverH };
         const float discCX = coverRect.x + coverRect.width * 0.56f;
         const float discCY = coverRect.y + coverRect.height * 0.50f;
+        const float pulse  = m_previewPlaying ? (0.5f + 0.5f * std::sin(m_time * 3.6f)) : 0.0f;
+        r.DrawSoftShadow(coverRect, 0.010f, 0.014f + 0.004f * pulse,
+                         { 246, 178, 206, static_cast<uint8_t>(52 + 56 * pulse) }, 0.0f, 10);
         if (m_previewPlaying) {
             sakura::audio::AudioVisualizer::GetInstance().RenderCircle(
                 r, discCX, discCY, coverH * 0.48f, { 246, 178, 206, 185 }, 0.72f);
         }
-        r.DrawSoftShadow(coverRect, 0.010f, 0.012f, { 4, 6, 14, 175 }, 0.004f, 8);
+        r.DrawSoftShadow(coverRect, 0.010f, 0.011f, { 4, 6, 14, 178 }, 0.004f, 8);
         if (activeCover != INVALID_HANDLE) {
             r.DrawSprite(activeCover, coverRect, 0.0f, Color::White, 1.0f);
         } else {
@@ -2436,34 +2602,49 @@ void SceneSelect::OnRender(Renderer& r) {
             r.DrawText(m_font, "樱", coverRect.x + coverRect.width * 0.5f, coverRect.y + coverRect.height * 0.22f,
                        coverH * 0.46f, pink, TextAlign::Center);
         }
-        r.DrawRoundedRectOutlineGradient(coverRect, 0.008f, { 250, 216, 157, 215 }, { 246, 178, 206, 120 }, 0.0018f, 8);
+        r.DrawRoundedRectOutlineGradient(coverRect, 0.008f,
+                                         { 250, 216, 157, static_cast<uint8_t>(195 + 55 * pulse) },
+                                         { 246, 178, 206, static_cast<uint8_t>(115 + 75 * pulse) },
+                                         0.0018f + 0.0006f * pulse, 8);
 
+        // 3-Tier Stage Banner Hierarchy: Tier 1 Marquee Title, Tier 2 Artist & Charter, Tier 3 Telemetry Capsules
         const float metaX = coverRect.x + coverRect.width + sb.width * 0.032f;
         const float metaW = std::max(0.05f, (sb.x + sb.width * 0.972f) - metaX);
-        VisualStyle::DrawTextFit(r, m_font, c.title, metaX, sb.y + sb.height * 0.11f,
-                                 std::min(0.031f, sb.height * 0.23f), metaW, white);
-        VisualStyle::DrawTextFit(r, m_font, c.artist, metaX, sb.y + sb.height * 0.43f,
-                                 std::min(0.0195f, sb.height * 0.15f), metaW, pink);
-        const std::string charterStr = "谱师  " + (c.charter.empty() ? std::string("Sakura Studio") : c.charter);
-        VisualStyle::DrawTextFit(r, m_font, charterStr, metaX, sb.y + sb.height * 0.67f,
-                                 std::min(0.0165f, sb.height * 0.13f), metaW, dim);
-        if (IsSelectedMatchingDaily() && m_dailyActiveSpec.has_value()) {
-            const std::string dGoal = !m_dailyActiveSpec->goalText.empty()
-                ? m_dailyActiveSpec->goalText
-                : ("目标 " + std::to_string(m_dailyActiveSpec->targetScore));
-            const std::string dLine = "今日课题 [" + m_dailyActiveSpec->dateUtc8 + "] · " + dGoal;
-            const float dY     = sb.y + sb.height * 0.84f;
-            const float dSz    = 0.0135f;
-            const float dLineH = std::max(dSz, r.MeasureText(m_font, dLine, dSz).height);
-            const float dIconH = dSz * 1.15f;
-            const float dIconW = dIconH * invAspect;
-            UIIcon::Draw(r, IconId::Sparkle, { metaX, dY + (dLineH - dIconH) * 0.5f, dIconW, dIconH }, gold);
-            const float dAdv = dIconW + 0.004f;
-            VisualStyle::DrawTextFit(r, m_font, dLine,
-                                     metaX + dAdv, dY, dSz, std::max(0.04f, metaW - dAdv), gold);
+        VisualStyle::DrawTextMarquee(r, m_font, c.title,
+                                     { metaX, sb.y + sb.height * 0.09f, metaW, sb.height * 0.26f },
+                                     std::min(0.0285f, sb.height * 0.19f), white, m_marqueeTimer, true);
+
+        const std::string charterName = c.charter.empty() ? std::string("Sakura Studio") : c.charter;
+        VisualStyle::DrawTextEllipsis(r, m_font, c.artist + "  ·  谱师 " + charterName,
+                                      metaX, sb.y + sb.height * 0.41f,
+                                      std::min(0.0172f, sb.height * 0.125f), metaW, pink);
+
+        const std::string bannerBpm = (m_maxBpm - m_minBpm > 0.5f)
+            ? (Number(m_minBpm, 0) + "~" + Number(m_maxBpm, 0) + " BPM")
+            : (Number(c.bpm, 0) + " BPM");
+        const bool showDailyPill = (IsSelectedMatchingDaily() && m_dailyActiveSpec.has_value());
+        const int pillCount  = showDailyPill ? 4 : 3;
+        const float pillGap  = 0.006f;
+        const float pillW    = std::max(0.035f, (metaW - static_cast<float>(pillCount - 1) * pillGap) / static_cast<float>(pillCount));
+        const float pillY    = sb.y + sb.height * 0.67f;
+        const float pillH    = sb.height * 0.20f;
+
+        VisualStyle::DrawBadgePill(r, { metaX, pillY, pillW, pillH },
+                                   bannerBpm, m_font, 0.0124f,
+                                   { 30, 36, 62, 224 }, gold, gold);
+        VisualStyle::DrawBadgePill(r, { metaX + (pillW + pillGap), pillY, pillW, pillH },
+                                   "时长 " + Duration(m_chartEnd), m_font, 0.0124f,
+                                   { 26, 36, 60, 224 }, cyan, white);
+        VisualStyle::DrawBadgePill(r, { metaX + 2.0f * (pillW + pillGap), pillY, pillW, pillH },
+                                   "物量 " + std::to_string(m_noteCount), m_font, 0.0124f,
+                                   { 40, 30, 62, 224 }, pink, white);
+        if (showDailyPill) {
+            VisualStyle::DrawBadgePill(r, { metaX + 3.0f * (pillW + pillGap), pillY, pillW, pillH },
+                                       "今日课题", m_font, 0.0120f,
+                                       { 68, 48, 34, 232 }, gold, gold, IconId::Sparkle);
         }
         PopRendererClip(r);
-        r.DrawRoundedRectOutlineGradient(sbNorm, 0.013f, { 250, 216, 157, 140 }, { 164, 174, 214, 52 }, 0.0014f, 10);
+        r.DrawRoundedRectOutlineGradient(sbNorm, 0.013f, { 250, 216, 157, 145 }, { 164, 174, 214, 56 }, 0.0014f, 10);
 
         // Active tab luminous indicator underline
         {
@@ -2534,19 +2715,19 @@ void SceneSelect::OnRender(Renderer& r) {
                 std::to_string(m_mouseNoteCount) + " (判" + std::to_string(m_noteCount) + ")"
             };
             for (int k = 0; k < 4; ++k) {
-                const NormRect tile = SubRect(tc, static_cast<float>(k) * 0.254f, 0.005f, 0.238f, 0.115f);
+                const NormRect tile = SubRect(tc, static_cast<float>(k) * 0.254f, 0.005f, 0.238f, 0.120f);
                 r.DrawRoundedGradientRect(tile, 0.007f,
                                           { 30, 36, 64, 195 }, { 20, 26, 48, 205 },
                                           { 22, 28, 52, 210 }, { 16, 20, 38, 215 }, 6, true);
                 r.DrawRoundedRectOutlineGradient(tile, 0.007f, { 250, 216, 157, 92 }, { 150, 160, 204, 38 }, 0.0010f, 6);
                 r.DrawText(m_font, statTitles[k], tile.x + 0.008f, tile.y + tile.height * 0.10f, 0.0118f, dim);
-                VisualStyle::DrawTextFit(r, m_font, statValues[k],
-                                         tile.x + 0.008f, tile.y + tile.height * 0.48f,
-                                         0.0160f, tile.width - 0.014f, k == 2 ? gold : (k == 3 ? pink : white));
+                VisualStyle::DrawTextEllipsis(r, m_font, statValues[k],
+                                              tile.x + 0.008f, tile.y + tile.height * 0.48f,
+                                              0.0158f, tile.width - 0.014f, k == 2 ? gold : (k == 3 ? pink : white));
             }
 
             // Personal Best Showcase Card
-            const NormRect pbCard = SubRect(tc, 0.0f, 0.135f, 1.0f, 0.220f);
+            const NormRect pbCard = SubRect(tc, 0.0f, 0.145f, 1.0f, 0.312f);
             VisualStyle::DrawGlassCard(r, pbCard,
                                        { 40, 36, 72, 215 }, { 22, 26, 50, 228 },
                                        { 250, 216, 157, 155 }, { 246, 178, 206, 75 }, 0.011f, 0.34f);
@@ -2554,22 +2735,22 @@ void SceneSelect::OnRender(Renderer& r) {
                 const char* gStr   = GradeLabel(m_best->grade);
                 const double ppVal = PPCalculator::CalculatePP(*m_best, diffInfo.level);
                 const double rtVal = PPCalculator::CalculateChartRating(*m_best, diffInfo.level);
-                const NormRect gradeBox = SubNorm(pbCard, 0.024f, 0.16f, 0.135f, 0.68f);
-                VisualStyle::DrawBadgePill(r, gradeBox, gStr, m_font, 0.023f,
+                const NormRect gradeBox = SubNorm(pbCard, 0.024f, 0.18f, 0.135f, 0.64f);
+                VisualStyle::DrawBadgePill(r, gradeBox, gStr, m_font, 0.024f,
                                            { 78, 48, 88, 232 }, gold, gold);
 
                 const float infoX = gradeBox.x + gradeBox.width + pbCard.width * 0.030f;
                 r.DrawText(m_font, "个人最佳  " + std::to_string(m_best->score),
-                           infoX, pbCard.y + pbCard.height * 0.14f, 0.0205f, white);
+                           infoX, pbCard.y + pbCard.height * 0.18f, 0.0205f, white);
                 const std::string lampTag = m_best->isAllPerfect ? " · AP"
                     : (m_best->isFullCombo ? " · FC" : " · CLR");
-                VisualStyle::DrawTextFit(
+                VisualStyle::DrawTextEllipsis(
                     r, m_font,
                     "准确率 " + Number(m_best->accuracy, 2) + "%   ·   连击 " + std::to_string(m_best->maxCombo) + "x" + lampTag,
                     infoX, pbCard.y + pbCard.height * 0.56f, 0.0148f, pbCard.width * 0.54f, dim);
 
                 r.DrawText(m_font, Number(static_cast<float>(ppVal), 1) + " PP",
-                           pbCard.x + pbCard.width - 0.014f, pbCard.y + pbCard.height * 0.15f,
+                           pbCard.x + pbCard.width - 0.014f, pbCard.y + pbCard.height * 0.18f,
                            0.0195f, gold, TextAlign::Right);
                 const std::string rtDisplay = "Rating " + PPCalculator::FormatRating(rtVal);
                 const float rtFontSz = 0.0142f;
@@ -2585,16 +2766,17 @@ void SceneSelect::OnRender(Renderer& r) {
                              gold);
             } else {
                 r.DrawText(m_font, "个人最佳记录  —  尚未游玩该难度",
-                           pbCard.x + 0.018f, pbCard.y + pbCard.height * 0.20f, 0.0190f, pink);
-                r.DrawText(m_font, "完成正式演奏后将自动结算评级、连击灯态与单曲 PP / Rating",
-                           pbCard.x + 0.018f, pbCard.y + pbCard.height * 0.58f, 0.0142f, dim);
+                           pbCard.x + 0.018f, pbCard.y + pbCard.height * 0.22f, 0.0190f, pink);
+                VisualStyle::DrawTextEllipsis(r, m_font, "完成正式演奏后将自动结算评级、连击灯态与单曲 PP / Rating",
+                                              pbCard.x + 0.018f, pbCard.y + pbCard.height * 0.58f,
+                                              0.0142f, pbCard.width - 0.036f, dim);
             }
 
-            const float quickH = tc.height * 0.105f;
-            const float minQY  = tc.y + tc.height * 0.370f;
-            const float maxQY  = std::max(minQY, tc.y + tc.height * 0.525f - quickH);
+            const float quickH = tc.height * 0.108f;
+            const float minQY  = tc.y + tc.height * 0.485f;
+            const float maxQY  = std::max(minQY, tc.y + tc.height * 0.625f - quickH);
             const float quickY = std::clamp(0.615f - quickH * 0.5f, minQY, maxQY);
-            const float npsY   = quickY + quickH + tc.height * 0.024f;
+            const float npsY   = quickY + quickH + tc.height * 0.028f;
             const float npsH   = std::max(0.055f, (tc.y + tc.height * 0.992f) - npsY);
             drawNpsCurve({ tc.x, npsY, tc.width, npsH }, false);
         } else if (m_rightTab == 1) {
@@ -2699,8 +2881,8 @@ void SceneSelect::OnRender(Renderer& r) {
                                 ? row.username
                                 : ("[" + row.danBadge + "] " + row.username);
                             const float rightReserve = row.hasReplay ? 0.210f : 0.148f;
-                            VisualStyle::DrawTextFit(r, m_font, userLabel, rr.x + 0.044f, ry + 0.010f,
-                                                     0.0152f, std::max(0.04f, rr.width - rightReserve - 0.052f), white);
+                            VisualStyle::DrawTextEllipsis(r, m_font, userLabel, rr.x + 0.044f, ry + 0.010f,
+                                                          0.0152f, std::max(0.04f, rr.width - rightReserve - 0.052f), white);
 
                             if (m_best.has_value() && row.userId != me.id && (isTarget || m_leaderboardViewMode == 2)) {
                                 const int delta = m_best->score - row.score;
@@ -2793,9 +2975,9 @@ void SceneSelect::OnRender(Renderer& r) {
                         itemTextX += adv;
                         itemTextW = std::max(0.04f, itemTextW - adv);
                     }
-                    VisualStyle::DrawTextFit(r, m_font, item.title + "   " + item.subtitle,
-                                             itemTextX, ry + 0.010f, 0.0142f,
-                                             itemTextW, item.isPersonalBest ? gold : white);
+                    VisualStyle::DrawTextEllipsis(r, m_font, item.title + "   " + item.subtitle,
+                                                  itemTextX, ry + 0.010f, 0.0142f,
+                                                  itemTextW, item.isPersonalBest ? gold : white);
                     VisualStyle::DrawBadgePill(
                         r, { rr.x + rr.width - 0.060f, ry + 0.007f, 0.054f, kReplayRowHeight - 0.014f },
                         "播放", m_font, 0.0118f, { 44, 52, 84, 228 }, pink, white);
@@ -2812,8 +2994,24 @@ void SceneSelect::OnRender(Renderer& r) {
     }
 
     for (auto& b : m_buttons) b->Render(r);
+    for (auto& b : m_dockButtons) b->Render(r);
     if (m_modsButton) m_modsButton->Render(r);
-    if (m_startButton) m_startButton->Render(r);
+    if (m_startButton) {
+        const NormRect heroRect = ToNorm(m_layout.heroStartButton);
+        if (m_selected >= 0) {
+            const bool asDaily  = (m_options.mode == PlayMode::Standard && m_playAsDaily && IsSelectedMatchingDaily());
+            const bool asSeason = m_options.isSeasonMatch;
+            const float glowPulse = 0.5f + 0.5f * std::sin(m_time * 3.0f);
+            const Color outerGlow = asDaily ? Color{ 250, 198, 96, static_cast<uint8_t>(68 + 36 * glowPulse) }
+                : (asSeason ? Color{ 112, 218, 255, static_cast<uint8_t>(68 + 36 * glowPulse) }
+                            : Color{ 246, 128, 178, static_cast<uint8_t>(74 + 40 * glowPulse) });
+            const Color innerGlow = asDaily ? Color{ 255, 228, 152, 92 }
+                : (asSeason ? Color{ 152, 238, 255, 92 } : Color{ 250, 216, 157, 96 });
+            r.DrawSoftShadow(heroRect, 0.012f, 0.018f, outerGlow, 0.002f, 10);
+            r.DrawSoftShadow(heroRect, 0.012f, 0.008f, innerGlow, 0.0f, 10);
+        }
+        m_startButton->Render(r);
+    }
     m_particles.Render(r);
     if (m_modDrawerOpen) RenderModDrawer(r);
     if (m_profileModal) m_profileModal->Render(r);
@@ -3146,6 +3344,7 @@ void SceneSelect::OnEvent(const SDL_Event& e) {
 
     if (m_modsButton && m_modsButton->HandleEvent(e)) return;
     if (m_startButton && m_startButton->HandleEvent(e)) return;
+    for (auto& b : m_dockButtons) if (b->HandleEvent(e)) return;
     for (auto& b : m_buttons) if (b->HandleEvent(e)) return;
     if (m_selected >= 0) {
         for (auto& b : m_detailButtons) if (b->HandleEvent(e)) return;
@@ -3165,12 +3364,11 @@ void SceneSelect::OnEvent(const SDL_Event& e) {
                 const float inCard = localY - static_cast<float>(row) * kSongRowStep;
                 if (row >= 0 && row < static_cast<int>(m_visible.size()) && inCard <= kSongRowHeight) {
                     const int chartIdx = m_visible[row];
-                    const float invAspect = static_cast<float>(std::max(1, m_layoutH)) / static_cast<float>(std::max(1, m_layoutW));
-                    const float indent    = (chartIdx == m_selected) ? 0.008f : 0.004f;
-                    const float thumbH    = kSongRowHeight * 0.74f;
-                    const float thumbW    = std::min((availW - indent) * 0.14f, thumbH * invAspect);
-                    const float starX     = songVp.x + indent + 0.012f + thumbW + 0.006f;
-                    if (mouse.x >= starX && mouse.x <= starX + 0.024f && inCard >= 0.008f && inCard <= 0.040f) {
+                    const float indent = (chartIdx == m_selected) ? 0.008f : 0.004f;
+                    const float cardY  = songVp.y + static_cast<float>(row) * kSongRowStep - m_songScrollPanel->GetScrollOffset();
+                    const NormRect cardRect{ songVp.x + indent, cardY, std::max(0.05f, availW - indent), kSongRowHeight };
+                    const NormRect starRect = SongCardStarRect(cardRect);
+                    if (HitNormRect(starRect, mouse.x, mouse.y)) {
                         sakura::audio::AudioManager::GetInstance().PlayUISFX(sakura::audio::UISFXType::ButtonClick);
                         FavoriteById(m_charts[chartIdx].id);
                         return;

@@ -70,6 +70,8 @@ struct SelectScreenLayout
 {
     LayoutRect topBar;
     LayoutRect filterBar;
+    LayoutRect sourceRow;
+    LayoutRect searchRow;
     LayoutRect songListPanel;
     LayoutRect rightPanel;
     LayoutRect songBanner;
@@ -77,8 +79,13 @@ struct SelectScreenLayout
     LayoutRect rightTabStrip;
     LayoutRect rightTabContent;
     LayoutRect startButtonArea;
+    LayoutRect secondaryDock;
+    LayoutRect heroStartButton;
 };
 
 SelectScreenLayout ComputeSelectScreenLayout(int screenW, int screenH) noexcept;
+
+// Computes centered symmetric safe-zone viewport in [0, 1] x [0, 1] for ultrawide (21:9, 32:9) displays.
+LayoutRect ComputeSafeAspectViewport(int screenW, int screenH, float maxAspect = 18.5f / 9.0f) noexcept;
 
 } // namespace sakura::ui

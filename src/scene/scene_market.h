@@ -8,6 +8,7 @@
 #include "net/api_client.h"
 #include "ui/button.h"
 #include "ui/progress_bar.h"
+#include "ui/scroll_layout_math.h"
 #include "ui/slider.h"
 #include "ui/text_input.h"
 #include "ui/top_bar.h"
@@ -72,8 +73,14 @@ private:
     std::unique_ptr<sakura::ui::Button>      m_btnDownload;
     std::unique_ptr<sakura::ui::Button>      m_btnPlayInstalled;
 
-    // 异步封面缩略图缓存与状态
+    // 超宽屏安全视口缓存
+    sakura::ui::LayoutRect               m_safeViewport{ 0.0f, 0.0f, 1.0f, 1.0f };
+    int                                  m_layoutW      = 0;
+    int                                  m_layoutH      = 0;
+
+    // 异步封面缩略图缓存与淡入状态
     std::unordered_map<std::string, sakura::core::TextureHandle> m_coverTextures;
+    std::unordered_map<std::string, float>                       m_coverFadeAlpha;
     std::unordered_set<std::string>                              m_coverPending;
     std::unordered_set<std::string>                              m_coverFailed;
     std::shared_ptr<sakura::net::CancelToken>                    m_coverCancelToken;
@@ -100,15 +107,21 @@ private:
     int                                      m_selected = -1;
     int                                      m_scroll   = 0;
     int                                      m_total    = 0;
+    int                                      m_hoveredStar = 0;
+    float                                    m_downloadElapsedSec = 0.0f;
+    float                                    m_downloadSpeedBps   = 0.0f;
+    std::size_t                              m_downloadTotalBytes = 0;
     bool                                     m_loading  = false;
     bool                                     m_downloading = false;
     bool                                     m_uploading   = false;
     std::string                              m_statusMessage;
 
+    void ApplyLayout(int screenW, int screenH);
     void RefreshMarket();
     void RefreshInstallStates();
     void SelectItem(int index);
     void UpdateSortButtonStyles();
+    void UpdateStarButtonStyles();
     void UpdateDetailButtons();
     void UpdateBatchUpdateButton();
     void RequestCoverIfNeeded(const sakura::net::MarketChartItem& item);

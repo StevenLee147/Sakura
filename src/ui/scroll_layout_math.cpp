@@ -70,15 +70,8 @@ struct HorizontalBand
 
 HorizontalBand ComputeUltrawideBand(int screenW, int screenH) noexcept
 {
-    const float w = static_cast<float>(std::max(1, screenW));
-    const float h = static_cast<float>(std::max(1, screenH));
-    const float aspect = w / h;
-    if (aspect > 2.0f)
-    {
-        const float scaleX = std::clamp(2.0f / aspect, 0.65f, 1.0f);
-        return HorizontalBand{ (1.0f - scaleX) * 0.5f, scaleX };
-    }
-    return HorizontalBand{ 0.0f, 1.0f };
+    const LayoutRect safeVp = ComputeSafeAspectViewport(screenW, screenH);
+    return HorizontalBand{ safeVp.x, safeVp.width };
 }
 
 } // namespace
@@ -364,24 +357,57 @@ MenuHubLayout ComputeMenuHubLayout(int screenW, int screenH) noexcept
     return out;
 }
 
+LayoutRect ComputeSafeAspectViewport(int screenW, int screenH, float maxAspect) noexcept
+{
+    if (screenW <= 0 || screenH <= 0)
+    {
+        return LayoutRect{ 0.0f, 0.0f, 1.0f, 1.0f };
+    }
+
+    const double safeMaxAspect = (std::isfinite(maxAspect) && maxAspect > 0.0f)
+        ? static_cast<double>(maxAspect)
+        : (18.5 / 9.0);
+    const double aspect = static_cast<double>(screenW) / static_cast<double>(screenH);
+    if (!std::isfinite(aspect) || aspect <= safeMaxAspect)
+    {
+        return LayoutRect{ 0.0f, 0.0f, 1.0f, 1.0f };
+    }
+
+    const double clampedWidth = std::clamp(safeMaxAspect / aspect, 0.05, 1.0);
+    const float safeX         = static_cast<float>((1.0 - clampedWidth) * 0.5);
+    const float safeW         = 1.0f - 2.0f * safeX;
+    return LayoutRect{ safeX, 0.0f, safeW, 1.0f };
+}
+
 SelectScreenLayout ComputeSelectScreenLayout(int screenW, int screenH) noexcept
 {
-    const HorizontalBand band = ComputeUltrawideBand(screenW, screenH);
+    const LayoutRect safeVp = ComputeSafeAspectViewport(screenW, screenH);
+    const HorizontalBand band{ safeVp.x, safeVp.width };
 
     SelectScreenLayout out{};
     out.topBar        = LayoutRect{ 0.0f, 0.0f, 1.0f, 0.044f };
-    out.filterBar     = band.Map(LayoutRect{ 0.035f, 0.056f, 0.930f, 0.052f });
-    out.songListPanel = band.Map(LayoutRect{ 0.035f, 0.122f, 0.450f, 0.820f });
-    out.rightPanel    = band.Map(LayoutRect{ 0.502f, 0.122f, 0.463f, 0.820f });
 
-    // Subdivide rightPanel (x: 0.502..0.965, y: 0.122..0.942) cleanly with non-overlapping Y ranges
+    // Left column (x: 0.035..0.485): 2-row compact filterBar + spacious songListPanel (height = 0.812 >= 0.78)
+    constexpr float kLeftX = 0.035f;
+    constexpr float kLeftW = 0.450f;
+    out.filterBar     = band.Map(LayoutRect{ kLeftX, 0.048f, kLeftW, 0.078f }); // 0.048 .. 0.126
+    out.sourceRow     = band.Map(LayoutRect{ 0.042f, 0.052f, 0.436f, 0.032f }); // 0.052 .. 0.084 (inside filterBar)
+    out.searchRow     = band.Map(LayoutRect{ 0.042f, 0.090f, 0.436f, 0.032f }); // 0.090 .. 0.122 (inside filterBar, gap 0.006)
+    out.songListPanel = band.Map(LayoutRect{ kLeftX, 0.134f, kLeftW, 0.812f }); // 0.134 .. 0.946 (gap 0.008)
+
+    // Right column (x: 0.502..0.965, symmetric outer margin 0.035)
+    out.rightPanel    = band.Map(LayoutRect{ 0.502f, 0.048f, 0.463f, 0.898f }); // 0.048 .. 0.946
+
+    // Subdivide rightPanel cleanly with non-overlapping Y ranges
     constexpr float kInnerX       = 0.518f;
     constexpr float kInnerW       = 0.431f;
-    out.songBanner      = band.Map(LayoutRect{ kInnerX, 0.138f, kInnerW, 0.168f }); // 0.138 .. 0.306
-    out.diffStrip       = band.Map(LayoutRect{ kInnerX, 0.318f, kInnerW, 0.048f }); // 0.318 .. 0.366 (gap 0.012)
-    out.rightTabStrip   = band.Map(LayoutRect{ kInnerX, 0.378f, kInnerW, 0.044f }); // 0.378 .. 0.422 (gap 0.012)
-    out.rightTabContent = band.Map(LayoutRect{ kInnerX, 0.434f, kInnerW, 0.418f }); // 0.434 .. 0.852 (gap 0.012)
-    out.startButtonArea = band.Map(LayoutRect{ kInnerX, 0.866f, kInnerW, 0.060f }); // 0.866 .. 0.926 (gap 0.014)
+    out.songBanner      = band.Map(LayoutRect{ kInnerX, 0.062f, kInnerW, 0.184f }); // 0.062 .. 0.246
+    out.diffStrip       = band.Map(LayoutRect{ kInnerX, 0.258f, kInnerW, 0.052f }); // 0.258 .. 0.310 (gap 0.012)
+    out.rightTabStrip   = band.Map(LayoutRect{ kInnerX, 0.322f, kInnerW, 0.044f }); // 0.322 .. 0.366 (gap 0.012)
+    out.rightTabContent = band.Map(LayoutRect{ kInnerX, 0.378f, kInnerW, 0.430f }); // 0.378 .. 0.808 (gap 0.012)
+    out.startButtonArea = band.Map(LayoutRect{ 0.516f, 0.818f, 0.435f, 0.118f }); // 0.818 .. 0.936 (gap 0.010)
+    out.secondaryDock   = band.Map(LayoutRect{ kInnerX, 0.820f, kInnerW, 0.044f }); // 0.820 .. 0.864 (inside startButtonArea)
+    out.heroStartButton = band.Map(LayoutRect{ kInnerX, 0.872f, kInnerW, 0.062f }); // 0.872 .. 0.934 (inside startButtonArea, gap 0.008)
 
     return out;
 }

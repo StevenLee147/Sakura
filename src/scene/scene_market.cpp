@@ -67,27 +67,70 @@ std::unique_ptr<Button> MakeBtn(NormRect rect, const std::string& label, FontHan
     return btn;
 }
 
+constexpr NormRect MapVP(const LayoutRect& vp, NormRect r) noexcept
+{
+    return NormRect{
+        vp.x + r.x * vp.width,
+        vp.y + r.y * vp.height,
+        r.width * vp.width,
+        r.height * vp.height
+    };
+}
+
+constexpr float MapVPX(const LayoutRect& vp, float x) noexcept { return vp.x + x * vp.width; }
+constexpr float MapVPY(const LayoutRect& vp, float y) noexcept { return vp.y + y * vp.height; }
+constexpr float MapVPW(const LayoutRect& vp, float w) noexcept { return w * vp.width; }
+constexpr float MapVPH(const LayoutRect& vp, float h) noexcept { return h * vp.height; }
+
+void DrawSkeletonShimmer(Renderer& r, NormRect rect, float cornerRadius, float animTime, float noteScale = 0.46f)
+{
+    const bool reducedMotion = Config::GetInstance().Get<bool>("graphics.reduced_motion", false);
+    const float t    = reducedMotion ? 0.0f : animTime;
+    const float wave = 0.5f + 0.5f * std::sin(t * 4.2f);
+    const auto  shA  = static_cast<uint8_t>(std::clamp(static_cast<int>(38.0f + wave * 30.0f), 0, 255));
+    const auto  shB  = static_cast<uint8_t>(std::clamp(static_cast<int>(28.0f + wave * 24.0f), 0, 255));
+    r.DrawRoundedGradientRect(
+        rect, cornerRadius,
+        { shA, 36, 70, 242 }, { 26, shB, 66, 242 },
+        { 20, 26, 50, 246 }, { shA, 32, 62, 242 }, 8, true);
+
+    if (!reducedMotion && rect.width > 0.004f && rect.height > 0.004f)
+    {
+        const float sweepPhase = std::fmod(t * 0.88f, 1.50f) - 0.25f;
+        const float bandW      = rect.width * 0.46f;
+        const float bandX      = rect.x + sweepPhase * rect.width - bandW * 0.5f;
+        r.PushClipRect(rect);
+        r.DrawGradientRect(
+            { bandX, rect.y, bandW * 0.5f, rect.height },
+            { 250, 216, 157, 0 }, { 250, 224, 186, 46 },
+            { 246, 178, 206, 0 }, { 246, 196, 220, 34 });
+        r.DrawGradientRect(
+            { bandX + bandW * 0.5f, rect.y, bandW * 0.5f, rect.height },
+            { 250, 224, 186, 46 }, { 250, 216, 157, 0 },
+            { 246, 196, 220, 34 }, { 246, 178, 206, 0 });
+        r.PopClipRect();
+    }
+
+    UIIcon::Draw(r, IconId::MusicNote, rect,
+        { 246, 178, 206, static_cast<uint8_t>(118 + static_cast<int>(wave * 92.0f)) }, noteScale);
+}
+
 void DrawCoverFrame(Renderer& r, FontHandle font, NormRect rect, float cornerRadius,
-                    TextureHandle coverTex, bool isLoading, bool highlighted,
+                    TextureHandle coverTex, float coverAlpha, bool isLoading, bool highlighted,
                     bool previewActive, float animTime)
 {
     (void)font;
     r.DrawSoftShadow(rect, cornerRadius, 0.010f, { 4, 6, 14, 155 }, 0.003f, 8);
+    const float clampedAlpha = std::clamp(coverAlpha, 0.0f, 1.0f);
     if (coverTex != INVALID_HANDLE)
     {
-        r.DrawSprite(coverTex, rect, 0.0f, Color::White, 1.0f);
+        if (clampedAlpha < 0.995f)
+            DrawSkeletonShimmer(r, rect, cornerRadius, animTime, 0.44f);
+        r.DrawSprite(coverTex, rect, 0.0f, Color::White, clampedAlpha);
     }
     else if (isLoading)
     {
-        const float wave  = 0.5f + 0.5f * std::sin(animTime * 4.2f);
-        const auto  shA   = static_cast<uint8_t>(std::clamp(static_cast<int>(44.0f + wave * 34.0f), 0, 255));
-        const auto  shB   = static_cast<uint8_t>(std::clamp(static_cast<int>(30.0f + wave * 28.0f), 0, 255));
-        r.DrawRoundedGradientRect(
-            rect, cornerRadius,
-            { shA, 38, 72, 240 }, { 28, shB, 68, 240 },
-            { 22, 28, 52, 245 }, { shA, 34, 64, 240 }, 8, true);
-        UIIcon::Draw(r, IconId::MusicNote, rect,
-            { 246, 178, 206, static_cast<uint8_t>(110 + static_cast<int>(wave * 90.0f)) }, 0.46f);
+        DrawSkeletonShimmer(r, rect, cornerRadius, animTime, 0.46f);
     }
     else
     {
@@ -118,6 +161,40 @@ void DrawCoverFrame(Renderer& r, FontHandle font, NormRect rect, float cornerRad
     const Color botBorder = previewActive ? kCyan : Color{ 132, 144, 192, 85 };
     r.DrawRoundedRectOutlineGradient(rect, cornerRadius, topBorder, botBorder, 0.0016f, 8);
 }
+
+void DrawMiniPreviewEqualizer(Renderer& r, NormRect area, float animTime)
+{
+    if (area.width <= 0.001f || area.height <= 0.001f)
+        return;
+
+    const bool reducedMotion = Config::GetInstance().Get<bool>("graphics.reduced_motion", false);
+    const auto& bands = sakura::audio::AudioVisualizer::GetInstance().GetBands();
+    constexpr std::array<std::size_t, 5> kBandIdx{ 1, 5, 10, 16, 22 };
+    constexpr std::array<float, 5>       kPhase{ 0.0f, 1.15f, 2.30f, 3.45f, 4.60f };
+    constexpr std::array<float, 5>       kStaticLv{ 0.45f, 0.82f, 0.64f, 0.92f, 0.54f };
+
+    const float gap  = area.width * 0.11f;
+    const float barW = std::max(0.0012f, (area.width - gap * 4.0f) / 5.0f);
+    for (std::size_t i = 0; i < 5; ++i)
+    {
+        float level = kStaticLv[i];
+        if (!reducedMotion)
+        {
+            const float bandEnergy = std::clamp(bands[kBandIdx[i]], 0.0f, 1.0f);
+            const float synthWave  = 0.28f + 0.54f * (0.5f + 0.5f * std::sin(animTime * (6.4f + static_cast<float>(i) * 1.15f) + kPhase[i]));
+            level = std::clamp(std::max(synthWave, bandEnergy * 0.95f + 0.18f), 0.22f, 1.0f);
+        }
+        const float barH = area.height * level;
+        const float bx   = area.x + static_cast<float>(i) * (barW + gap);
+        const float by   = area.y + (area.height - barH);
+        const Color topC = (i % 2 == 0) ? kMint : kGold;
+        const Color botC = (i % 2 == 0) ? kCyan : kPink;
+        r.DrawRoundedGradientRect(
+            { bx, by, barW, barH },
+            barW * 0.5f,
+            topC, topC, botC, botC, 4, true);
+    }
+}
 } // namespace
 
 SceneMarket::SceneMarket(SceneManager& manager)
@@ -143,11 +220,15 @@ void SceneMarket::OnEnter()
         m_previewCancelToken.reset();
     }
     m_batchUpdateQueue.clear();
-    m_batchTotal     = 0;
-    m_batchCompleted = 0;
-    m_batchFailed    = 0;
-    m_batchUpdating  = false;
-    m_downloading    = false;
+    m_batchTotal         = 0;
+    m_batchCompleted     = 0;
+    m_batchFailed        = 0;
+    m_batchUpdating      = false;
+    m_downloading        = false;
+    m_hoveredStar        = 0;
+    m_downloadElapsedSec = 0.0f;
+    m_downloadSpeedBps   = 0.0f;
+    m_downloadTotalBytes = 0;
 
     m_topBar = std::make_unique<TopBar>("ATELIER MARKET  ·  在线谱面市场", m_font,
         [this]() { m_manager.SwitchScene(std::make_unique<SceneMenu>(m_manager), TransitionType::SilkShutter, 0.36f); });
@@ -218,13 +299,13 @@ void SceneMarket::OnEnter()
     {
         const int stars = i + 1;
         m_starButtons[static_cast<std::size_t>(i)] = MakeBtn(
-            { 0.515f + static_cast<float>(i) * 0.086f, 0.650f, 0.078f, 0.038f },
-            std::to_string(stars), m_font,
-            [this, stars]() { SubmitRating(stars); }, ButtonVariant::Secondary, 0.0175f);
-        m_starButtons[static_cast<std::size_t>(i)]->SetIcon(IconId::StarFilled);
+            { 0.515f + static_cast<float>(i) * 0.034f, 0.644f, 0.026f, 0.042f },
+            "", m_font,
+            [this, stars]() { SubmitRating(stars); }, ButtonVariant::Secondary, 0.016f);
+        m_starButtons[static_cast<std::size_t>(i)]->SetIcon(IconId::StarOutline, 0.52f);
     }
 
-    m_downloadBar = std::make_unique<ProgressBar>(NormRect{ 0.515f, 0.728f, 0.425f, 0.032f }, 0.008f);
+    m_downloadBar = std::make_unique<ProgressBar>(NormRect{ 0.554f, 0.728f, 0.386f, 0.032f }, 0.008f);
     m_downloadBar->SetShowPercentage(true, m_font, 0.016f);
     m_downloadBar->SetValueImmediate(0.0f);
 
@@ -235,8 +316,56 @@ void SceneMarket::OnEnter()
         [this]() { PlaySelectedInLibrary(); }, ButtonVariant::Accent, 0.020f);
     m_btnPlayInstalled->SetIcon(IconId::Play);
 
+    int initW = 1920;
+    int initH = 1080;
+    if (SDL_Window* win = SDL_GetKeyboardFocus())
+        SDL_GetWindowSizeInPixels(win, &initW, &initH);
+    ApplyLayout(initW, initH);
+
     UpdateDetailButtons();
     RefreshMarket();
+}
+
+void SceneMarket::ApplyLayout(int screenW, int screenH)
+{
+    m_layoutW      = std::max(1, screenW);
+    m_layoutH      = std::max(1, screenH);
+    m_safeViewport = ComputeSafeAspectViewport(m_layoutW, m_layoutH);
+    const auto& vp = m_safeViewport;
+    const float invAspect = static_cast<float>(m_layoutH) / static_cast<float>(m_layoutW);
+
+    if (m_searchInput)      m_searchInput->SetBounds(MapVP(vp, { 0.040f, 0.160f, 0.242f, 0.048f }));
+    for (int i = 0; i < 3; ++i)
+    {
+        if (auto& btn = m_sortButtons[static_cast<std::size_t>(i)])
+            btn->SetBounds(MapVP(vp, { 0.290f + static_cast<float>(i) * 0.058f, 0.160f, 0.054f, 0.048f }));
+    }
+    if (m_minLevelSlider)   m_minLevelSlider->SetBounds(MapVP(vp, { 0.555f, 0.178f, 0.102f, 0.032f }));
+    if (m_maxLevelSlider)   m_maxLevelSlider->SetBounds(MapVP(vp, { 0.722f, 0.178f, 0.102f, 0.032f }));
+    if (m_btnApplyFilter)   m_btnApplyFilter->SetBounds(MapVP(vp, { 0.878f, 0.174f, 0.062f, 0.038f }));
+
+    if (m_btnBatchUpdate)   m_btnBatchUpdate->SetBounds(MapVP(vp, { 0.435f, 0.064f, 0.162f, 0.044f }));
+    if (m_btnUploadPackage) m_btnUploadPackage->SetBounds(MapVP(vp, { 0.605f, 0.064f, 0.147f, 0.044f }));
+    if (m_btnRefresh)       m_btnRefresh->SetBounds(MapVP(vp, { 0.760f, 0.064f, 0.095f, 0.044f }));
+    if (m_btnGoLibrary)     m_btnGoLibrary->SetBounds(MapVP(vp, { 0.863f, 0.064f, 0.097f, 0.044f }));
+    if (m_btnBack)          m_btnBack->SetBounds(MapVP(vp, { 0.040f, 0.909f, 0.145f, 0.055f }));
+
+    if (m_btnPreviewToggle) m_btnPreviewToggle->SetBounds(MapVP(vp, { 0.642f, 0.374f, 0.132f, 0.038f }));
+
+    const float starH   = MapVPH(vp, 0.042f);
+    const float starW   = std::clamp(starH * invAspect, 0.014f, MapVPW(vp, 0.046f));
+    const float starGap = MapVPW(vp, 0.008f);
+    const float starX0  = MapVPX(vp, 0.515f);
+    const float starY   = MapVPY(vp, 0.644f);
+    for (int i = 0; i < 5; ++i)
+    {
+        if (auto& sb = m_starButtons[static_cast<std::size_t>(i)])
+            sb->SetBounds({ starX0 + static_cast<float>(i) * (starW + starGap), starY, starW, starH });
+    }
+
+    if (m_downloadBar)      m_downloadBar->SetBounds(MapVP(vp, { 0.554f, 0.728f, 0.386f, 0.032f }));
+    if (m_btnDownload)      m_btnDownload->SetBounds(MapVP(vp, { 0.515f, 0.785f, 0.210f, 0.054f }));
+    if (m_btnPlayInstalled) m_btnPlayInstalled->SetBounds(MapVP(vp, { 0.735f, 0.785f, 0.205f, 0.054f }));
 }
 
 void SceneMarket::OnExit()
@@ -282,6 +411,7 @@ void SceneMarket::ReleaseCoverTextures()
             rm.UnloadTexture(handle);
     }
     m_coverTextures.clear();
+    m_coverFadeAlpha.clear();
     m_coverPending.clear();
     m_coverFailed.clear();
 }
@@ -322,7 +452,9 @@ void SceneMarket::RequestCoverIfNeeded(const MarketChartItem& item)
                     {
                         ResourceManager::GetInstance().UnloadTexture(prev->second);
                     }
-                    m_coverTextures[chartId] = *loaded;
+                    const bool instantFade = Config::GetInstance().Get<bool>("graphics.reduced_motion", false);
+                    m_coverTextures[chartId]  = *loaded;
+                    m_coverFadeAlpha[chartId] = instantFade ? 1.0f : 0.0f;
                     m_coverFailed.erase(chartId);
                     return;
                 }
@@ -405,6 +537,7 @@ void SceneMarket::StartPreviewForTarget(const std::string& chartId)
             audio.SetPlaybackSpeed(1.0f);
             if (audio.CrossfadeMusic(res.localPath, startSecD, startSecD, startSecD + 22.0, 280))
             {
+                sakura::audio::AudioVisualizer::GetInstance().SetSourceFile(res.localPath);
                 m_playingPreviewId = chartId;
             }
             else
@@ -477,7 +610,7 @@ void SceneMarket::UpdateBatchUpdateButton()
     m_btnBatchUpdate->SetText(updateCount > 0
         ? ("一键更新已装谱面 (" + std::to_string(updateCount) + ")")
         : "已装谱面均为最新");
-    m_btnBatchUpdate->SetIcon(updateCount > 0 ? IconId::Download : IconId::Check, 0.44f);
+    m_btnBatchUpdate->SetIcon(updateCount > 0 ? IconId::SyncSpin : IconId::Check, 0.44f);
     VisualStyle::ApplyButton(m_btnBatchUpdate.get(),
         updateCount > 0 ? ButtonVariant::Primary : ButtonVariant::Secondary);
     m_btnBatchUpdate->SetEnabled(updateCount > 0 && !m_downloading && !m_batchUpdating);
@@ -501,7 +634,7 @@ void SceneMarket::RefreshInstallStates()
         m_btnBatchUpdate->SetText(updateCount > 0
             ? ("一键更新已装谱面 (" + std::to_string(updateCount) + ")")
             : "已装谱面均为最新");
-        m_btnBatchUpdate->SetIcon(updateCount > 0 ? IconId::Download : IconId::Check, 0.44f);
+        m_btnBatchUpdate->SetIcon(updateCount > 0 ? IconId::SyncSpin : IconId::Check, 0.44f);
         VisualStyle::ApplyButton(m_btnBatchUpdate.get(),
             updateCount > 0 ? ButtonVariant::Primary : ButtonVariant::Secondary);
         m_btnBatchUpdate->SetEnabled(updateCount > 0 && !m_downloading && !m_batchUpdating);
@@ -576,16 +709,9 @@ void SceneMarket::UpdateDetailButtons()
         if (b) b->SetEnabled(!m_batchUpdating);
     }
 
-    for (int i = 0; i < 5; ++i)
-    {
-        auto& sb = m_starButtons[static_cast<std::size_t>(i)];
-        if (!sb) continue;
-        sb->SetIcon(IconId::StarFilled);
-        sb->SetEnabled(valid && !busy);
-        const int myR = valid ? m_items[static_cast<std::size_t>(m_selected)].myRating : 0;
-        VisualStyle::ApplyButton(sb.get(),
-            (valid && myR == i + 1) ? ButtonVariant::Accent : ButtonVariant::Secondary);
-    }
+    if (!valid || busy)
+        m_hoveredStar = 0;
+    UpdateStarButtonStyles();
 
     if (m_btnPreviewToggle)
     {
@@ -640,7 +766,7 @@ void SceneMarket::UpdateDetailButtons()
     else if (state == MarketInstallState::UpdateAvailable)
     {
         m_btnDownload->SetText("发现更新 · 一键升级");
-        m_btnDownload->SetIcon(IconId::Download);
+        m_btnDownload->SetIcon(IconId::SyncSpin);
     }
     else
     {
@@ -649,6 +775,55 @@ void SceneMarket::UpdateDetailButtons()
     }
 
     m_btnPlayInstalled->SetEnabled(!busy && state != MarketInstallState::NotInstalled);
+}
+
+void SceneMarket::UpdateStarButtonStyles()
+{
+    const bool busy  = (m_downloading || m_batchUpdating);
+    const bool valid = (m_selected >= 0 && m_selected < static_cast<int>(m_items.size()));
+    const int myR    = valid ? m_items[static_cast<std::size_t>(m_selected)].myRating : 0;
+    const int activeStars = (valid && !busy && m_hoveredStar > 0) ? m_hoveredStar : myR;
+
+    for (int i = 0; i < 5; ++i)
+    {
+        auto& sb = m_starButtons[static_cast<std::size_t>(i)];
+        if (!sb) continue;
+        sb->SetText("");
+        sb->SetEnabled(valid && !busy);
+
+        const bool lit = valid && (i < activeStars);
+        sb->SetIcon(lit ? IconId::StarFilled : IconId::StarOutline, lit ? 0.54f : 0.50f);
+        if (lit)
+        {
+            ButtonColors goldCols = VisualStyle::ButtonColorsFor(ButtonVariant::Accent);
+            if (m_hoveredStar > 0)
+            {
+                goldCols.normal  = { 96, 70, 34, 236 };
+                goldCols.hover   = { 118, 88, 40, 246 };
+                goldCols.pressed = { 78, 56, 28, 240 };
+                goldCols.text    = { 255, 228, 132, 255 };
+                goldCols.border  = { 255, 230, 148, 238 };
+            }
+            else
+            {
+                goldCols.normal  = { 76, 56, 34, 224 };
+                goldCols.hover   = { 102, 76, 38, 240 };
+                goldCols.pressed = { 62, 46, 28, 232 };
+                goldCols.text    = kGold;
+                goldCols.border  = { 250, 216, 157, 208 };
+            }
+            sb->SetColors(goldCols);
+        }
+        else
+        {
+            ButtonColors dimCols = VisualStyle::ButtonColorsFor(ButtonVariant::Secondary);
+            dimCols.normal = { 24, 30, 54, 196 };
+            dimCols.hover  = { 44, 50, 82, 224 };
+            dimCols.text   = { 174, 182, 214, 186 };
+            dimCols.border = { 150, 160, 204, 88 };
+            sb->SetColors(dimCols);
+        }
+    }
 }
 
 void SceneMarket::RefreshMarket()
@@ -707,7 +882,10 @@ void SceneMarket::StartDownloadSelected()
 
     const int targetIdx = m_selected;
     const auto item     = m_items[static_cast<std::size_t>(targetIdx)];
-    m_downloading = true;
+    m_downloading        = true;
+    m_downloadElapsedSec = 0.0f;
+    m_downloadSpeedBps   = 0.0f;
+    m_downloadTotalBytes = item.packageSize;
     m_statusMessage.clear();
     if (m_downloadBar) m_downloadBar->SetValueImmediate(0.02f);
     UpdateDetailButtons();
@@ -718,12 +896,21 @@ void SceneMarket::StartDownloadSelected()
         [this, alive](float progress)
         {
             if (!*alive) return;
-            if (m_downloadBar) m_downloadBar->SetValue(progress);
+            const float clamped = std::clamp(progress, 0.0f, 1.0f);
+            if (m_downloadBar) m_downloadBar->SetValue(clamped);
+            if (m_downloadTotalBytes > 0 && m_downloadElapsedSec > 0.04f)
+            {
+                const float instBps = (static_cast<float>(m_downloadTotalBytes) * clamped) / m_downloadElapsedSec;
+                m_downloadSpeedBps  = (m_downloadSpeedBps <= 1.0f)
+                    ? instBps
+                    : (m_downloadSpeedBps * 0.65f + instBps * 0.35f);
+            }
         },
         [this, alive, targetIdx, title = item.title](MarketDownloadResult res)
         {
             if (!*alive) return;
-            m_downloading = false;
+            m_downloading      = false;
+            m_downloadSpeedBps = 0.0f;
             if (res.ok)
             {
                 if (m_downloadBar) m_downloadBar->SetValueImmediate(1.0f);
@@ -952,8 +1139,38 @@ void SceneMarket::PlaySelectedInLibrary()
 void SceneMarket::OnUpdate(float dt)
 {
     m_time += dt;
+    if (m_downloading)
+        m_downloadElapsedSec += dt;
     if (m_topBar) m_topBar->Update(dt);
     m_particles.Update(dt);
+
+    const bool reducedMotion = Config::GetInstance().Get<bool>("graphics.reduced_motion", false);
+    for (auto& [chartId, alpha] : m_coverFadeAlpha)
+    {
+        (void)chartId;
+        if (alpha < 1.0f)
+            alpha = reducedMotion ? 1.0f : std::min(1.0f, alpha + dt * 3.8f);
+    }
+
+    int nextHoveredStar = 0;
+    if (!m_downloading && !m_batchUpdating && m_selected >= 0 && m_selected < static_cast<int>(m_items.size()))
+    {
+        const auto [mx, my] = Input::GetMousePosition();
+        for (int i = 0; i < 5; ++i)
+        {
+            const auto& sb = m_starButtons[static_cast<std::size_t>(i)];
+            if (sb && sb->IsEnabled() && sb->HitTest(mx, my))
+            {
+                nextHoveredStar = i + 1;
+                break;
+            }
+        }
+    }
+    if (nextHoveredStar != m_hoveredStar)
+    {
+        m_hoveredStar = nextHoveredStar;
+        UpdateStarButtonStyles();
+    }
 
     if (m_previewDebounceTimer >= 0.0f)
     {
@@ -1006,19 +1223,25 @@ void SceneMarket::OnUpdate(float dt)
 
 void SceneMarket::OnRender(Renderer& r)
 {
+    const int sw = std::max(1, r.GetScreenWidth());
+    const int sh = std::max(1, r.GetScreenHeight());
+    if (sw != m_layoutW || sh != m_layoutH)
+        ApplyLayout(sw, sh);
+
+    const auto& vp = m_safeViewport;
+    const float invAspect = static_cast<float>(sh) / static_cast<float>(sw);
+
     VisualStyle::DrawSceneBackground(r);
     VisualStyle::DrawSakuraLandscape(r, m_time, 0.62f);
     r.DrawGradientRect({ 0.0f, 0.0f, 1.0f, 1.0f },
         { 8, 12, 26, 130 }, { 12, 16, 34, 100 }, { 8, 12, 26, 178 }, { 10, 14, 30, 160 });
 
-    const float aspect = static_cast<float>(std::max(1, r.GetScreenHeight()))
-                       / static_cast<float>(std::max(1, r.GetScreenWidth()));
-
-    VisualStyle::DrawBadgePill(r, { 0.04f, 0.043f, 0.150f, 0.024f }, "ATELIER MARKET",
+    VisualStyle::DrawBadgePill(r, MapVP(vp, { 0.04f, 0.050f, 0.150f, 0.024f }), "ATELIER MARKET",
         m_font, 0.0125f, { 48, 36, 70, 205 }, { 250, 216, 157, 155 }, kGold);
-    VisualStyle::DrawTextFit(r, m_font, "MARKET / 在线谱面市场", 0.04f, 0.070f, 0.034f, 0.380f, kWhite);
-    VisualStyle::DrawTextFit(r, m_font, "探索社区创作者谱面 · 云端封面试听 · 断点续传与一键升级",
-        0.04f, 0.116f, 0.0175f, 0.380f, kDim);
+    VisualStyle::DrawTextEllipsis(r, m_font, "MARKET / 在线谱面市场",
+        MapVPX(vp, 0.04f), MapVPY(vp, 0.077f), 0.033f, MapVPW(vp, 0.380f), kWhite);
+    VisualStyle::DrawTextEllipsis(r, m_font, "探索社区创作者谱面 · 云端封面试听 · 断点续传与一键升级",
+        MapVPX(vp, 0.04f), MapVPY(vp, 0.120f), 0.0170f, MapVPW(vp, 0.380f), kDim);
 
     if (m_searchInput)      m_searchInput->Render(r);
     for (auto& b : m_sortButtons) if (b) b->Render(r);
@@ -1027,28 +1250,31 @@ void SceneMarket::OnRender(Renderer& r)
     if (m_btnRefresh)       m_btnRefresh->Render(r);
     if (m_btnGoLibrary)     m_btnGoLibrary->Render(r);
 
-    // 左侧谱面市场卡片列表（含圆角封面缩略图）
+    // 左侧谱面市场卡片列表（含脉冲骨架屏、平滑淡入封面、省略号防越界与状态徽章）
     const auto [mx, my] = Input::GetMousePosition();
-    const float thumbH  = 0.070f;
-    const float thumbW  = std::clamp(thumbH * aspect, 0.032f, 0.052f);
+    const float thumbH  = MapVPH(vp, 0.070f);
+    const float thumbW  = std::clamp(thumbH * invAspect, MapVPW(vp, 0.030f), MapVPW(vp, 0.054f));
 
     for (int row = 0; row < 6 && row + m_scroll < static_cast<int>(m_items.size()); ++row)
     {
         const int idx   = row + m_scroll;
         const auto uIdx = static_cast<std::size_t>(idx);
         const auto& c   = m_items[uIdx];
-        const float y   = 0.228f + static_cast<float>(row) * 0.105f;
+        const float unitY = 0.228f + static_cast<float>(row) * 0.105f;
+        const NormRect hitArea = MapVP(vp, { 0.04f, unitY, 0.42f, 0.092f });
         const bool sel  = (idx == m_selected);
-        const bool hov  = (mx >= 0.04f && mx <= 0.46f && my >= y && my < y + 0.092f);
+        const bool hov  = (mx >= hitArea.x && mx <= hitArea.x + hitArea.width &&
+                           my >= hitArea.y && my < hitArea.y + hitArea.height);
         const float ind = sel ? 0.008f : (hov ? 0.004f : 0.0f);
-        const NormRect card{ 0.04f + ind, y, 0.42f - ind, 0.092f };
+        const NormRect card = MapVP(vp, { 0.04f + ind, unitY, 0.42f - ind, 0.092f });
 
         if (sel)
         {
             VisualStyle::DrawGlassCard(r, card,
                 { 82, 52, 88, 238 }, { 44, 34, 68, 242 },
                 { 250, 216, 157, 225 }, { 246, 178, 206, 135 }, 0.012f, 0.55f);
-            r.DrawRoundedGradientRect({ card.x + 0.005f, y + 0.015f, 0.0035f, 0.062f },
+            r.DrawRoundedGradientRect({ card.x + MapVPW(vp, 0.005f), card.y + MapVPH(vp, 0.015f),
+                MapVPW(vp, 0.0035f), MapVPH(vp, 0.062f) },
                 0.0017f, kGold, kPink, kGold, kPink, 6, true);
         }
         else
@@ -1060,23 +1286,26 @@ void SceneMarket::OnRender(Renderer& r)
                 { 112, 122, 168, 36 }, 0.011f, 0.34f);
         }
 
-        const auto covIt = m_coverTextures.find(c.id);
+        const auto covIt  = m_coverTextures.find(c.id);
+        const auto fadeIt = m_coverFadeAlpha.find(c.id);
         const TextureHandle rowCover = (covIt != m_coverTextures.end()) ? covIt->second : INVALID_HANDLE;
+        const float rowCoverAlpha    = (fadeIt != m_coverFadeAlpha.end()) ? fadeIt->second : 1.0f;
         const bool rowLoading = (rowCover == INVALID_HANDLE && c.hasCover && m_coverPending.contains(c.id));
         const bool rowPreview = (!m_playingPreviewId.empty() && m_playingPreviewId == c.id);
-        const NormRect thumbRect{ card.x + 0.013f, y + 0.011f, thumbW, thumbH };
-        DrawCoverFrame(r, m_font, thumbRect, 0.006f, rowCover, rowLoading, sel, rowPreview, m_time);
+        const NormRect thumbRect{ card.x + MapVPW(vp, 0.013f), card.y + MapVPH(vp, 0.011f), thumbW, thumbH };
+        DrawCoverFrame(r, m_font, thumbRect, 0.006f, rowCover, rowCoverAlpha, rowLoading, sel, rowPreview, m_time);
         if (rowPreview)
         {
-            UIIcon::Draw(r, IconId::MusicNote,
-                { thumbRect.x + thumbRect.width * 0.22f, thumbRect.y + thumbRect.height * 0.60f,
-                  thumbRect.width * 0.56f, thumbRect.height * 0.34f },
-                kMint);
+            DrawMiniPreviewEqualizer(r,
+                { thumbRect.x + thumbRect.width * 0.16f, thumbRect.y + thumbRect.height * 0.62f,
+                  thumbRect.width * 0.68f, thumbRect.height * 0.30f }, m_time);
         }
 
-        const float textX      = thumbRect.x + thumbRect.width + 0.011f;
-        const float titleMaxW  = std::max(0.08f, (card.x + card.width - 0.108f) - textX);
-        VisualStyle::DrawTextFit(r, m_font, c.title, textX, y + 0.011f, 0.0245f, titleMaxW, kWhite);
+        const float textX      = thumbRect.x + thumbRect.width + MapVPW(vp, 0.011f);
+        const NormRect lvPill  = { card.x + card.width - MapVPW(vp, 0.102f), card.y + MapVPH(vp, 0.012f),
+                                   MapVPW(vp, 0.090f), MapVPH(vp, 0.026f) };
+        const float titleMaxW  = std::max(0.05f, (lvPill.x - MapVPW(vp, 0.008f)) - textX);
+        VisualStyle::DrawTextEllipsis(r, m_font, c.title, textX, card.y + MapVPH(vp, 0.011f), 0.0235f, titleMaxW, kWhite);
 
         auto fmtLv = [](float lv) {
             const int t = static_cast<int>(std::lround(lv * 10.0f));
@@ -1085,76 +1314,90 @@ void SceneMarket::OnRender(Renderer& r)
         const std::string lvStr = (std::abs(c.maxLevel - c.minLevel) < 0.05f)
             ? ("Lv." + fmtLv(c.maxLevel))
             : ("Lv." + fmtLv(c.minLevel) + "~" + fmtLv(c.maxLevel));
-        VisualStyle::DrawBadgePill(r, { card.x + card.width - 0.102f, y + 0.012f, 0.090f, 0.026f },
-            lvStr, m_font, 0.0132f,
+        VisualStyle::DrawBadgePill(r, lvPill,
+            lvStr, m_font, 0.0130f,
             sel ? Color{ 104, 64, 98, 220 } : Color{ 36, 44, 74, 195 },
             sel ? kGold : Color{ 174, 184, 218, 95 }, sel ? kGold : kPink);
 
         const auto st = (uIdx < m_installStates.size()) ? m_installStates[uIdx] : MarketInstallState::NotInstalled;
-        const Color statTone = (st == MarketInstallState::Installed)
-            ? kMint
-            : (st == MarketInstallState::UpdateAvailable ? kGold : kDim);
+        float curRight = card.x + card.width - MapVPW(vp, 0.012f);
 
-        float curRight = card.x + card.width - 0.012f;
-
-        const std::string dlStr = std::to_string(c.downloads);
-        const float dlW = r.MeasureTextWidth(m_font, dlStr, 0.0140f);
-        r.DrawText(m_font, dlStr, curRight, y + 0.054f, 0.0140f, statTone, TextAlign::Right);
-        curRight -= dlW + 0.003f;
-        UIIcon::Draw(r, IconId::Download, { curRight - 0.012f, y + 0.0545f, 0.012f, 0.016f }, statTone);
-        curRight -= 0.018f;
-
-        const std::string rateStr = (c.ratingCount > 0) ? FmtFloat(c.ratingAvg, 1) : std::string("新上架");
-        const float rateW = r.MeasureTextWidth(m_font, rateStr, 0.0140f);
-        r.DrawText(m_font, rateStr, curRight, y + 0.054f, 0.0140f, kGold, TextAlign::Right);
-        curRight -= rateW + 0.003f;
-        UIIcon::Draw(r, IconId::StarFilled, { curRight - 0.012f, y + 0.0545f, 0.012f, 0.016f }, kGold);
-        curRight -= 0.018f;
-
-        if (st == MarketInstallState::Installed || st == MarketInstallState::UpdateAvailable)
+        // 右下角状态与大小徽章：清晰区分 [已安装 Check]、[有更新 SyncSpin] 与下载包大小
+        if (st == MarketInstallState::Installed)
         {
-            const bool isInst = (st == MarketInstallState::Installed);
-            const std::string instStr = isInst ? "已装" : "可更新";
-            const Color instCol = isInst ? kMint : kGold;
-            const float instW = r.MeasureTextWidth(m_font, instStr, 0.0140f);
-            r.DrawText(m_font, instStr, curRight, y + 0.054f, 0.0140f, instCol, TextAlign::Right);
-            curRight -= instW + 0.003f;
-            UIIcon::Draw(r, isInst ? IconId::Check : IconId::Download,
-                { curRight - 0.012f, y + 0.0545f, 0.012f, 0.016f }, instCol);
-            curRight -= 0.018f;
+            const float pillW = MapVPW(vp, 0.074f);
+            VisualStyle::DrawBadgePill(r,
+                { curRight - pillW, card.y + MapVPH(vp, 0.050f), pillW, MapVPH(vp, 0.026f) },
+                "已安装", m_font, 0.0118f,
+                { 22, 46, 44, 224 }, kMint, kMint, IconId::Check);
+            curRight -= pillW + MapVPW(vp, 0.006f);
+        }
+        else if (st == MarketInstallState::UpdateAvailable)
+        {
+            const float pillW = MapVPW(vp, 0.074f);
+            VisualStyle::DrawBadgePill(r,
+                { curRight - pillW, card.y + MapVPH(vp, 0.050f), pillW, MapVPH(vp, 0.026f) },
+                "有更新", m_font, 0.0118f,
+                { 58, 44, 28, 228 }, kGold, kGold, IconId::SyncSpin);
+            curRight -= pillW + MapVPW(vp, 0.006f);
         }
 
-        const float subMaxW = std::max(0.06f, (curRight - 0.006f) - textX);
-        VisualStyle::DrawTextFit(r, m_font,
+        if (c.packageSize > 0)
+        {
+            const std::string sizeStr = FmtBytes(c.packageSize);
+            const float sizePillW = MapVPW(vp, 0.068f);
+            VisualStyle::DrawBadgePill(r,
+                { curRight - sizePillW, card.y + MapVPH(vp, 0.050f), sizePillW, MapVPH(vp, 0.026f) },
+                sizeStr, m_font, 0.0112f,
+                { 26, 34, 58, 206 }, { 138, 218, 248, 125 }, kCyan,
+                st == MarketInstallState::NotInstalled ? IconId::Download : IconId::None);
+            curRight -= sizePillW + MapVPW(vp, 0.006f);
+        }
+
+        const std::string rateStr = (c.ratingCount > 0) ? FmtFloat(c.ratingAvg, 1) : std::string("新");
+        const float rateW = r.MeasureTextWidth(m_font, rateStr, 0.0135f);
+        r.DrawText(m_font, rateStr, curRight, card.y + MapVPH(vp, 0.054f), 0.0135f, kGold, TextAlign::Right);
+        curRight -= rateW + MapVPW(vp, 0.003f);
+        UIIcon::Draw(r, IconId::StarFilled,
+            { curRight - MapVPW(vp, 0.012f), card.y + MapVPH(vp, 0.0545f), MapVPW(vp, 0.012f), MapVPH(vp, 0.016f) }, kGold);
+        curRight -= MapVPW(vp, 0.016f);
+
+        const float subMaxW = std::max(0.04f, (curRight - MapVPW(vp, 0.005f)) - textX);
+        VisualStyle::DrawTextEllipsis(r, m_font,
             c.artist + " · 谱师 " + c.charter + " · " + FmtFloat(c.bpm, 0) + " BPM",
-            textX, y + 0.053f, 0.0152f, subMaxW, kDim);
+            textX, card.y + MapVPH(vp, 0.053f), 0.0148f, subMaxW, kDim);
     }
 
     if (m_items.empty())
     {
-        VisualStyle::DrawGlassCard(r, { 0.04f, 0.36f, 0.42f, 0.20f },
+        VisualStyle::DrawGlassCard(r, MapVP(vp, { 0.04f, 0.36f, 0.42f, 0.22f }),
             { 24, 30, 56, 215 }, { 14, 18, 36, 228 }, { 250, 216, 157, 130 }, { 140, 150, 192, 48 }, 0.014f, 0.42f);
-        r.DrawText(m_font, m_loading ? "正在同步在线曲库..." : "暂无符合筛选条件的市场谱面",
-            0.25f, 0.415f, 0.024f, kWhite, TextAlign::Center);
-        VisualStyle::DrawTextFit(r, m_font, m_statusMessage, 0.065f, 0.478f, 0.0165f, 0.37f, kDim);
+        UIIcon::Draw(r, m_loading ? IconId::SyncSpin : IconId::MusicNote,
+            MapVP(vp, { 0.226f, 0.378f, 0.048f, 0.048f }), kGold);
+        VisualStyle::DrawTextEllipsis(r, m_font,
+            m_loading ? "正在同步在线曲库..." : "暂无符合筛选条件的市场谱面",
+            MapVPX(vp, 0.25f), MapVPY(vp, 0.438f), 0.023f, MapVPW(vp, 0.38f), kWhite, TextAlign::Center);
+        VisualStyle::DrawTextEllipsis(r, m_font, m_statusMessage,
+            MapVPX(vp, 0.25f), MapVPY(vp, 0.492f), 0.0158f, MapVPW(vp, 0.38f), kDim, TextAlign::Center);
     }
 
     const std::string footerLine = m_batchUpdating
         ? m_statusMessage
         : ("共 " + std::to_string(m_total) + " 张在线谱面  ·  ↑ ↓ 浏览  /  Enter 一键安装  /  拖拽 .sakura 直接上传");
-    VisualStyle::DrawTextFit(r, m_font, footerLine, 0.04f, 0.868f, 0.0155f, 0.42f,
+    VisualStyle::DrawTextEllipsis(r, m_font, footerLine,
+        MapVPX(vp, 0.04f), MapVPY(vp, 0.868f), 0.0150f, MapVPW(vp, 0.42f),
         m_batchUpdating ? kGold : kDim);
 
     // 右侧难度过滤与谱面详情卡片
-    VisualStyle::DrawGlassCard(r, { 0.49f, 0.160f, 0.47f, 0.715f },
+    VisualStyle::DrawGlassCard(r, MapVP(vp, { 0.49f, 0.160f, 0.47f, 0.715f }),
         { 24, 30, 56, 220 }, { 14, 18, 36, 236 }, { 250, 216, 157, 175 }, { 168, 158, 214, 70 }, 0.018f, 0.56f);
 
-    r.DrawText(m_font, "下限", 0.512f, 0.182f, 0.0155f, kDim);
-    r.DrawText(m_font, "上限", 0.688f, 0.182f, 0.0155f, kDim);
+    r.DrawText(m_font, "下限", MapVPX(vp, 0.512f), MapVPY(vp, 0.182f), 0.0155f, kDim);
+    r.DrawText(m_font, "上限", MapVPX(vp, 0.688f), MapVPY(vp, 0.182f), 0.0155f, kDim);
     if (m_minLevelSlider) m_minLevelSlider->Render(r);
     if (m_maxLevelSlider) m_maxLevelSlider->Render(r);
     if (m_btnApplyFilter) m_btnApplyFilter->Render(r);
-    VisualStyle::DrawGildedDivider(r, 0.512f, 0.940f, 0.222f, 0.65f);
+    VisualStyle::DrawGildedDivider(r, MapVPX(vp, 0.512f), MapVPX(vp, 0.940f), MapVPY(vp, 0.222f), 0.65f);
 
     if (m_selected >= 0 && m_selected < static_cast<int>(m_items.size()))
     {
@@ -1162,59 +1405,60 @@ void SceneMarket::OnRender(Renderer& r)
         const auto& c     = m_items[selIdx];
         const auto st     = (selIdx < m_installStates.size()) ? m_installStates[selIdx] : MarketInstallState::NotInstalled;
 
-        // 右侧详情头图缩略框（严格 0.0~1.0 比例）
-        const float detailCoverH = 0.174f;
-        const float detailCoverW = std::clamp(detailCoverH * aspect, 0.080f, 0.112f);
-        const NormRect detailCoverRect{ 0.515f, 0.238f, detailCoverW, detailCoverH };
-        const auto detCovIt = m_coverTextures.find(c.id);
+        const float detailCoverH = MapVPH(vp, 0.174f);
+        const float detailCoverW = std::clamp(detailCoverH * invAspect, MapVPW(vp, 0.080f), MapVPW(vp, 0.112f));
+        const NormRect detailCoverRect{ MapVPX(vp, 0.515f), MapVPY(vp, 0.238f), detailCoverW, detailCoverH };
+        const auto detCovIt  = m_coverTextures.find(c.id);
+        const auto detFadeIt = m_coverFadeAlpha.find(c.id);
         const TextureHandle detCover = (detCovIt != m_coverTextures.end()) ? detCovIt->second : INVALID_HANDLE;
-        const bool detCoverLoading = (detCover == INVALID_HANDLE && c.hasCover && m_coverPending.contains(c.id));
+        const float detCoverAlpha    = (detFadeIt != m_coverFadeAlpha.end()) ? detFadeIt->second : 1.0f;
+        const bool detCoverLoading   = (detCover == INVALID_HANDLE && c.hasCover && m_coverPending.contains(c.id));
         const bool detPreviewPlaying = (!m_playingPreviewId.empty() && m_playingPreviewId == c.id);
 
-        DrawCoverFrame(r, m_font, detailCoverRect, 0.010f, detCover, detCoverLoading, true, detPreviewPlaying, m_time);
+        DrawCoverFrame(r, m_font, detailCoverRect, 0.010f, detCover, detCoverAlpha, detCoverLoading, true, detPreviewPlaying, m_time);
         if (detPreviewPlaying)
         {
             sakura::audio::AudioVisualizer::GetInstance().RenderBars(
                 r,
-                { detailCoverRect.x + 0.006f, detailCoverRect.y + detailCoverRect.height - 0.032f,
-                  std::max(0.02f, detailCoverRect.width - 0.012f), 0.024f },
+                { detailCoverRect.x + MapVPW(vp, 0.006f), detailCoverRect.y + detailCoverRect.height - MapVPH(vp, 0.032f),
+                  std::max(0.02f, detailCoverRect.width - MapVPW(vp, 0.012f)), MapVPH(vp, 0.024f) },
                 kPink, kMint, 0.88f);
         }
 
-        constexpr float metaX = 0.642f;
-        constexpr float metaW = 0.940f - metaX;
+        const float metaX = MapVPX(vp, 0.642f);
+        const float metaW = MapVPX(vp, 0.940f) - metaX;
 
         const std::string stBadge = st == MarketInstallState::Installed ? "INSTALLED / 已安装"
-            : (st == MarketInstallState::UpdateAvailable ? "UPDATE / 可更新" : "CLOUD PACKAGE");
+            : (st == MarketInstallState::UpdateAvailable ? "UPDATE / 有更新" : "CLOUD PACKAGE");
         const IconId stBadgeIcon = st == MarketInstallState::Installed ? IconId::Check
-            : (st == MarketInstallState::UpdateAvailable ? IconId::Download : IconId::MusicNote);
-        VisualStyle::DrawBadgePill(r, { metaX, 0.238f, 0.142f, 0.025f }, stBadge, m_font, 0.0120f,
+            : (st == MarketInstallState::UpdateAvailable ? IconId::SyncSpin : IconId::MusicNote);
+        VisualStyle::DrawBadgePill(r, { metaX, MapVPY(vp, 0.238f), MapVPW(vp, 0.146f), MapVPH(vp, 0.025f) },
+            stBadge, m_font, 0.0118f,
             { 44, 34, 68, 210 }, st == MarketInstallState::Installed ? kMint : kGold,
             st == MarketInstallState::Installed ? kMint : kGold, stBadgeIcon);
 
         const std::string shaShort = c.packageSha256.substr(0, std::min<std::size_t>(8, c.packageSha256.size()));
-        r.DrawText(m_font, FmtBytes(c.packageSize) + " · SHA " + shaShort,
-            0.940f, 0.241f, 0.0135f, kDim, TextAlign::Right);
+        VisualStyle::DrawTextEllipsis(r, m_font, FmtBytes(c.packageSize) + " · SHA " + shaShort,
+            MapVPX(vp, 0.940f), MapVPY(vp, 0.241f), 0.0132f, MapVPW(vp, 0.144f), kDim, TextAlign::Right);
 
-        VisualStyle::DrawTextFit(r, m_font, c.title, metaX, 0.270f, 0.030f, metaW, kWhite);
-        VisualStyle::DrawTextFit(r, m_font,
+        VisualStyle::DrawTextEllipsis(r, m_font, c.title, metaX, MapVPY(vp, 0.270f), 0.0285f, metaW, kWhite);
+        VisualStyle::DrawTextEllipsis(r, m_font,
             c.artist + "  ·  谱师 " + c.charter + " (@" + c.uploaderName + ")",
-            metaX, 0.312f, 0.0175f, metaW, kDim);
+            metaX, MapVPY(vp, 0.312f), 0.0170f, metaW, kDim);
 
         const std::string ratingText = (c.ratingCount > 0)
             ? (FmtFloat(c.ratingAvg, 2) + " (" + std::to_string(c.ratingCount) + ")")
             : "暂无评分";
-        UIIcon::Draw(r, IconId::StarFilled, { metaX, 0.343f, 0.014f, 0.019f }, kGold);
-        VisualStyle::DrawTextFit(r, m_font,
+        UIIcon::Draw(r, IconId::StarFilled, MapVP(vp, { 0.642f, 0.343f, 0.014f, 0.019f }), kGold);
+        VisualStyle::DrawTextEllipsis(r, m_font,
             ratingText + "  ·  " + FmtFloat(c.bpm, 0) + " BPM  ·  累计下载 " + std::to_string(c.downloads),
-            metaX + 0.017f, 0.342f, 0.0165f, metaW - 0.017f, kGold);
+            metaX + MapVPW(vp, 0.017f), MapVPY(vp, 0.342f), 0.0160f, metaW - MapVPW(vp, 0.017f), kGold);
 
         if (m_btnPreviewToggle)
             m_btnPreviewToggle->Render(r);
 
         std::string previewHint = "支持云端流式试听";
         Color previewHintCol    = kDim;
-        bool showPreviewNote    = false;
         if (!c.hasPreview)
         {
             previewHint    = "包内无试听流";
@@ -1227,51 +1471,85 @@ void SceneMarket::OnRender(Renderer& r)
         }
         else if (detPreviewPlaying)
         {
-            previewHint     = "22s 高潮循环试听中";
-            previewHintCol  = kMint;
-            showPreviewNote = true;
+            previewHint    = "22s 高潮循环试听中";
+            previewHintCol = kMint;
         }
         else if (m_previewDebounceTimer >= 0.0f && m_previewTargetId == c.id)
         {
             previewHint    = "即将自动播放试听...";
             previewHintCol = kGold;
         }
-        if (showPreviewNote)
+
+        if (!m_playingPreviewId.empty())
         {
-            UIIcon::Draw(r, IconId::MusicNote, { 0.788f, 0.384f, 0.013f, 0.017f }, previewHintCol);
-            VisualStyle::DrawTextFit(r, m_font, previewHint, 0.804f, 0.384f, 0.0145f, 0.136f, previewHintCol);
+            // 试听激活时在按钮右侧实时渲染 5 柱动态音频跃动条
+            DrawMiniPreviewEqualizer(r, MapVP(vp, { 0.782f, 0.377f, 0.028f, 0.031f }), m_time);
+            VisualStyle::DrawTextEllipsis(r, m_font, previewHint,
+                MapVPX(vp, 0.816f), MapVPY(vp, 0.384f), 0.0142f, MapVPW(vp, 0.124f), previewHintCol);
         }
         else
         {
-            VisualStyle::DrawTextFit(r, m_font, previewHint, 0.788f, 0.384f, 0.0145f, 0.152f, previewHintCol);
+            VisualStyle::DrawTextEllipsis(r, m_font, previewHint,
+                MapVPX(vp, 0.784f), MapVPY(vp, 0.384f), 0.0142f, MapVPW(vp, 0.156f), previewHintCol);
         }
 
         // 难度胶囊预览
-        r.DrawText(m_font, "INCLUDED DIFFICULTIES / 包含难度", 0.515f, 0.426f, 0.0145f, kDim);
+        r.DrawText(m_font, "INCLUDED DIFFICULTIES / 包含难度", MapVPX(vp, 0.515f), MapVPY(vp, 0.426f), 0.0145f, kDim);
         const int showDiffs = std::min(4, static_cast<int>(c.difficulties.size()));
         for (int i = 0; i < showDiffs; ++i)
         {
             const auto& d = c.difficulties[static_cast<std::size_t>(i)];
-            const float pillW = 0.102f;
-            VisualStyle::DrawBadgePill(r, { 0.515f + static_cast<float>(i) * 0.108f, 0.452f, pillW, 0.034f },
-                d.name + " Lv." + sakura::game::FormatDifficultyLevel(d.level), m_font, 0.0145f,
+            VisualStyle::DrawBadgePill(r,
+                MapVP(vp, { 0.515f + static_cast<float>(i) * 0.108f, 0.452f, 0.102f, 0.034f }),
+                d.name + " Lv." + sakura::game::FormatDifficultyLevel(d.level), m_font, 0.0140f,
                 { 36, 42, 72, 210 }, { 246, 178, 206, 145 }, kPink);
         }
 
         // 简介与标签
-        r.DrawRoundedRect({ 0.515f, 0.502f, 0.425f, 0.106f }, 0.010f, { 16, 20, 38, 175 }, true, 8);
+        r.DrawRoundedRect(MapVP(vp, { 0.515f, 0.502f, 0.425f, 0.104f }), 0.010f, { 16, 20, 38, 175 }, true, 8);
         const std::string desc = c.description.empty() ? "创作者未填写额外谱面说明。" : c.description;
-        VisualStyle::DrawTextFit(r, m_font, desc, 0.528f, 0.516f, 0.0175f, 0.398f, kWhite);
+        VisualStyle::DrawTextEllipsis(r, m_font, desc,
+            MapVPX(vp, 0.528f), MapVPY(vp, 0.516f), 0.0170f, MapVPW(vp, 0.398f), kWhite);
         if (!c.tags.empty())
         {
             std::string tagLine = "标签：";
             for (std::size_t i = 0; i < c.tags.size(); ++i)
                 tagLine += (i > 0 ? "  #" : "#") + c.tags[i];
-            VisualStyle::DrawTextFit(r, m_font, tagLine, 0.528f, 0.566f, 0.0155f, 0.398f, kCyan);
+            VisualStyle::DrawTextEllipsis(r, m_font, tagLine,
+                MapVPX(vp, 0.528f), MapVPY(vp, 0.564f), 0.0150f, MapVPW(vp, 0.398f), kCyan);
         }
 
-        r.DrawText(m_font, "RATE THIS CHART / 为谱面打分", 0.515f, 0.622f, 0.0145f, kDim);
-        for (auto& sb : m_starButtons) if (sb) sb->Render(r);
+        // 金色连排星标评分组件（悬停高亮前 N 颗星）
+        r.DrawText(m_font, "RATE THIS CHART / 为谱面打分", MapVPX(vp, 0.515f), MapVPY(vp, 0.618f), 0.0142f, kDim);
+        float starRightEdge = MapVPX(vp, 0.515f);
+        for (auto& sb : m_starButtons)
+        {
+            if (!sb) continue;
+            sb->Render(r);
+            const auto b = sb->GetBounds();
+            starRightEdge = std::max(starRightEdge, b.x + b.width);
+        }
+        std::string starSummary;
+        Color starSummaryCol = kDim;
+        if (m_hoveredStar > 0 && !m_downloading && !m_batchUpdating)
+        {
+            starSummary    = "点击提交 " + std::to_string(m_hoveredStar) + " 星评价";
+            starSummaryCol = kGold;
+        }
+        else if (c.myRating > 0)
+        {
+            starSummary    = "我的评分：" + std::to_string(c.myRating) + " / 5 星";
+            starSummaryCol = kGold;
+        }
+        else
+        {
+            starSummary    = "悬停点亮 1~5 星标打分";
+            starSummaryCol = kDim;
+        }
+        const float starSumX = starRightEdge + MapVPW(vp, 0.014f);
+        const float starSumW = std::max(0.04f, MapVPX(vp, 0.940f) - starSumX);
+        VisualStyle::DrawTextEllipsis(r, m_font, starSummary,
+            starSumX, MapVPY(vp, 0.654f), 0.0150f, starSumW, starSummaryCol);
 
         std::string dlLabel = "PACKAGE INTEGRITY / HTTP Range 断点续传与 SHA-256 校验就绪";
         Color dlLabelColor  = kDim;
@@ -1282,7 +1560,10 @@ void SceneMarket::OnRender(Renderer& r)
         }
         else if (m_downloading)
         {
-            dlLabel      = "DOWNLOADING / 正在流式断点下载并核验 SHA-256...";
+            const std::string speedTag = (m_downloadSpeedBps > 1.0f)
+                ? (" · " + FmtBytes(static_cast<std::size_t>(m_downloadSpeedBps)) + "/s")
+                : "";
+            dlLabel      = "DOWNLOADING / 断点续传与 SHA-256 核验中" + speedTag;
             dlLabelColor = kGold;
         }
         else if (!m_statusMessage.empty())
@@ -1290,14 +1571,37 @@ void SceneMarket::OnRender(Renderer& r)
             dlLabel      = m_statusMessage;
             dlLabelColor = kCyan;
         }
-        VisualStyle::DrawTextFit(r, m_font, dlLabel, 0.515f, 0.702f, 0.0140f, 0.425f, dlLabelColor);
+        VisualStyle::DrawTextEllipsis(r, m_font, dlLabel,
+            MapVPX(vp, 0.515f), MapVPY(vp, 0.700f), 0.0138f, MapVPW(vp, 0.425f), dlLabelColor);
+
+        // 平滑环形 + 条形双进度指示
+        const float ringProg = m_downloadBar ? std::clamp(m_downloadBar->GetDisplayedValue(), 0.0f, 1.0f) : 0.0f;
+        const float ringCx   = MapVPX(vp, 0.530f);
+        const float ringCy   = MapVPY(vp, 0.744f);
+        const float ringRad  = 0.0145f;
+        r.DrawCircleOutline(ringCx, ringCy, ringRad, { 128, 138, 182, 72 }, 0.0022f, 36);
+        if (ringProg > 0.005f)
+        {
+            const Color arcCol = (st == MarketInstallState::Installed && !m_downloading) ? kMint : kGold;
+            r.DrawArc(ringCx, ringCy, ringRad, -90.0f, -90.0f + 360.0f * ringProg, arcCol, 0.0024f, 48);
+        }
+        const IconId ringIcon = m_downloading ? IconId::SyncSpin
+            : (st == MarketInstallState::Installed ? IconId::Check : IconId::Download);
+        const Color ringIconCol = m_downloading ? kGold
+            : (st == MarketInstallState::Installed ? kMint : kDim);
+        UIIcon::Draw(r, ringIcon,
+            { ringCx - ringRad * invAspect * 0.9f, ringCy - ringRad * 0.9f,
+              ringRad * invAspect * 1.8f, ringRad * 1.8f },
+            ringIconCol, 0.72f);
+
         if (m_downloadBar)      m_downloadBar->Render(r);
         if (m_btnDownload)      m_btnDownload->Render(r);
         if (m_btnPlayInstalled) m_btnPlayInstalled->Render(r);
     }
     else
     {
-        r.DrawText(m_font, "从左侧选择一张谱面查看详情与下载", 0.725f, 0.48f, 0.022f, kDim, TextAlign::Center);
+        VisualStyle::DrawTextEllipsis(r, m_font, "从左侧选择一张谱面查看详情与下载",
+            MapVPX(vp, 0.725f), MapVPY(vp, 0.48f), 0.022f, MapVPW(vp, 0.42f), kDim, TextAlign::Center);
     }
 
     if (m_btnBack) m_btnBack->Render(r);
@@ -1365,16 +1669,22 @@ void SceneMarket::OnEvent(const SDL_Event& e)
     }
 
     const auto mouse = Input::GetMousePosition();
-    if (e.type == SDL_EVENT_MOUSE_WHEEL && mouse.x < 0.47f)
+    const auto& vp   = m_safeViewport;
+    const NormRect listBounds = MapVP(vp, { 0.04f, 0.228f, 0.42f, 0.630f });
+    if (e.type == SDL_EVENT_MOUSE_WHEEL && mouse.x <= MapVPX(vp, 0.47f))
     {
         m_scroll = std::clamp(m_scroll - static_cast<int>(e.wheel.y), 0,
                               std::max(0, static_cast<int>(m_items.size()) - 6));
         RequestVisibleCovers();
     }
     if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN && e.button.button == SDL_BUTTON_LEFT &&
-        mouse.x >= 0.04f && mouse.x <= 0.46f && mouse.y >= 0.228f && mouse.y < 0.858f)
+        mouse.x >= listBounds.x && mouse.x <= listBounds.x + listBounds.width &&
+        mouse.y >= listBounds.y && mouse.y < listBounds.y + listBounds.height)
     {
-        const int row = static_cast<int>((mouse.y - 0.228f) / 0.105f) + m_scroll;
+        const float rowStride = MapVPH(vp, 0.105f);
+        const int row = (rowStride > 1e-5f)
+            ? (static_cast<int>((mouse.y - listBounds.y) / rowStride) + m_scroll)
+            : m_scroll;
         if (row >= 0 && row < static_cast<int>(m_items.size()))
         {
             SelectItem(row);

@@ -61,9 +61,11 @@ private:
     int m_rightTab = 0; // 0=曲目详情, 1=排行天梯, 2=练习与回放
 
     std::vector<sakura::game::ChartInfo> m_charts;
+    std::set<std::string> m_officialChartIds;
     std::vector<int> m_visible;
     std::set<std::string> m_favorites;
     std::vector<sakura::game::SongCollection> m_collections;
+    int m_sourceFilter = 0; // 0=全部, 1=官方曲库, 2=社区导入
     int m_collectionFilter = 0;
     int m_activeCollectionIndex = 0;
     int m_selected = -1, m_difficulty = 0, m_scroll = 0, m_sort = 0;
@@ -73,6 +75,7 @@ private:
     int m_levelPresetIdx = 0;
     sakura::game::SelectLampFilter m_lampFilter = sakura::game::SelectLampFilter::All;
     std::unordered_map<std::string, sakura::game::SelectLamp> m_chartLamps;
+    std::vector<std::optional<sakura::game::Grade>> m_diffBestGrades;
     sakura::game::DualZoneNpsProfile m_npsProfile;
     int m_draggingPracticeHandle = 0; // 0=none, 1=start, 2=end
     bool m_draggingSpeedTrack = false;
@@ -81,7 +84,7 @@ private:
     float m_rouletteStepAccum = 0.0f;
     int m_rouletteFinalChart = -1;
     bool m_rebuild = false;
-    float m_previewTimer = 0.0f, m_time = 0.0f;
+    float m_previewTimer = 0.0f, m_time = 0.0f, m_marqueeTimer = 0.0f;
     bool m_previewPlaying = false;
     sakura::core::FontHandle m_font = 0;
     sakura::core::TextureHandle m_cover = 0;
@@ -104,7 +107,7 @@ private:
     std::unique_ptr<sakura::ui::ScrollPanel> m_songScrollPanel;
     std::unique_ptr<sakura::ui::ScrollPanel> m_leaderboardScrollPanel;
     std::unique_ptr<sakura::ui::ScrollPanel> m_replayScrollPanel;
-    std::vector<std::unique_ptr<sakura::ui::Button>> m_buttons, m_detailButtons;
+    std::vector<std::unique_ptr<sakura::ui::Button>> m_buttons, m_detailButtons, m_dockButtons;
     std::unique_ptr<sakura::ui::Button> m_modsButton;
     std::unique_ptr<sakura::ui::Button> m_startButton;
     bool m_modDrawerOpen = false;
@@ -131,6 +134,7 @@ private:
 
     void ApplyLayout(int screenW, int screenH);
     void RefreshFilterButtons();
+    void RefreshDockButtons();
     void RefreshModsButtonLabel();
     void RefreshStartButtonLabel();
     bool IsFixedLaneModContext() const noexcept;
