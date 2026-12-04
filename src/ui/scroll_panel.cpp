@@ -16,6 +16,13 @@ uint8_t ScaleAlpha(float alphaValue, float opacity) noexcept
     return static_cast<uint8_t>(clamped);
 }
 
+float EffectiveContentHeight(float contentHeight, float bottomSafePadding) noexcept
+{
+    const float contH = std::isfinite(contentHeight) ? std::max(0.0f, contentHeight) : 0.0f;
+    const float safeP = std::isfinite(bottomSafePadding) ? std::max(0.0f, bottomSafePadding) : 0.0f;
+    return contH > 0.0f ? (contH + safeP) : 0.0f;
+}
+
 } // namespace
 
 ScrollPanel::ScrollPanel(sakura::core::NormRect viewportBounds)
@@ -25,9 +32,10 @@ ScrollPanel::ScrollPanel(sakura::core::NormRect viewportBounds)
 
 void ScrollPanel::SetViewportBounds(sakura::core::NormRect bounds)
 {
-    m_bounds       = bounds;
-    m_scrollTarget = ClampScrollOffset(m_scrollTarget, m_bounds.height, m_contentHeight);
-    m_scrollOffset = ClampScrollOffset(m_scrollOffset, m_bounds.height, m_contentHeight);
+    m_bounds                = bounds;
+    const float effContentH = EffectiveContentHeight(m_contentHeight, m_bottomSafePadding);
+    m_scrollTarget          = ClampScrollOffset(m_scrollTarget, m_bounds.height, effContentH);
+    m_scrollOffset          = ClampScrollOffset(m_scrollOffset, m_bounds.height, effContentH);
     if (!HasScrollbar())
     {
         m_draggingThumb = false;
@@ -38,9 +46,24 @@ void ScrollPanel::SetViewportBounds(sakura::core::NormRect bounds)
 
 void ScrollPanel::SetContentHeight(float normContentHeight)
 {
-    m_contentHeight = std::isfinite(normContentHeight) ? std::max(0.0f, normContentHeight) : 0.0f;
-    m_scrollTarget  = ClampScrollOffset(m_scrollTarget, m_bounds.height, m_contentHeight);
-    m_scrollOffset  = ClampScrollOffset(m_scrollOffset, m_bounds.height, m_contentHeight);
+    m_contentHeight         = std::isfinite(normContentHeight) ? std::max(0.0f, normContentHeight) : 0.0f;
+    const float effContentH = EffectiveContentHeight(m_contentHeight, m_bottomSafePadding);
+    m_scrollTarget          = ClampScrollOffset(m_scrollTarget, m_bounds.height, effContentH);
+    m_scrollOffset          = ClampScrollOffset(m_scrollOffset, m_bounds.height, effContentH);
+    if (!HasScrollbar())
+    {
+        m_draggingThumb = false;
+        m_thumbHovered  = false;
+        m_trackHovered  = false;
+    }
+}
+
+void ScrollPanel::SetBottomSafePadding(float normPadding) noexcept
+{
+    m_bottomSafePadding     = std::isfinite(normPadding) ? std::max(0.0f, normPadding) : 0.0f;
+    const float effContentH = EffectiveContentHeight(m_contentHeight, m_bottomSafePadding);
+    m_scrollTarget          = ClampScrollOffset(m_scrollTarget, m_bounds.height, effContentH);
+    m_scrollOffset          = ClampScrollOffset(m_scrollOffset, m_bounds.height, effContentH);
     if (!HasScrollbar())
     {
         m_draggingThumb = false;
@@ -52,13 +75,14 @@ void ScrollPanel::SetContentHeight(float normContentHeight)
 float ScrollPanel::GetMaxScroll() const noexcept
 {
     const float viewH = std::isfinite(m_bounds.height) ? std::max(0.0f, m_bounds.height) : 0.0f;
-    const float contH = std::isfinite(m_contentHeight) ? std::max(0.0f, m_contentHeight) : 0.0f;
+    const float contH = EffectiveContentHeight(m_contentHeight, m_bottomSafePadding);
     return std::max(0.0f, contH - viewH);
 }
 
 void ScrollPanel::SetScrollTarget(float normOffset, bool snapImmediately)
 {
-    m_scrollTarget = ClampScrollOffset(normOffset, m_bounds.height, m_contentHeight);
+    const float effContentH = EffectiveContentHeight(m_contentHeight, m_bottomSafePadding);
+    m_scrollTarget          = ClampScrollOffset(normOffset, m_bounds.height, effContentH);
     if (snapImmediately || m_reducedMotion)
     {
         m_scrollOffset = m_scrollTarget;
@@ -71,15 +95,16 @@ void ScrollPanel::ScrollBy(float normDelta)
     {
         return;
     }
-    SetScrollTarget(m_scrollTarget + normDelta, m_reducedMotion);
+    SetScrollTarget(m_scrollTarget + normDelta, m_reducedMotion); 
 }
 
 void ScrollPanel::EnsureVisible(sakura::core::NormRect localItemRect, float normPadding)
 {
+    const float effContentH = EffectiveContentHeight(m_contentHeight, m_bottomSafePadding);
     m_scrollTarget = EnsureItemVisibleOffset(
         m_scrollTarget,
         m_bounds.height,
-        m_contentHeight,
+        effContentH,
         localItemRect.y,
         localItemRect.height,
         normPadding);
@@ -96,9 +121,10 @@ bool ScrollPanel::IsPointInsideViewport(float normX, float normY) const noexcept
 
 bool ScrollPanel::HasScrollbar() const noexcept
 {
+    const float effContentH = EffectiveContentHeight(m_contentHeight, m_bottomSafePadding);
     return m_bounds.width > 0.0f &&
            m_bounds.height > 0.0f &&
-           (m_contentHeight > m_bounds.height + 1e-5f);
+           (effContentH > m_bounds.height + 1e-5f);
 }
 
 void ScrollPanel::BeginClippedContent(sakura::core::Renderer& renderer) const
@@ -108,6 +134,32 @@ void ScrollPanel::BeginClippedContent(sakura::core::Renderer& renderer) const
 
 void ScrollPanel::EndClippedContent(sakura::core::Renderer& renderer) const
 {
+    if (m_isVisible && m_bounds.width > 0.0f && m_bounds.height > 0.0f &&
+        std::isfinite(m_edgeFadeHeight) && m_edgeFadeHeight > 0.0f)
+    {
+        const float fadeH = std::min(m_edgeFadeHeight, m_bounds.height * 0.5f);
+        if (fadeH > 0.0f)
+        {
+            if (m_scrollOffset > 0.002f)
+            {
+                renderer.DrawGradientRect(
+                    { m_bounds.x, m_bounds.y, m_bounds.width, fadeH },
+                    { 10, 14, 26, ScaleAlpha(175.0f, m_opacity) },
+                    { 10, 14, 26, ScaleAlpha(175.0f, m_opacity) },
+                    { 10, 14, 26, 0 },
+                    { 10, 14, 26, 0 });
+            }
+            if (m_scrollOffset + 0.002f < GetMaxScroll())
+            {
+                renderer.DrawGradientRect(
+                    { m_bounds.x, m_bounds.y + m_bounds.height - fadeH, m_bounds.width, fadeH },
+                    { 10, 14, 26, 0 },
+                    { 10, 14, 26, 0 },
+                    { 10, 14, 26, ScaleAlpha(185.0f, m_opacity) },
+                    { 10, 14, 26, ScaleAlpha(185.0f, m_opacity) });
+            }
+        }
+    }
     renderer.PopClipRect();
 }
 
@@ -182,11 +234,12 @@ void ScrollPanel::Update(float dt)
         return;
     }
 
+    const float effContentH = EffectiveContentHeight(m_contentHeight, m_bottomSafePadding);
     m_scrollOffset = StepSmoothScroll(
         m_scrollOffset,
         m_scrollTarget,
         m_bounds.height,
-        m_contentHeight,
+        effContentH,
         dt,
         m_reducedMotion);
 
@@ -209,8 +262,8 @@ void ScrollPanel::Render(sakura::core::Renderer& renderer)
         return;
     }
     BeginClippedContent(renderer);
-    RenderScrollbar(renderer);
     EndClippedContent(renderer);
+    RenderScrollbar(renderer);
 }
 
 bool ScrollPanel::HandleEvent(const SDL_Event& event)
@@ -253,11 +306,12 @@ bool ScrollPanel::HandleEvent(const SDL_Event& event)
             {
                 if (HasScrollbar())
                 {
-                    const LayoutRect vp    = ToViewportLayoutRect();
-                    const LayoutRect thumb = GetThumbLayoutRect();
-                    const float newOffset  = ScrollOffsetFromThumbDrag(
+                    const LayoutRect vp     = ToViewportLayoutRect();
+                    const LayoutRect thumb  = GetThumbLayoutRect();
+                    const float effContentH = EffectiveContentHeight(m_contentHeight, m_bottomSafePadding);
+                    const float newOffset   = ScrollOffsetFromThumbDrag(
                         vp,
-                        m_contentHeight,
+                        effContentH,
                         thumb.height,
                         pt.y,
                         m_dragGrabOffsetY);
@@ -414,7 +468,7 @@ LayoutRect ScrollPanel::GetThumbLayoutRect() const noexcept
 {
     return ComputeScrollbarThumb(
         ToViewportLayoutRect(),
-        m_contentHeight,
+        EffectiveContentHeight(m_contentHeight, m_bottomSafePadding),
         m_scrollOffset,
         m_scrollbarWidth,
         m_minThumbHeight);

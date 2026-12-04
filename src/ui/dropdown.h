@@ -46,7 +46,9 @@ public:
     }
 
     bool IsOpen() const { return m_isOpen; }
-    void Close()        { m_isOpen = false; m_openAnim = 0.0f; }
+    bool OpensUpward() const noexcept;
+    sakura::core::NormRect GetPopupBounds() const { return GetDropdownRect(); }
+    void Close()        { m_isOpen = false; m_openAnim = 0.0f; m_hoveredIndex = -1; }
 
     // ── 生命周期 ──────────────────────────────────────────────────────────────
 
@@ -61,11 +63,11 @@ private:
     sakura::core::FontHandle     m_fontHandle;
     float                        m_normFontSize;
 
-    sakura::core::Color m_bgColor        = { 22, 28, 48, 228 };
-    sakura::core::Color m_hoverColor     = { 44, 54, 88, 236 };
-    sakura::core::Color m_selectedColor  = { 92, 58, 112, 242 };
+    sakura::core::Color m_bgColor        = { 22, 28, 48, 232 };
+    sakura::core::Color m_hoverColor     = { 46, 58, 94, 248 };
+    sakura::core::Color m_selectedColor  = { 94, 58, 116, 250 };
     sakura::core::Color m_textColor      = { 246, 243, 252, 255 };
-    sakura::core::Color m_arrowColor     = { 250, 216, 157, 240 };
+    sakura::core::Color m_arrowColor     = { 250, 216, 157, 242 };
 
     std::function<void(int, const std::string&)> m_onChange;
 

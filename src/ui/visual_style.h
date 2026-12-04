@@ -16,6 +16,24 @@ public:
     static void DrawSakuraLandscape(sakura::core::Renderer& renderer, float time, float opacity = 1.0f);
     static void DrawTextFit(sakura::core::Renderer& renderer, sakura::core::FontHandle font,
         std::string_view text, float x, float y, float size, float width, sakura::core::Color color);
+    static void DrawTextEllipsis(sakura::core::Renderer& renderer,
+                                 sakura::core::FontHandle font,
+                                 std::string_view text,
+                                 float x,
+                                 float y,
+                                 float fontSize,
+                                 float maxWidth,
+                                 sakura::core::Color color,
+                                 sakura::core::TextAlign align = sakura::core::TextAlign::Left,
+                                 float minScale = 0.86f);
+    static void DrawTextMarquee(sakura::core::Renderer& renderer,
+                                sakura::core::FontHandle font,
+                                std::string_view text,
+                                sakura::core::NormRect clipBox,
+                                float fontSize,
+                                sakura::core::Color color,
+                                float animTimeSec,
+                                bool active = true);
     static void DrawPlayfieldBackground(sakura::core::Renderer& renderer);
     static void DrawPanel(sakura::core::Renderer& renderer,
                           sakura::core::NormRect rect,

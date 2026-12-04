@@ -1,6 +1,8 @@
 // dropdown.cpp — 下拉框 UI 组件实现
 
 #include "dropdown.h"
+#include "ui/ui_icon.h"
+#include "ui/visual_style.h"
 #include "core/input.h"
 #include "utils/easing.h"
 
@@ -54,11 +56,19 @@ void Dropdown::SetSelectedIndex(int index)
 
 // ── 辅助 ──────────────────────────────────────────────────────────────────────
 
+bool Dropdown::OpensUpward() const noexcept
+{
+    const float itemH = GetItemHeight();
+    const float menuH = itemH * static_cast<float>(m_options.size());
+    return (m_bounds.y + m_bounds.height + menuH > 0.95f) && (m_bounds.y - menuH > 0.05f);
+}
+
 sakura::core::NormRect Dropdown::GetDropdownRect() const
 {
-    float itemH = GetItemHeight();
-    float totalH = itemH * static_cast<float>(m_options.size());
-    return { m_bounds.x, m_bounds.y+m_bounds.height+totalH>0.94f ? std::max(0.015f,m_bounds.y-totalH) : m_bounds.y+m_bounds.height, m_bounds.width, totalH };
+    const float itemH = GetItemHeight();
+    const float menuH = itemH * static_cast<float>(m_options.size());
+    const float menuY = OpensUpward() ? (m_bounds.y - menuH) : (m_bounds.y + m_bounds.height);
+    return { m_bounds.x, menuY, m_bounds.width, menuH };
 }
 
 // ── Update ────────────────────────────────────────────────────────────────────
@@ -177,81 +187,147 @@ void Dropdown::Render(sakura::core::Renderer& renderer)
         m_isOpen ? sakura::core::Color{ 250, 216, 157, 215 } : sakura::core::Color{ 216, 196, 228, 125 },
         { 132, 144, 186, 60 }, 0.0014f, 12);
 
-    // 当前选项文字
+    const float padX       = std::clamp(m_bounds.width * 0.048f, 0.006f, 0.016f);
+    const float arrowSlotW = std::clamp(m_bounds.height * 0.72f, 0.016f, m_bounds.width * 0.26f);
+    const sakura::core::NormRect arrowSlot{
+        m_bounds.x + m_bounds.width - arrowSlotW - padX * 0.35f,
+        m_bounds.y,
+        arrowSlotW,
+        m_bounds.height
+    };
+
+    // 当前选项文字（使用 DrawTextEllipsis 严格限制在箭头左侧边界内）
     if (m_fontHandle != 0)
     {
         const std::string& selText = GetSelectedOption();
-        renderer.DrawText(m_fontHandle, selText,
-                          m_bounds.x + m_bounds.width * 0.05f,
-                          m_bounds.y + (m_bounds.height-renderer.MeasureText(m_fontHandle,selText,m_normFontSize).height)*0.5f,
-                          m_normFontSize,
-                          m_textColor,
-                          sakura::core::TextAlign::Left);
-    }
-
-    // 箭头（简单三角形用线段模拟）
-    {
-        float ax = m_bounds.x + m_bounds.width * 0.90f;
-        float ay = m_bounds.y + m_bounds.height * 0.5f;
-        float as = m_bounds.height * 0.15f;
-        float dir = m_isOpen ? -1.0f : 1.0f;   // 上/下
-        renderer.DrawLine(ax - as, ay - dir * as * 0.5f,
-                          ax,       ay + dir * as * 0.5f,
-                          m_arrowColor, 0.002f);
-        renderer.DrawLine(ax + as, ay - dir * as * 0.5f,
-                          ax,       ay + dir * as * 0.5f,
-                          m_arrowColor, 0.002f);
-    }
-
-    // 下拉列表（根据动画进度裁切高度，EaseOutQuad）
-    if (m_openAnim > 0.001f)
-    {
-        float easedT  = sakura::utils::EaseOutQuad(m_openAnim);
-        auto dropRect = GetDropdownRect();
-        float visibleH = dropRect.height * easedT;
-        float itemH    = GetItemHeight();
-
-        // 展开磨砂浮层阴影与玻璃底板
-        const sakura::core::NormRect popRect{ dropRect.x, dropRect.y, dropRect.width, visibleH };
-        renderer.DrawSoftShadow(popRect, cornerR, 0.016f, { 2, 4, 12, 148 }, 0.005f, 10);
-        renderer.DrawRoundedGradientRect(
-            popRect, cornerR,
-            { 26, 34, 58, 244 }, { 26, 34, 58, 244 },
-            { 14, 19, 36, 248 }, { 14, 19, 36, 248 }, 12, true);
-        renderer.DrawRoundedRectOutlineGradient(
-            popRect, cornerR,
-            { 250, 216, 157, 190 }, { 168, 158, 228, 85 }, 0.0014f, 12);
-
-        // 渲染可见的每一项
-        int visCount = static_cast<int>(std::ceil(
-            visibleH / (itemH > 0.001f ? itemH : 0.001f)));
-        visCount = std::min(visCount, static_cast<int>(m_options.size()));
-
-        for (int i = 0; i < visCount; ++i)
+        const float textX    = m_bounds.x + padX;
+        const float maxTextW = std::max(0.0f, arrowSlot.x - padX * 0.40f - textX);
+        if (!selText.empty() && maxTextW > 0.001f)
         {
-            float itemY = dropRect.y + itemH * static_cast<float>(i);
-            sakura::core::NormRect itemRect { dropRect.x, itemY, dropRect.width, itemH };
+            const float textH = renderer.MeasureText(m_fontHandle, selText, m_normFontSize).height;
+            VisualStyle::DrawTextEllipsis(
+                renderer,
+                m_fontHandle,
+                selText,
+                textX,
+                m_bounds.y + (m_bounds.height - textH) * 0.5f,
+                m_normFontSize,
+                maxTextW,
+                m_textColor,
+                sakura::core::TextAlign::Left);
+        }
+    }
 
-            // 背景高亮
-            if (i == m_selectedIndex)
-            {
-                renderer.DrawFilledRect(itemRect, m_selectedColor);
-            }
-            else if (i == m_hoveredIndex)
-            {
-                renderer.DrawFilledRect(itemRect, m_hoverColor);
-            }
+    // 矢量/SDF 高清上下箭头图标
+    UIIcon::Draw(
+        renderer,
+        m_isOpen ? IconId::ChevronUp : IconId::ChevronDown,
+        arrowSlot,
+        m_arrowColor,
+        0.56f);
 
-            // 文字
-            if (m_fontHandle != 0)
+    // 下拉列表（根据动画进度裁切高度，支持底部向上智能翻转与深色高不透明度磨砂遮罩）
+    if (m_openAnim > 0.001f && !m_options.empty())
+    {
+        const float easedT   = sakura::utils::EaseOutQuad(m_openAnim);
+        const auto  dropRect = GetDropdownRect();
+        const float visibleH = dropRect.height * easedT;
+        const float itemH    = GetItemHeight();
+        const bool  upward   = OpensUpward();
+        const float popY     = upward ? (dropRect.y + dropRect.height - visibleH) : dropRect.y;
+        const sakura::core::NormRect popRect{ dropRect.x, popY, dropRect.width, visibleH };
+
+        if (popRect.width > 0.001f && popRect.height > 0.001f)
+        {
+            renderer.DrawSoftShadow(
+                popRect,
+                cornerR,
+                0.020f,
+                { 2, 4, 12, 198 },
+                upward ? -0.004f : 0.006f,
+                12);
+            renderer.DrawRoundedGradientRect(
+                popRect,
+                cornerR,
+                { 18, 23, 42, 248 }, { 18, 23, 42, 248 },
+                { 14, 18, 34, 248 }, { 14, 18, 34, 248 },
+                12,
+                true);
+
+            renderer.PushClipRect(popRect);
+            const int optCount = static_cast<int>(m_options.size());
+            for (int i = 0; i < optCount; ++i)
             {
-                renderer.DrawText(m_fontHandle, m_options[i],
-                                  itemRect.x + itemRect.width * 0.05f,
-                                  itemY + (itemH-renderer.MeasureText(m_fontHandle,m_options[i],m_normFontSize).height)*0.5f,
-                                  m_normFontSize,
-                                  m_textColor,
-                                  sakura::core::TextAlign::Left);
+                const float itemY = dropRect.y + itemH * static_cast<float>(i);
+                if (itemY + itemH < popRect.y || itemY > popRect.y + popRect.height)
+                    continue;
+
+                const sakura::core::NormRect itemRect{ dropRect.x, itemY, dropRect.width, itemH };
+                const sakura::core::NormRect rowHighlightRect{
+                    itemRect.x + 0.003f,
+                    itemRect.y + 0.0015f,
+                    std::max(0.0f, itemRect.width - 0.006f),
+                    std::max(0.0f, itemRect.height - 0.003f)
+                };
+
+                if (i == m_selectedIndex)
+                {
+                    renderer.DrawRoundedRect(rowHighlightRect, cornerR * 0.65f, m_selectedColor, true, 8);
+                    renderer.DrawRoundedGradientRect(
+                        { rowHighlightRect.x + 0.0015f, rowHighlightRect.y + itemH * 0.18f, 0.0032f, itemH * 0.64f },
+                        0.0016f,
+                        { 250, 216, 157, 245 }, { 250, 216, 157, 245 },
+                        { 246, 172, 204, 245 }, { 246, 172, 204, 245 },
+                        6,
+                        true);
+                }
+                else if (i == m_hoveredIndex)
+                {
+                    renderer.DrawRoundedRect(rowHighlightRect, cornerR * 0.65f, m_hoverColor, true, 8);
+                }
+
+                if (i + 1 < optCount)
+                {
+                    const float sepY = itemY + itemH;
+                    renderer.DrawLine(
+                        itemRect.x + padX * 0.8f, sepY,
+                        itemRect.x + itemRect.width - padX * 0.8f, sepY,
+                        { 186, 176, 218, 34 }, 0.0008f);
+                }
+
+                if (m_fontHandle != 0)
+                {
+                    const std::string& optText = m_options[static_cast<std::size_t>(i)];
+                    const float optTextX = itemRect.x + padX + (i == m_selectedIndex ? 0.004f : 0.0f);
+                    const float optMaxW  = std::max(0.0f, (itemRect.x + itemRect.width - padX) - optTextX);
+                    if (!optText.empty() && optMaxW > 0.001f)
+                    {
+                        const float optTextH = renderer.MeasureText(m_fontHandle, optText, m_normFontSize).height;
+                        const sakura::core::Color rowTextCol = (i == m_selectedIndex)
+                            ? sakura::core::Color{ 255, 244, 224, 255 }
+                            : m_textColor;
+                        VisualStyle::DrawTextEllipsis(
+                            renderer,
+                            m_fontHandle,
+                            optText,
+                            optTextX,
+                            itemY + (itemH - optTextH) * 0.5f,
+                            m_normFontSize,
+                            optMaxW,
+                            rowTextCol,
+                            sakura::core::TextAlign::Left);
+                    }
+                }
             }
+            renderer.PopClipRect();
+
+            renderer.DrawRoundedRectOutlineGradient(
+                popRect,
+                cornerR,
+                { 250, 216, 157, 220 },
+                { 196, 176, 232, 128 },
+                0.0015f,
+                12);
         }
     }
 }

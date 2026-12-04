@@ -47,17 +47,19 @@ constexpr NormRect kClearSearchRect{ 0.930f, 0.130f, 0.030f, 0.044f };
 constexpr NormRect kPreviewStripRect{ 0.238f, 0.180f, 0.722f, 0.038f };
 constexpr NormRect kScrollViewportRect{ 0.225f, 0.225f, 0.735f, 0.640f };
 
-constexpr float kRowCardX       = 0.238f;
-constexpr float kRowCardWidth   = 0.706f;
-constexpr float kRowHeight      = 0.068f;
-constexpr float kRowGap         = 0.014f;
-constexpr float kRowStride      = kRowHeight + kRowGap; // 0.082f
-constexpr float kRowTopPad      = 0.004f;
-constexpr float kControlX       = 0.692f;
-constexpr float kControlWidth   = 0.240f;
-constexpr float kControlHeight  = 0.042f;
-constexpr float kToggleX        = 0.875f;
-constexpr float kToggleWidth    = 0.057f;
+constexpr float kRowCardX        = 0.238f;
+constexpr float kRowCardWidth    = 0.706f;
+constexpr float kRowTextLeftX    = 0.254f;
+constexpr float kRowLeftColWidth = kRowCardWidth * SceneSettings::kRowLeftColumnRatio;
+constexpr float kRowHeight       = 0.068f;
+constexpr float kRowGap          = 0.014f;
+constexpr float kRowStride       = kRowHeight + kRowGap; // 0.082f
+constexpr float kRowTopPad       = 0.004f;
+constexpr float kControlX        = 0.692f;
+constexpr float kControlWidth    = 0.240f;
+constexpr float kControlHeight   = 0.042f;
+constexpr float kToggleWidth     = 0.057f;
+constexpr float kToggleX         = kControlX + kControlWidth - kToggleWidth;
 
 NormRect ControlBounds(std::size_t row)
 {
@@ -275,6 +277,21 @@ std::string ResolveWindowModeString(const Config& cfg)
 }
 }
 
+IconId SceneSettings::CategoryIcon(int pageIndex) noexcept
+{
+    static constexpr std::array<IconId, kCategoryCount> kCategoryIcons = {
+        IconId::Sparkle,   // 0: 游玩
+        IconId::Volume,    // 1: 声音
+        IconId::Controls,  // 2: 操作
+        IconId::Display,   // 3: 显示
+        IconId::Palette,   // 4: 视觉
+        IconId::Data       // 5: 数据
+    };
+    if (pageIndex < 0 || pageIndex >= kCategoryCount)
+        return IconId::Settings;
+    return kCategoryIcons[static_cast<std::size_t>(pageIndex)];
+}
+
 void SceneSettings::OnEnter()
 {
     m_font = ResourceManager::GetInstance().GetDefaultFontHandle();
@@ -295,6 +312,7 @@ void SceneSettings::OnEnter()
 
     m_scrollPanel = std::make_unique<ScrollPanel>(kScrollViewportRect);
     m_scrollPanel->SetWheelStep(kRowStride);
+    m_scrollPanel->SetBottomSafePadding(kBottomSafePadding);
     m_scrollPanel->SetReducedMotion(Config::GetInstance().Get<bool>("graphics.reduced_motion", false));
 
     m_searchInput = std::make_unique<TextInput>(kSearchInputRect, m_font, 0.0185f, 96);
@@ -307,18 +325,17 @@ void SceneSettings::OnEnter()
     m_clearSearchBtn->SetIcon(IconId::Close, 0.44f);
     m_clearSearchBtn->SetFontSize(0.022f);
 
-    static constexpr IconId kTabIcons[6] = {
-        IconId::Play, IconId::Volume, IconId::Controls,
-        IconId::Display, IconId::Palette, IconId::Data
-    };
-    for (int i = 0; i < 6; ++i)
+    for (int i = 0; i < kCategoryCount; ++i)
     {
-        m_tabs[i] = MakeButton(
-            { 0.04f, 0.225f + static_cast<float>(i) * 0.093f, 0.15f, 0.066f },
+        const auto idx = static_cast<std::size_t>(i);
+        m_tabs[idx] = MakeButton(
+            { 0.042f, 0.225f + static_cast<float>(i) * 0.093f, 0.148f, 0.066f },
             titles[i],
             m_font,
             [this, i] { SwitchToTab(i); });
-        m_tabs[i]->SetIcon(kTabIcons[i], 0.40f);
+        m_tabs[idx]->SetTextAlign(TextAlign::Left);
+        m_tabs[idx]->SetTextPadding(0.018f);
+        m_tabs[idx]->SetIcon(CategoryIcon(i), 0.44f);
     }
 
     m_footer.clear();
@@ -1139,6 +1156,7 @@ void SceneSettings::BuildPages()
 
     if (m_scrollPanel)
     {
+        m_scrollPanel->SetBottomSafePadding(kBottomSafePadding);
         m_scrollPanel->SetReducedMotion(cfg.Get<bool>("graphics.reduced_motion", false));
     }
     RebuildVisibleRows();
@@ -2033,20 +2051,25 @@ void SceneSettings::OnRender(Renderer& renderer)
     renderer.DrawText(m_font, "设置 · PREFERENCES", 0.04f, 0.070f, 0.038f, palette.text);
     renderer.DrawText(m_font, "调整手感，让节奏成为本能。", 0.04f, 0.116f, 0.020f, palette.textDim);
 
-    // 左侧分类导航底座与选中流光指示
+    // 左侧分类导航底座与选中流光竖条指示
     VisualStyle::DrawGlassCard(renderer, {0.030f, 0.205f, 0.170f, 0.585f},
         {20, 24, 42, 168}, {12, 15, 28, 192}, palette.surfaceBorder, {110, 120, 160, 36}, 0.014f, 0.32f);
-    for (int t = 0; t < 6; ++t)
+    for (int t = 0; t < kCategoryCount; ++t)
     {
         if (!m_tabs[static_cast<std::size_t>(t)]) continue;
         if (!m_isSearching && t == m_page)
         {
             const NormRect tb = m_tabs[static_cast<std::size_t>(t)]->GetBounds();
-            renderer.DrawSoftShadow(tb, 0.010f, 0.010f, {palette.primary.r, palette.primary.g, palette.primary.b, 58}, 0.0f);
+            renderer.DrawSoftShadow(tb, 0.010f, 0.011f, { palette.primary.r, palette.primary.g, palette.primary.b, 68 }, 0.0f);
             m_tabs[static_cast<std::size_t>(t)]->Render(renderer);
+
+            const NormRect accentBar{ tb.x - 0.0068f, tb.y + 0.010f, 0.0046f, tb.height - 0.020f };
+            renderer.DrawSoftShadow(accentBar, 0.0023f, 0.0065f, { palette.accent.r, palette.accent.g, palette.accent.b, 125 }, 0.0f, 8);
             renderer.DrawRoundedGradientRect(
-                {tb.x - 0.006f, tb.y + 0.012f, 0.0045f, tb.height - 0.024f}, 0.002f,
-                palette.accent, palette.primary, palette.accent, palette.primary);
+                accentBar, 0.0023f,
+                palette.accent, palette.accent,
+                palette.primary, palette.primary,
+                8, true);
         }
         else
         {
@@ -2056,16 +2079,17 @@ void SceneSettings::OnRender(Renderer& renderer)
 
     // 右侧主琉璃面板
     VisualStyle::DrawPanel(renderer, kRightPanelRect, false, true);
+    constexpr float kHeaderTextMaxW = 0.382f;
     if (m_isSearching)
     {
-        renderer.DrawText(m_font, "跨分类搜索结果", 0.242f, 0.126f, 0.026f, palette.text);
+        VisualStyle::DrawTextEllipsis(renderer, m_font, "跨分类搜索结果", 0.242f, 0.126f, 0.026f, kHeaderTextMaxW, palette.text);
         const std::string matchSub = "共匹配 " + std::to_string(m_visibleRows.size()) + " 项设置 · 支持原地直接修改";
-        renderer.DrawText(m_font, matchSub, 0.242f, 0.155f, 0.0152f, palette.accent);
+        VisualStyle::DrawTextEllipsis(renderer, m_font, matchSub, 0.242f, 0.155f, 0.0152f, kHeaderTextMaxW, palette.accent);
     }
     else
     {
-        renderer.DrawText(m_font, titles[m_page], 0.242f, 0.126f, 0.028f, palette.text);
-        renderer.DrawText(m_font, subtitles[m_page], 0.242f, 0.155f, 0.0158f, palette.accent);
+        VisualStyle::DrawTextEllipsis(renderer, m_font, titles[m_page], 0.242f, 0.126f, 0.028f, kHeaderTextMaxW, palette.text);
+        VisualStyle::DrawTextEllipsis(renderer, m_font, subtitles[m_page], 0.242f, 0.155f, 0.0158f, kHeaderTextMaxW, palette.accent);
     }
 
     if (m_searchInput)
@@ -2161,7 +2185,7 @@ void SceneSettings::OnRender(Renderer& renderer)
                         0.0012f);
                 }
 
-                float titleX = 0.254f;
+                float titleX = kRowTextLeftX;
                 if (m_isSearching)
                 {
                     const std::string catBadge = std::string("[") + titles[ref.pageIndex] + "]";
@@ -2177,29 +2201,32 @@ void SceneSettings::OnRender(Renderer& renderer)
                     titleX = 0.314f;
                 }
 
-                VisualStyle::DrawTextFit(
+                const float leftColRightX = kRowTextLeftX + kRowLeftColWidth;
+                VisualStyle::DrawTextEllipsis(
                     renderer,
                     m_font,
                     row.title,
                     titleX,
                     cardY + 0.008f,
                     0.0225f,
-                    0.676f - titleX,
-                    palette.text);
-                VisualStyle::DrawTextFit(
+                    std::max(0.0f, leftColRightX - titleX),
+                    palette.text,
+                    TextAlign::Left);
+                VisualStyle::DrawTextEllipsis(
                     renderer,
                     m_font,
                     row.hint,
-                    0.254f,
+                    kRowTextLeftX,
                     cardY + 0.039f,
                     0.0160f,
-                    0.422f,
-                    palette.textDim);
+                    kRowLeftColWidth,
+                    palette.textDim,
+                    TextAlign::Left);
 
                 if (idx + 1U < visCount)
                 {
                     const float divY = cardY + kRowHeight + kRowGap * 0.5f;
-                    renderer.DrawLine(0.254f, divY, 0.930f, divY, {160, 152, 196, 26}, 0.001f);
+                    renderer.DrawLine(kRowTextLeftX, divY, 0.932f, divY, {160, 152, 196, 26}, 0.001f);
                 }
 
                 if (auto* dropdown = dynamic_cast<Dropdown*>(row.control.get()); !dropdown || !dropdown->IsOpen())
@@ -2210,8 +2237,8 @@ void SceneSettings::OnRender(Renderer& renderer)
             }
         }
 
-        m_scrollPanel->RenderScrollbar(renderer);
         m_scrollPanel->EndClippedContent(renderer);
+        m_scrollPanel->RenderScrollbar(renderer);
     }
 
     for (auto& button : m_footer) button->Render(renderer);

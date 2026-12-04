@@ -50,7 +50,7 @@
 | 28 | `v4.1.0` | `stable` (`clear`) | `minor` | `V4_1_ENCODING_UTF8_AND_FONT_FALLBACK.md` | ✅ 已完成（双产物 + SHA256 + `:233`） |
 | 29 | `v4.2.0` | `stable` (`clear`) | `minor` | `V4_2_LUMINOUS_ICONS_AND_VECTOR_ATLAS.md` | ✅ 已完成（双产物 + SHA256 + `:233`） |
 | 30 | `v4.3.0` | `stable` (`clear`) | `minor` | `V4_3_NATIVE_4K_UHD_AND_HIDPI_ENGINE.md` | ✅ 已完成（双产物 + SHA256 + `:233`） |
-| 31 | `v4.4.0` | `stable` (`clear`) | `minor` | `V4_4_UI_REFINEMENT_EDITOR_AND_SETTINGS.md` | 📋 待推进（双产物 + SHA256 + `:233`） |
+| 31 | `v4.4.0` | `stable` (`clear`) | `minor` | `V4_4_UI_REFINEMENT_EDITOR_AND_SETTINGS.md` | ✅ 已完成（双产物 + SHA256 + `:233`） |
 | 32 | `v4.5.0` | `stable` (`clear`) | `minor` | `V4_5_UI_REFINEMENT_SELECT_AND_ONLINE_HUB.md` | 📋 待推进（双产物 + SHA256 + `:233`） |
 | 33 | `v4.6.0` | `stable` (`clear`) | `minor` | `V4_6_UX_NAVIGATION_TOOLTIPS_AND_PALETTE.md` | 📋 待推进（双产物 + SHA256 + `:233`） |
 | 34 | `v4.7.0` | `stable` (`clear`) | `minor` | `V4_7_STAGE_4K_VFX_AND_TRANSITIONS.md` | 📋 待推进（双产物 + SHA256 + `:233`） |

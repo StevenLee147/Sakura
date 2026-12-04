@@ -34,9 +34,9 @@ public:
 
     // 布局常量（与 scene_editor 保持一致）
     static constexpr float AREA_X = 0.42f;
-    static constexpr float AREA_Y = 0.06f;
+    static constexpr float AREA_Y = 0.094f;
     static constexpr float AREA_W = 0.33f;
-    static constexpr float AREA_H = 0.60f;
+    static constexpr float AREA_H = 0.566f;
 
 private:
     EditorCore& m_core;

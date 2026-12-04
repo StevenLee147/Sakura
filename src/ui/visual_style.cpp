@@ -1,6 +1,7 @@
 // visual_style.cpp — Sakura 唯一主视觉的页面级绘制与组件样式助手
 
 #include "visual_style.h"
+#include "ui/text_flow.h"
 #include "ui/ui_icon.h"
 #include "core/theme.h"
 #include "core/config.h"
@@ -99,6 +100,76 @@ void VisualStyle::DrawTextFit(sakura::core::Renderer& r, sakura::core::FontHandl
     if (width <= 0.0001f || text.empty()) return;
     const float measured = r.MeasureTextWidth(font, text, size);
     r.DrawText(font, text, x, y, measured > width ? size * width / measured : size, color);
+}
+
+void VisualStyle::DrawTextEllipsis(sakura::core::Renderer& renderer,
+                                   sakura::core::FontHandle font,
+                                   std::string_view text,
+                                   float x,
+                                   float y,
+                                   float fontSize,
+                                   float maxWidth,
+                                   sakura::core::Color color,
+                                   sakura::core::TextAlign align,
+                                   float minScale)
+{
+    if (font == sakura::core::INVALID_HANDLE || text.empty() || maxWidth <= 0.0001f || fontSize <= 0.0f)
+    {
+        return;
+    }
+
+    const SolvedTextFit fit = FitOrEllipsizeUtf8(
+        text,
+        maxWidth,
+        [&renderer, font, fontSize](std::string_view candidate) -> float
+        {
+            return renderer.MeasureTextWidth(font, candidate, fontSize);
+        },
+        minScale);
+
+    if (fit.text.empty())
+    {
+        return;
+    }
+
+    const float finalSize = fontSize * fit.scale;
+    const float drawY     = y + (fontSize - finalSize) * 0.5f;
+    renderer.DrawText(font, fit.text, x, drawY, finalSize, color, align);
+}
+
+void VisualStyle::DrawTextMarquee(sakura::core::Renderer& renderer,
+                                  sakura::core::FontHandle font,
+                                  std::string_view text,
+                                  sakura::core::NormRect clipBox,
+                                  float fontSize,
+                                  sakura::core::Color color,
+                                  float animTimeSec,
+                                  bool active)
+{
+    if (font == sakura::core::INVALID_HANDLE || text.empty() ||
+        clipBox.width <= 0.0001f || clipBox.height <= 0.0001f || fontSize <= 0.0f)
+    {
+        return;
+    }
+
+    const auto metrics = renderer.MeasureText(font, text, fontSize);
+    const float textH  = (metrics.height > 0.0f) ? metrics.height : fontSize;
+    const float textY  = clipBox.y + (clipBox.height - textH) * 0.5f;
+    const bool reducedMotion = sakura::core::Config::GetInstance().Get<bool>("graphics.reduced_motion", false);
+
+    renderer.PushClipRect(clipBox);
+    if (!active || reducedMotion)
+    {
+        DrawTextEllipsis(renderer, font, text, clipBox.x, textY, fontSize, clipBox.width, color,
+                         sakura::core::TextAlign::Left);
+    }
+    else
+    {
+        const float offsetX = ComputeMarqueeOffset(metrics.width, clipBox.width, animTimeSec);
+        renderer.DrawText(font, text, clipBox.x + offsetX, textY, fontSize, color,
+                          sakura::core::TextAlign::Left);
+    }
+    renderer.PopClipRect();
 }
 
 void VisualStyle::DrawSakuraLandscape(sakura::core::Renderer& r, float time, float opacity)

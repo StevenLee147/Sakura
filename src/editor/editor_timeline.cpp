@@ -93,17 +93,17 @@ EditorTimeline::EditorTimeline(EditorCore& core)
 
 float EditorTimeline::TimeToY(int timeMs) const
 {
-    // 底部（y=1.0）对应 m_scrollTimeMs
-    // 顶部（y=AREA_Y）对应 m_scrollTimeMs + m_viewDurationMs
-    float t = static_cast<float>(timeMs - m_scrollTimeMs)
-            / static_cast<float>(m_viewDurationMs);
-    return 1.0f - t * AREA_H;
+    // 底部（y = AREA_Y + AREA_H）对应 m_scrollTimeMs
+    // 顶部（y = AREA_Y）对应 m_scrollTimeMs + m_viewDurationMs
+    const float t = static_cast<float>(timeMs - m_scrollTimeMs)
+                  / static_cast<float>(m_viewDurationMs);
+    return (AREA_Y + AREA_H) - t * AREA_H;
 }
 
 float EditorTimeline::YToTimeRaw(float y) const
 {
-    // y=1.0 → scrollTimeMs; y=AREA_Y → scrollTimeMs+viewDurationMs
-    float t = (1.0f - y) / AREA_H;
+    // y = AREA_Y + AREA_H → scrollTimeMs; y = AREA_Y → scrollTimeMs + viewDurationMs
+    const float t = ((AREA_Y + AREA_H) - y) / AREA_H;
     return static_cast<float>(m_scrollTimeMs)
          + t * static_cast<float>(m_viewDurationMs);
 }
@@ -120,7 +120,7 @@ float EditorTimeline::LaneWidth() const
 
 int EditorTimeline::XToLane(float x) const
 {
-    if (x < TRACK_X || x > TRACK_X + TRACK_W)
+    if (x < TRACK_X || x >= TRACK_X + TRACK_W)
         return -1;
     int lane = static_cast<int>((x - TRACK_X) / TRACK_LANE_W);
     if (lane < 0 || lane > 4) return -1;
@@ -305,10 +305,10 @@ bool EditorTimeline::HandleEvent(const SDL_Event& event)
             return true;
         }
 
-        // Hold 拖拽：追踪当前 Y
+        // Hold 拖拽：追踪当前 Y（严格限制在 AREA_Y .. AREA_Y + AREA_H 内）
         if (m_holdDragging)
         {
-            m_holdDragCurrentY = ny;
+            m_holdDragCurrentY = std::clamp(ny, AREA_Y, AREA_Y + AREA_H);
             return true;
         }
 
@@ -516,7 +516,7 @@ bool EditorTimeline::HandleEvent(const SDL_Event& event)
                     SDL_GetWindowSize(win, &ww, &wh);
                     if (ww > 0 && wh > 0)
                     {
-                        const float ny    = event.button.y / static_cast<float>(wh);
+                        const float ny    = std::clamp(event.button.y / static_cast<float>(wh), AREA_Y, AREA_Y + AREA_H);
                         const int   endMs = m_core.QuantizeTime(static_cast<int>(YToTimeRaw(ny)));
                         const int   durMs = endMs - m_holdDragStartMs;
 
@@ -648,11 +648,12 @@ void EditorTimeline::DrawGrid(sakura::core::Renderer& renderer)
         const int maxStep = static_cast<int>(std::ceil(
             static_cast<float>(m_scrollTimeMs + m_viewDurationMs - anchorMs) / snapMs)) + 1;
 
+        constexpr float areaBottom = AREA_Y + AREA_H;
         for (int s = minStep; s <= maxStep; ++s)
         {
             const int   t = anchorMs + static_cast<int>(std::round(static_cast<float>(s) * snapMs));
             const float y = TimeToY(t);
-            if (y < AREA_Y || y > 1.0f) continue;
+            if (y < AREA_Y || y > areaBottom) continue;
 
             const bool isBeat = (s % beatSnap == 0);
             const bool isMeasure = isBeat && (((s / beatSnap) % beatsPerMeasure) == 0);
@@ -675,9 +676,11 @@ void EditorTimeline::DrawGrid(sakura::core::Renderer& renderer)
         }
     }
 
+    constexpr float areaBottom = AREA_Y + AREA_H;
+
     // t=0 音频零点细参考线
     const float y0 = TimeToY(0);
-    if (y0 >= AREA_Y && y0 <= 1.0f && anchorMs != 0)
+    if (y0 >= AREA_Y && y0 <= areaBottom && anchorMs != 0)
     {
         renderer.DrawLine(x1, y0, x2, y0,
             { palette.accent.r, palette.accent.g, palette.accent.b, 105 }, 0.0015f);
@@ -687,7 +690,7 @@ void EditorTimeline::DrawGrid(sakura::core::Renderer& renderer)
     for (const auto& tp : chart.timingPoints)
     {
         const float y = TimeToY(tp.time);
-        if (y < AREA_Y + 0.01f || y > 0.995f) continue;
+        if (y < AREA_Y + 0.016f || y > areaBottom - 0.005f) continue;
         renderer.DrawLine(x1, y, x2, y, { 255, 212, 118, 195 }, 0.0018f);
         if (m_font != sakura::core::INVALID_HANDLE)
         {
@@ -699,7 +702,7 @@ void EditorTimeline::DrawGrid(sakura::core::Renderer& renderer)
     for (const auto& sv : chart.svPoints)
     {
         const float y = TimeToY(sv.time);
-        if (y < AREA_Y + 0.01f || y > 0.995f) continue;
+        if (y < AREA_Y + 0.016f || y > areaBottom - 0.005f) continue;
         renderer.DrawLine(x1, y, x2, y, { 120, 232, 255, 195 }, 0.0018f);
         if (m_font != sakura::core::INVALID_HANDLE)
         {
@@ -717,6 +720,7 @@ void EditorTimeline::DrawGrid(sakura::core::Renderer& renderer)
 void EditorTimeline::DrawLaneDividers(sakura::core::Renderer& renderer)
 {
     const auto& palette = sakura::core::Theme::GetInstance().Colors();
+    constexpr float areaBottom = AREA_Y + AREA_H;
     const char* laneTags[5] = { "A", "S", "D", "F", "SP" };
     for (int i = 0; i <= 5; ++i)
     {
@@ -724,7 +728,7 @@ void EditorTimeline::DrawLaneDividers(sakura::core::Renderer& renderer)
         const sakura::core::Color lineCol = (i == 4)
             ? sakura::core::Color{ palette.accent.r, palette.accent.g, palette.accent.b, 155 }
             : sakura::core::Color{ 140, 135, 185, static_cast<uint8_t>((i == 0 || i == 5) ? 140 : 75) };
-        renderer.DrawLine(x, AREA_Y, x, 1.0f, lineCol, 0.0011f);
+        renderer.DrawLine(x, AREA_Y, x, areaBottom, lineCol, 0.0011f);
         if (i < 5 && m_font != sakura::core::INVALID_HANDLE)
         {
             renderer.DrawText(m_font, laneTags[i],
@@ -734,8 +738,9 @@ void EditorTimeline::DrawLaneDividers(sakura::core::Renderer& renderer)
         }
     }
 
-    renderer.DrawLine(RULER_W, AREA_Y, RULER_W, 1.0f, palette.surfaceBorder, 0.0012f);
-    renderer.DrawLine(AREA_X + AREA_W, AREA_Y, AREA_X + AREA_W, 1.0f, palette.gildedHairline, 0.0014f);
+    renderer.DrawLine(RULER_W, AREA_Y, RULER_W, areaBottom, palette.surfaceBorder, 0.0012f);
+    renderer.DrawLine(AREA_X + AREA_W, AREA_Y, AREA_X + AREA_W, areaBottom, palette.gildedHairline, 0.0014f);
+    renderer.DrawLine(AREA_X, areaBottom, AREA_X + AREA_W, areaBottom, palette.surfaceBorder, 0.0012f);
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -745,6 +750,7 @@ void EditorTimeline::DrawRuler(sakura::core::Renderer& renderer)
 {
     if (m_font == sakura::core::INVALID_HANDLE) return;
     const auto& palette = sakura::core::Theme::GetInstance().Colors();
+    constexpr float areaBottom = AREA_Y + AREA_H;
 
     float snapMs = m_core.GetBeatIntervalMs(m_core.GetCurrentTimeMs());
     if (snapMs < 1.0f) snapMs = 1.0f;
@@ -759,7 +765,7 @@ void EditorTimeline::DrawRuler(sakura::core::Renderer& renderer)
         if ((b % beatStride) != 0) continue;
         const int   t = anchorMs + static_cast<int>(std::round(static_cast<float>(b) * snapMs));
         const float y = TimeToY(t);
-        if (y < AREA_Y + 0.012f || y > 0.99f) continue;
+        if (y < AREA_Y + 0.012f || y > areaBottom - 0.010f) continue;
 
         const float sec    = static_cast<float>(t) / 1000.0f;
         const int   secInt = static_cast<int>(sec);
@@ -827,7 +833,7 @@ void EditorTimeline::DrawNotes(sakura::core::Renderer& renderer)
             }
         }
 
-        if (y < AREA_Y - NOTE_H || y > 1.0f + NOTE_H) continue;
+        if (y < AREA_Y - NOTE_H || y > (AREA_Y + AREA_H) + NOTE_H) continue;
 
         const sakura::core::NormRect gemRect{
             x + TRACK_LANE_W * 0.07f, y - NOTE_H,
@@ -921,7 +927,7 @@ void EditorTimeline::DrawPlayhead(sakura::core::Renderer& renderer)
     const auto& palette = sakura::core::Theme::GetInstance().Colors();
     const int   curMs = m_core.GetCurrentTimeMs();
     const float y     = TimeToY(curMs);
-    if (y < AREA_Y || y > 1.0f) return;
+    if (y < AREA_Y || y > AREA_Y + AREA_H) return;
 
     renderer.SetBlendMode(sakura::core::BlendMode::Additive);
     renderer.DrawRadialGradient(TRACK_X + TRACK_W * 0.5f, y, TRACK_W * 0.52f, 0.012f,
@@ -999,7 +1005,7 @@ void EditorTimeline::DrawHoverPreview(sakura::core::Renderer& renderer)
     const auto& palette = sakura::core::Theme::GetInstance().Colors();
 
     const float y = TimeToY(m_hoverTimeMs);
-    if (y < AREA_Y || y > 1.0f) return;
+    if (y < AREA_Y || y > AREA_Y + AREA_H) return;
 
     const float x = LaneToX(m_hoverLane);
     sakura::core::Color previewColor = palette.laneColors[std::clamp(m_hoverLane, 0, 3)];
@@ -1025,8 +1031,8 @@ void EditorTimeline::DrawHoldDragPreview(sakura::core::Renderer& renderer)
     if (!m_holdDragging || m_holdDragLane < 0) return;
     const auto& palette = sakura::core::Theme::GetInstance().Colors();
 
-    const float startY  = TimeToY(m_holdDragStartMs);
-    const float endY    = m_holdDragCurrentY;
+    const float startY  = std::clamp(TimeToY(m_holdDragStartMs), AREA_Y, AREA_Y + AREA_H);
+    const float endY    = std::clamp(m_holdDragCurrentY, AREA_Y, AREA_Y + AREA_H);
     const float topY    = std::min(startY, endY);
     const float bottomY = std::max(startY, endY);
     const float holdH   = bottomY - topY;
@@ -1133,7 +1139,7 @@ void EditorTimeline::RenderWaveform(sakura::core::Renderer& renderer)
     {
         const int   timeMs = i * m_waveformWindowMs;
         const float y      = TimeToY(timeMs);
-        if (y < AREA_Y || y > 1.0f) continue;
+        if (y < AREA_Y || y > AREA_Y + AREA_H) continue;
 
         const float amplitude = std::clamp(m_waveform[i], 0.0f, 1.0f);
         const float halfW     = RULER_W * 0.44f * amplitude;

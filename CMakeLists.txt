@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.25)
 
 project(Sakura
-    VERSION 4.3.0
+    VERSION 4.4.0
     DESCRIPTION "Sakura-樱 混合模式音乐节奏游戏"
     LANGUAGES CXX
 )
@@ -325,6 +325,7 @@ if(SAKURA_BUILD_TESTS)
         src/game/tutorial_data.cpp
         src/ui/icon_catalog.cpp
         src/ui/scroll_layout_math.cpp
+        src/ui/text_flow.cpp
         src/utils/logger.cpp
     )
     if(WIN32)

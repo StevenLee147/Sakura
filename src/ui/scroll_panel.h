@@ -29,6 +29,10 @@ public:
     void EnsureVisible(sakura::core::NormRect localItemRect, float normPadding = 0.016f);
 
     void SetWheelStep(float normWheelStep) noexcept { m_wheelStep = normWheelStep; }
+    void SetBottomSafePadding(float normPadding) noexcept;
+    float GetBottomSafePadding() const noexcept { return m_bottomSafePadding; }
+    void SetEdgeFadeHeight(float normFadeHeight) noexcept { m_edgeFadeHeight = normFadeHeight; }
+    float GetEdgeFadeHeight() const noexcept { return m_edgeFadeHeight; }
     void SetReducedMotion(bool reducedMotion) noexcept
     {
         m_reducedMotion = reducedMotion;
@@ -59,6 +63,8 @@ private:
     LayoutRect GetThumbLayoutRect() const noexcept;
 
     float m_contentHeight     = 0.0f;
+    float m_bottomSafePadding = 0.0f;
+    float m_edgeFadeHeight    = 0.018f;
     float m_scrollOffset      = 0.0f;
     float m_scrollTarget      = 0.0f;
     float m_wheelStep         = 0.082f;

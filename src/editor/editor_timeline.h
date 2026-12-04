@@ -77,9 +77,9 @@ private:
     // ── 布局常量 ──────────────────────────────────────────────────────────────
     // 整个时间轴面板
     static constexpr float AREA_X = 0.0f;
-    static constexpr float AREA_Y = 0.06f;
+    static constexpr float AREA_Y = 0.094f;
     static constexpr float AREA_W = 0.40f;
-    static constexpr float AREA_H = 0.94f;
+    static constexpr float AREA_H = 0.866f;
 
     // 左侧时间标尺宽度
     static constexpr float RULER_W = 0.04f;

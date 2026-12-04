@@ -29,6 +29,8 @@ public:
     void SetFontSize(float normFontSize)     { m_normFontSize = normFontSize; }
     void SetColor(sakura::core::Color color) { m_color = color; }
     void SetAlign(sakura::core::TextAlign a) { m_align = a; }
+    void SetEllipsisMaxWidth(float maxW) noexcept { m_ellipsisMaxWidth = maxW; }
+    float GetEllipsisMaxWidth() const noexcept { return m_ellipsisMaxWidth; }
 
     // 文字阴影（偏移为归一化值）
     void SetShadow(bool enabled,
@@ -46,6 +48,8 @@ private:
     float                   m_normFontSize;
     sakura::core::Color     m_color;
     sakura::core::TextAlign m_align;
+
+    float                   m_ellipsisMaxWidth = 0.0f;
 
     // 阴影
     bool                    m_shadowEnabled  = false;

@@ -6,6 +6,7 @@
 #include "net/api_client.h"
 #include "ui/button.h"
 #include "ui/dropdown.h"
+#include "ui/icon_catalog.h"
 #include "ui/scroll_panel.h"
 #include "ui/slider.h"
 #include "ui/text_input.h"
@@ -30,6 +31,11 @@ namespace sakura::scene
 class SceneSettings final : public Scene
 {
 public:
+    static constexpr int kCategoryCount = 6;
+    static constexpr float kBottomSafePadding = 0.038f;
+    static constexpr float kRowLeftColumnRatio = 0.56f;
+    static sakura::ui::IconId CategoryIcon(int pageIndex) noexcept;
+
     explicit SceneSettings(SceneManager& manager) : m_manager(manager) {}
     int CurrentPage() const { return m_page; }
     bool CanClose() override;

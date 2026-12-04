@@ -1,6 +1,7 @@
 // label.cpp — 文字标签组件实现
 
 #include "label.h"
+#include "visual_style.h"
 
 namespace sakura::ui
 {
@@ -60,6 +61,22 @@ void Label::Render(sakura::core::Renderer& renderer)
         c.a = static_cast<uint8_t>(c.a * m_opacity);
         return c;
     };
+
+    if (m_ellipsisMaxWidth > 0.0f)
+    {
+        if (m_shadowEnabled)
+        {
+            VisualStyle::DrawTextEllipsis(renderer, m_fontHandle, m_text,
+                                          x + m_shadowOffsetX, y + m_shadowOffsetY,
+                                          m_normFontSize, m_ellipsisMaxWidth,
+                                          applyAlpha(m_shadowColor), m_align);
+        }
+        VisualStyle::DrawTextEllipsis(renderer, m_fontHandle, m_text,
+                                      x, y,
+                                      m_normFontSize, m_ellipsisMaxWidth,
+                                      applyAlpha(m_color), m_align);
+        return;
+    }
 
     // 绘制阴影
     if (m_shadowEnabled)

@@ -128,8 +128,8 @@ void EditorMouseArea::DrawBackground(sakura::core::Renderer& renderer)
             mouseActive ? sakura::core::Color{ 44, 30, 62, 205 } : sakura::core::Color{ 22, 26, 46, 185 },
             mouseActive ? palette.primary : palette.surfaceBorder,
             mouseActive ? palette.accent : palette.textDim);
-        renderer.DrawText(m_font, hint,
-            AREA_X + AREA_W * 0.5f, AREA_Y + 0.045f, 0.0140f,
+        sakura::ui::VisualStyle::DrawTextEllipsis(renderer, m_font, hint,
+            AREA_X + AREA_W * 0.5f, AREA_Y + 0.045f, 0.0136f, AREA_W - 0.024f,
             mouseActive ? palette.text : palette.textMuted,
             sakura::core::TextAlign::Center);
     }
@@ -328,11 +328,20 @@ void EditorMouseArea::DrawWipSlider(sakura::core::Renderer& renderer)
 
     if (m_font != sakura::core::INVALID_HANDLE)
     {
-        const std::string hint = "正在绘制 Slider · 已添加 " + std::to_string(wip->sliderPath.size())
-                               + " 个锚点 (右键 / Enter 完成)";
-        sakura::ui::VisualStyle::DrawBadgePill(renderer,
-            { AREA_X + 0.035f, AREA_Y + AREA_H - 0.042f, AREA_W - 0.070f, 0.030f },
-            hint, m_font, 0.014f, { 18, 42, 38, 220 }, { 120, 245, 190, 210 }, palette.text);
+        const std::string hint = "正在绘制 Slider · " + std::to_string(wip->sliderPath.size())
+                               + " 锚点 (右键/Enter 完成)";
+        const sakura::core::NormRect wipRect{ AREA_X + 0.020f, AREA_Y + AREA_H - 0.040f, AREA_W - 0.040f, 0.028f };
+        sakura::ui::VisualStyle::DrawGlassCard(renderer, wipRect,
+            { 18, 42, 38, 224 }, { 14, 32, 30, 236 },
+            { 120, 245, 190, 215 }, { 80, 185, 150, 120 },
+            wipRect.height * 0.48f, 0.16f);
+        renderer.PushClipRect(wipRect);
+        const float textH = renderer.MeasureText(m_font, "Ag", 0.0132f).height;
+        sakura::ui::VisualStyle::DrawTextEllipsis(renderer, m_font, hint,
+            wipRect.x + wipRect.width * 0.5f,
+            wipRect.y + (wipRect.height - textH) * 0.5f,
+            0.0132f, wipRect.width - 0.016f, palette.text, sakura::core::TextAlign::Center);
+        renderer.PopClipRect();
     }
 }
 
@@ -547,9 +556,11 @@ bool EditorMouseArea::HandleEvent(const SDL_Event& event)
                 m_core.FinalizeSlider();
                 return true;
             }
-            else if (tool == NoteToolType::Circle)
+            else
             {
-                const int found = m_core.FindMouseNote(timeMs, areaNX, areaNY);
+                int found = m_core.FindMouseNote(timeMs, areaNX, areaNY);
+                if (found < 0)
+                    found = FindVisibleMouseNote(timeMs, areaNX, areaNY);
                 if (found >= 0)
                 {
                     if (m_core.IsMouseNoteSelected(found))

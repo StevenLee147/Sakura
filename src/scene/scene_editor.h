@@ -8,6 +8,7 @@
 #include "core/renderer.h"
 #include "core/resource_manager.h"
 #include "ui/button.h"
+#include "ui/text_flow.h"
 #include "ui/text_input.h"
 #include "editor/editor_core.h"
 #include "editor/editor_timeline.h"
@@ -60,35 +61,39 @@ private:
     sakura::core::FontHandle m_fontUI    = sakura::core::INVALID_HANDLE;
     sakura::core::FontHandle m_fontSmall = sakura::core::INVALID_HANDLE;
 
-    // ── 工具栏 UI ─────────────────────────────────────────────────────────────
-    // 音符工具按钮（1-4）：Tap/Hold/Circle/Slider
+    // ── 双行无碰撞工具栏 UI ───────────────────────────────────────────────────
+    sakura::ui::EditorToolbarLayout m_toolbarLayout{};
+    int m_lastToolbarW = 0;
+    int m_lastToolbarH = 0;
+
+    // 音符工具按钮（1-4）：1 Tap / 2 Hold / 3 Circle / 4 Slider
     static constexpr int TOOL_COUNT = 4;
     std::array<std::unique_ptr<sakura::ui::Button>, TOOL_COUNT> m_toolBtns;
 
-    // 播放/暂停按钮
+    // 播放/暂停与试玩按钮
     std::unique_ptr<sakura::ui::Button> m_btnPlay;
+    std::unique_ptr<sakura::ui::Button> m_btnPreview;
 
     // 撤销/重做按钮
     std::unique_ptr<sakura::ui::Button> m_btnUndo;
     std::unique_ptr<sakura::ui::Button> m_btnRedo;
 
-    // 保存按钮
+    // 顶栏属性/保存/导出/发布/返回按钮
+    std::unique_ptr<sakura::ui::Button> m_btnHeaderProps;
     std::unique_ptr<sakura::ui::Button> m_btnSave;
-
-    // 退出编辑器按钮
     std::unique_ptr<sakura::ui::Button> m_btnBack;
 
-    // BeatSnap 按钮（↑ ↓）
+    // BeatSnap 按钮（↓ ↑）
     std::unique_ptr<sakura::ui::Button> m_btnSnapInc;
     std::unique_ptr<sakura::ui::Button> m_btnSnapDec;
 
-    // 难度管理（展示在属性面板）
+    // 难度管理（工具栏第 1 行）
     std::unique_ptr<sakura::ui::Button> m_btnDiffPrev;   // 上一难度
     std::unique_ptr<sakura::ui::Button> m_btnDiffNext;   // 下一难度
     std::unique_ptr<sakura::ui::Button> m_btnDiffAdd;    // 新建难度
     int m_currentDiffIndex = 0;                          // 当前难度索引
 
-    // ── 按键辅助 ──────────────────────────────────────────────────────────────
+    // ── 按键辅助与弹窗/检视面板组件 ───────────────────────────────────────────
     bool m_ctrlHeld  = false;
     bool m_shiftHeld = false;
     bool m_exitDialog=false,m_closeWindow=false,m_allowClose=false;
@@ -105,9 +110,16 @@ private:
     std::unique_ptr<sakura::ui::Button> m_btnProperties,m_btnExport,m_btnPublish,m_propertyApply,m_propertyCancel;
     std::unique_ptr<sakura::ui::Button> m_btnAddStageEvent;
     std::unique_ptr<sakura::ui::Button> m_btnAddLyric;
+    std::unique_ptr<sakura::ui::Button> m_btnBatchMirrorH;
+    std::unique_ptr<sakura::ui::Button> m_btnBatchMirrorV;
+    std::unique_ptr<sakura::ui::Button> m_btnBatchHalf;
+    std::unique_ptr<sakura::ui::Button> m_btnBatchDouble;
+    std::unique_ptr<sakura::ui::Button> m_btnBatchLink;
     std::unique_ptr<sakura::ui::Button> m_btnDoctor;
+    std::array<std::unique_ptr<sakura::ui::Button>, 3> m_btnDoctorFilters;
     std::unique_ptr<sakura::ui::Button> m_btnDoctorClose;
     bool m_showDoctorOverlay = false;
+    int  m_doctorFilter = 0; // 0=全部, 1=错误, 2=警告
     int  m_doctorScrollOffset = 0;
     int  m_lastDoctorUndoCount = -1;
     int  m_lastDoctorRedoCount = -1;
@@ -116,6 +128,8 @@ private:
     int m_nextStageEventType = 0;
     void ReloadChartWaveform();
     void RefreshPlayabilityDoctor(bool force = false);
+    void UpdateDoctorFilterButtons();
+    std::vector<const sakura::editor::PlayabilityIssue*> GetFilteredDoctorIssues() const;
     bool SyncDifficultyMetadataAndValidate(bool openDoctorOnError);
     void RenderDoctorOverlay(sakura::core::Renderer& renderer);
     bool HandleDoctorOverlayEvent(const SDL_Event& event);
@@ -129,6 +143,7 @@ private:
 
     // ── 内部方法 ──────────────────────────────────────────────────────────────
     void SetupToolbar();
+    void ApplyToolbarLayout(int w, int h);
     void UpdateToolButtons();       // 刷新工具按钮的选中状态颜色
     void UpdateUndoRedoButtons();   // 刷新撤销/重做按钮状态
     void TogglePlayback();          // 从当前光标播放/暂停
