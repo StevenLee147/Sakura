@@ -16,7 +16,9 @@
 #include "ui/toggle.h"
 #include "ui/dropdown.h"
 #include "ui/toast.h"
+#include "utils/encoding.h"
 #include "utils/file_io.h"
+#include "utils/utf8_path.h"
 
 #include <algorithm>
 #include <atomic>
@@ -891,7 +893,7 @@ void SceneSettings::BuildPages()
     }, "restore backup import recovery 恢复存档 导入备份 回档");
     AddAction(5, "备份记录", "每个备份包含可独立恢复的 SQLite 快照", "打开备份目录", []
     {
-        std::filesystem::create_directories(Paths::User("backups"));
+        std::filesystem::create_directories(sakura::utils::Utf8ToPath(Paths::User("backups")));
         SDL_OpenURL(("file:///" + Paths::User("backups")).c_str());
     }, "backup history folder snapshots 备份记录 备份目录");
     AddToggle(5, "自动云端同步", "启动与正式结算后自动幂等合并云端成绩与成就", "online.auto_cloud_sync",
@@ -972,10 +974,10 @@ void SceneSettings::BuildPages()
 
             const char* basePath = SDL_GetBasePath();
             const std::filesystem::path appDir = (basePath && *basePath)
-                ? std::filesystem::path(basePath)
+                ? sakura::utils::Utf8ToPath(basePath)
                 : std::filesystem::current_path();
             const auto installMode = Updater::DetectInstallMode(appDir);
-            const std::filesystem::path stagingDir = std::filesystem::path(Paths::User("updates")) / res.latestVer;
+            const std::filesystem::path stagingDir = sakura::utils::Utf8ToPath(Paths::User("updates")) / sakura::utils::Utf8ToPath(res.latestVer);
 
             auto progressNotified = std::make_shared<bool>(false);
             auto onProgress = [progressNotified, ver = res.latestVer](float ratio)
@@ -1119,16 +1121,19 @@ bool SceneSettings::CreateBackup()
 {
     try
     {
-        const std::filesystem::path folder = Paths::User("backups/" + std::to_string(std::time(nullptr)) + "-" + std::to_string(SDL_GetTicks()));
+        const std::filesystem::path folder = sakura::utils::Utf8ToPath(
+            Paths::User("backups/" + std::to_string(std::time(nullptr)) + "-" + std::to_string(SDL_GetTicks())));
         std::filesystem::create_directories(folder);
         const nlohmann::json sanitizedSettings = StripLegacyOnlineCredentials(Config::GetInstance().GetRoot());
-        const bool ok = sakura::data::Database::GetInstance().BackupTo((folder / "sakura.db").string()) &&
+        const bool ok = sakura::data::Database::GetInstance().BackupTo(sakura::utils::PathToUtf8(folder / "sakura.db")) &&
             sakura::utils::AtomicWrite(folder / "settings.json", sanitizedSettings.dump(2));
-        if (std::filesystem::exists(Paths::User("replays")))
-            std::filesystem::copy(Paths::User("replays"), folder / "replays", std::filesystem::copy_options::recursive);
-        if (std::filesystem::exists(Paths::User("charts")))
-            std::filesystem::copy(Paths::User("charts"), folder / "charts", std::filesystem::copy_options::recursive | std::filesystem::copy_options::skip_symlinks);
-        if(ok)m_lastBackupDirectory=folder.string();
+        const std::filesystem::path replaysDir = sakura::utils::Utf8ToPath(Paths::User("replays"));
+        if (std::filesystem::exists(replaysDir))
+            std::filesystem::copy(replaysDir, folder / "replays", std::filesystem::copy_options::recursive);
+        const std::filesystem::path chartsDir = sakura::utils::Utf8ToPath(Paths::User("charts"));
+        if (std::filesystem::exists(chartsDir))
+            std::filesystem::copy(chartsDir, folder / "charts", std::filesystem::copy_options::recursive | std::filesystem::copy_options::skip_symlinks);
+        if(ok)m_lastBackupDirectory=sakura::utils::PathToUtf8(folder);
         ToastManager::Instance().Show(ok ? "存档备份已创建" : "备份失败", ok ? ToastType::Success : ToastType::Error);
         return ok;
     }
@@ -1139,16 +1144,18 @@ void SceneSettings::RestoreBackup()
 {
     const auto before = StripLegacyOnlineCredentials(Config::GetInstance().GetRoot());
     bool changedDatabase=false;
-    const std::filesystem::path staging=Paths::User("restore-staging-"+std::to_string(SDL_GetTicksNS()));
+    const std::filesystem::path staging=sakura::utils::Utf8ToPath(Paths::User("restore-staging-"+std::to_string(SDL_GetTicksNS())));
     std::vector<std::string> swapped;
     try
     {
-        const std::filesystem::path folder = m_restoreDirectory;
-        std::ifstream file(folder / "settings.json");
-        auto settings = nlohmann::json::parse(file);
+        const std::filesystem::path folder = sakura::utils::Utf8ToPath(m_restoreDirectory);
+        std::string rawSettings;
+        if (!sakura::utils::ReadFileBytes(folder / "settings.json", rawSettings))
+            throw std::runtime_error("设置文件读取失败");
+        auto settings = nlohmann::json::parse(sakura::utils::NormalizeToUtf8(rawSettings));
         if (!settings.is_object())throw std::runtime_error("设置格式无效");
         if(!CreateBackup())return;
-        if (!sakura::data::Database::GetInstance().RestoreFrom((folder / "sakura.db").string()))
+        if (!sakura::data::Database::GetInstance().RestoreFrom(sakura::utils::PathToUtf8(folder / "sakura.db")))
             throw std::runtime_error("备份数据库无效");
         changedDatabase=true;
         std::filesystem::create_directories(staging);
@@ -1156,7 +1163,7 @@ void SceneSettings::RestoreBackup()
         // may not contain charts; preserve that directory when it is absent.
         for(const std::string name:{"replays","charts"})if(std::filesystem::is_directory(folder/name)){
             std::filesystem::copy(folder/name,staging/name,std::filesystem::copy_options::recursive|std::filesystem::copy_options::skip_symlinks);
-            const auto live=std::filesystem::path(Paths::User(name));
+            const auto live=sakura::utils::Utf8ToPath(Paths::User(name));
             if(std::filesystem::exists(live))std::filesystem::rename(live,staging/(name+".old"));
             swapped.push_back(name);
             std::filesystem::rename(staging/name,live);
@@ -1164,8 +1171,8 @@ void SceneSettings::RestoreBackup()
         auto relocate=[&](auto&& self,nlohmann::json& value)->void{
             if(value.is_object())for(auto& item:value.items())self(self,item.value());
             else if(value.is_string()){
-                const std::filesystem::path old=value.get<std::string>();
-                if(old.extension()==".skr") {const auto local=std::filesystem::path(Paths::User("replays"))/old.filename();if(std::filesystem::exists(local))value=local.string();}
+                const std::filesystem::path old=sakura::utils::Utf8ToPath(value.get<std::string>());
+                if(sakura::utils::PathToUtf8(old.extension())==".skr") {const auto local=sakura::utils::Utf8ToPath(Paths::User("replays"))/old.filename();if(std::filesystem::exists(local))value=sakura::utils::PathToUtf8(local);}
             }
         };
         relocate(relocate,settings);
@@ -1183,12 +1190,12 @@ void SceneSettings::RestoreBackup()
     catch (const std::exception& error) {
         bool filesRecovered=true;
         for(auto it=swapped.rbegin();it!=swapped.rend();++it){
-            std::error_code ec;const auto live=std::filesystem::path(Paths::User(*it));
+            std::error_code ec;const auto live=sakura::utils::Utf8ToPath(Paths::User(*it));
             if(std::filesystem::exists(live))std::filesystem::remove_all(live,ec);
             if(!ec && std::filesystem::exists(staging/(*it+".old")))std::filesystem::rename(staging/(*it+".old"),live,ec);
             filesRecovered &= !ec;
         }
-        const bool recovered=!changedDatabase || sakura::data::Database::GetInstance().RestoreFrom((std::filesystem::path(m_lastBackupDirectory)/"sakura.db").string());
+        const bool recovered=!changedDatabase || sakura::data::Database::GetInstance().RestoreFrom(sakura::utils::PathToUtf8(sakura::utils::Utf8ToPath(m_lastBackupDirectory)/"sakura.db"));
         RestoreConfigPreservingAuth(before);Config::GetInstance().SaveForce();SyncAudio();
         if(filesRecovered){std::error_code ec;std::filesystem::remove_all(staging,ec);}
         ToastManager::Instance().Show(recovered && filesRecovered ? std::string("恢复未完成，原记录已保留：")+error.what() : "恢复失败，请从备份目录恢复原存档",ToastType::Error,6);

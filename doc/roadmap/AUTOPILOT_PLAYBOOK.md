@@ -2,20 +2,20 @@
 
 本文档定义了 Copilot 在 **无人值守（Unattended Autopilot）** 模式下连续完成多个版本开发、验证、打包、打标、GitHub Release 发布与线上服同步的标准作业协议。
 
-> **当前战役状态（全里程碑收官：`v0.8.0-alpha → v4.0.0` 共 27 个版本 ✅ 已完成）**：规划的全部 **27 个里程碑版本**——含前序 `v0.8.0-alpha → v3.0.0` 19 个版本，以及 `v3.1.0 → v4.0.0` 8 个核心升级版本（`v3.1.0` 全域漫游认证保险箱与 60s 宽限窗、`v3.2.0` 原生 WinHTTP WebSocket 实时竞技场与 RTT 徽章、`v3.3.0` 谱面市场封面/试听流媒体与 HTTP Range 断点续传、`v3.4.0` `ScrollPanel` 裁剪滚动 UI 与 Live Hub / 三标签选歌台、`v3.5.0` 48kHz 立体声物理音效 `sfx-v6` 与空间声像/响度归一化、`v3.6.0` 双区玩法模组矩阵与自定义舞台 HUD、`v3.7.0` 关键帧回放剧场与深度结算遥测 v2、`v4.0.0` Atelier 4.0 多级频谱波形工坊 + 可玩性诊断医官 + 4.0 正式版收官）——均已 **✅ 已完成**，按本手册协议实现全程零人工介入连续迭代、门禁验证与双产物自动发布闭环。
+> **当前战役状态（前序 `v0.8.0-alpha → v4.0.0` 27 个版本 ✅ 已完成；新一轮 `v4.1.0 → v5.0.0` 10 大品质与 4K 升级版本 📋 待自动推进）**：前序 27 个版本已全部发布收官；当前主线战役聚焦 **`v4.1.0 → v5.0.0` 共 10 个正式里程碑版本**（`v4.1.0` 全链路 UTF-8 乱码根治与多语种符号回退字体栈、`v4.2.0` 流光琉璃多尺寸桌面/谱面图标重塑与 36 枚 `UIIcon` 矢量图集、`v4.3.0` 原生 4K UHD `3840×2160` 与 Per-Monitor V2 高 DPI 引擎、`v4.4.0` 制谱工坊双层零重叠工具栏与设置中心精修、`v4.5.0` 选歌大厅层级减负与在线大厅状态卡焕新、`v4.6.0` 二维空间键盘焦点导航 + 防穿屏 Tooltip + 全局 `Ctrl+K` 命令面板、`v4.7.0` 4K 演奏舞台视效进化与月影转场、`v4.8.0` Atelier 智能 BPM/Offset 侦测与批量导谱 Pro、`v4.9.0` `VisualQaInspector` 自动化乱码/重叠门禁 + 4K 合批与异步封面提速、`v5.0.0` Sakura 5.0 月夜流光·4K 终极版正式收官）。
 
-## 一键投喂 Prompt（`v3.1.0 → v4.0.0` 全自动断点续跑）
+## 一键投喂 Prompt（`v4.1.0 → v5.0.0` 全自动断点续跑）
 
-任意放入本仓库并处于 Autopilot 模式的 Copilot 会话，直接投喂以下提示词即可自动定位断点并连续跑完 `v3.1.0 → v3.2.0 → v3.3.0 → v3.4.0 → v3.5.0 → v3.6.0 → v3.7.0 → v4.0.0` 全部研发、验证、发版与部署闭环：
+任意放入本仓库并处于 Autopilot 模式的 Copilot 会话，直接投喂以下提示词即可自动定位断点并连续跑完 `v4.1.0 → v4.2.0 → v4.3.0 → v4.4.0 → v4.5.0 → v4.6.0 → v4.7.0 → v4.8.0 → v4.9.0 → v5.0.0` 全部研发、验证、发版与部署闭环：
 
 ```text
 请阅读 doc/roadmap/AUTOPILOT_PLAYBOOK.md 与 doc/ROADMAP.md，进入全程零人工介入（Zero Human Intervention）的持续更新+自动发布循环：
-1. 先运行 python scripts/autopilot_release.py --status 检查当前 VERSION.json、本地 Git tag 与远端 GitHub Releases，自动定位 v3.1.0 → v3.2.0 → v3.3.0 → v3.4.0 → v3.5.0 → v3.6.0 → v3.7.0 → v4.0.0 序列中下一个尚未发布的里程碑版本。
-2. 每个版本先对齐共享头文件契约，再按互斥文件白名单扇出最高 10 路并行子智能体（Up to 10 Disjoint Parallel Subagents）同步完成全部代码、资源与单测（严格遵循 0.0~1.0 归一化布局与绝不简化原则，兼顾 Windows MSVC 与 ci-linux 单测）。
-3. 中间增量提交统一设置 VERSION_HOOK_BUMP=no-bump 防止弹窗阻塞；每完成一个里程碑版本后，运行 python scripts/autopilot_release.py 执行本地 4 重门禁校验（① Release 编译 + CTest 全量单测、② Sakura.exe --smoke-test --verify-play 实机冒烟、③ server 单测 + Sakura.exe --verify-online 在线端到端验证、④ package_release.py 双产物发行打包），通过后自动非交互升版打 Tag 并推送 main 与 Tag。
+1. 先运行 python scripts/autopilot_release.py --status 检查当前 VERSION.json、本地 Git tag 与远端 GitHub Releases，自动定位 v4.1.0 → v4.2.0 → v4.3.0 → v4.4.0 → v4.5.0 → v4.6.0 → v4.7.0 → v4.8.0 → v4.9.0 → v5.0.0 序列中下一个尚未发布的里程碑版本，并精读 doc/roadmap/ 下对应的详细规格书。
+2. 每个版本先对齐共享头文件契约，再按规格书定义的互斥文件白名单扇出并行子智能体（Disjoint Parallel Subagents）同步完成全部代码、4K/图标/字体资产与单测（严格遵循 0.0~1.0 归一化布局、跨平台 UTF-8 路径铁律、UIIcon 去伪字符规范、4K 高 DPI 锐度标准与绝不简化原则，同时兼容 Windows MSVC 与 Ubuntu ci-linux 单测）。
+3. 中间增量提交统一设置 VERSION_HOOK_BUMP=no-bump 防止弹窗阻塞；每完成一个里程碑版本后，运行 python scripts/autopilot_release.py --release --target-tag <TAG> --channel stable --bump <minor|major> --message "..." 执行本地全重门禁校验（① Release 编译 + CTest 全量单测、② Sakura.exe --smoke-test --verify-play 实机冒烟与零缺字/4K 渲染校验、③ server 单测 + Sakura.exe --verify-online 在线端到端验证、④ package_release.py 双产物发行打包），通过后自动非交互升版打 Tag 并推送 main 与 Tag。
 4. 阻塞等待远端 GitHub Actions 完成跨平台构建，严格校验 GitHub Release 双发行产物（便携版 .zip、Inno Setup -setup.exe）与 SHA256SUMS.txt 齐全且为正式版；若本地门禁或远端 CI 失败，立即读取日志原地修复并重跑，严禁跳过门禁或禁用功能。
-5. 每个版本 GitHub Release 校验通过后，自动通过免密 SSH 将最新 server/ 部署至 steven-lee.tech:233 (/srv/sakura-online) 并校验 https://steven-lee.tech:233/api/v1/health 返回最新版本号且状态健康。
-6. 当前版本全链路验收通过后，绝不停下询问人工确认，立即自动进入下一个版本，连续推进 v3.1.0 → v3.2.0 → v3.3.0 → v3.4.0 → v3.5.0 → v3.6.0 → v3.7.0 → v4.0.0 直至全部正式发布并验收通过。
+5. 每个版本 GitHub Release 校验通过后，自动通过免密 SSH 将最新 server/ 部署至 steven-lee.tech:233 (/srv/sakura-online) 并校验 https://steven-lee.tech:233/api/v1/health 返回最新版本号且状态健康；同步勾选更新 doc/ROADMAP.md 与 doc/roadmap/AUTOPILOT_PLAYBOOK.md 中该版本的完成状态。
+6. 当前版本全链路验收通过后，绝不停下询问人工确认，立即自动进入下一个版本，连续推进 v4.1.0 → v4.2.0 → v4.3.0 → v4.4.0 → v4.5.0 → v4.6.0 → v4.7.0 → v4.8.0 → v4.9.0 → v5.0.0 直至全部 10 个版本正式发布并验收通过。
 ```
 
 ---
@@ -47,6 +47,16 @@
 | 25 | `v3.6.0` | `stable` (`clear`) | `minor` | `V3_6_GAMEPLAY_MODS_AND_CUSTOM_HUD.md` | ✅ 已完成（双产物 + SHA256 + `:233`） |
 | 26 | `v3.7.0` | `stable` (`clear`) | `minor` | `V3_7_REPLAY_THEATER_AND_ANALYTICS.md` | ✅ 已完成（双产物 + SHA256 + `:233`） |
 | 27 | `v4.0.0` | `stable` (`clear`) | `major` | `V4_0_ATELIER_WAVEFORM_AND_RELEASE.md` | ✅ 已完成（双产物 + SHA256 + `:233`） |
+| 28 | `v4.1.0` | `stable` (`clear`) | `minor` | `V4_1_ENCODING_UTF8_AND_FONT_FALLBACK.md` | ✅ 已完成（双产物 + SHA256 + `:233`） |
+| 29 | `v4.2.0` | `stable` (`clear`) | `minor` | `V4_2_LUMINOUS_ICONS_AND_VECTOR_ATLAS.md` | 📋 待推进（双产物 + SHA256 + `:233`） |
+| 30 | `v4.3.0` | `stable` (`clear`) | `minor` | `V4_3_NATIVE_4K_UHD_AND_HIDPI_ENGINE.md` | 📋 待推进（双产物 + SHA256 + `:233`） |
+| 31 | `v4.4.0` | `stable` (`clear`) | `minor` | `V4_4_UI_REFINEMENT_EDITOR_AND_SETTINGS.md` | 📋 待推进（双产物 + SHA256 + `:233`） |
+| 32 | `v4.5.0` | `stable` (`clear`) | `minor` | `V4_5_UI_REFINEMENT_SELECT_AND_ONLINE_HUB.md` | 📋 待推进（双产物 + SHA256 + `:233`） |
+| 33 | `v4.6.0` | `stable` (`clear`) | `minor` | `V4_6_UX_NAVIGATION_TOOLTIPS_AND_PALETTE.md` | 📋 待推进（双产物 + SHA256 + `:233`） |
+| 34 | `v4.7.0` | `stable` (`clear`) | `minor` | `V4_7_STAGE_4K_VFX_AND_TRANSITIONS.md` | 📋 待推进（双产物 + SHA256 + `:233`） |
+| 35 | `v4.8.0` | `stable` (`clear`) | `minor` | `V4_8_ATELIER_TEMPO_AI_AND_IMPORTER_PRO.md` | 📋 待推进（双产物 + SHA256 + `:233`） |
+| 36 | `v4.9.0` | `stable` (`clear`) | `minor` | `V4_9_VISUAL_QA_GATE_AND_4K_PERFORMANCE.md` | 📋 待推进（双产物 + SHA256 + `:233`） |
+| 37 | `v5.0.0` | `stable` (`clear`) | `major` | `V5_0_ULTIMATE_4K_POLISH_AND_RELEASE.md` | 📋 待推进（双产物 + SHA256 + `:233`） |
 
 ---
 
@@ -125,6 +135,7 @@ python scripts/autopilot_release.py --release \
 
 ## 工程红线速查
 
-1. **禁止硬编码像素**：坐标、间距、线宽、字号一律基于 `0.0~1.0` 归一化比例。
-2. **禁止破坏存档与旧谱面**：SQLite 升级必须支持幂等列/表迁移；ChartLoader 必须同时兼容 v1、v2、v3、v4；Replay 必须兼容 v1 与 v2；热更新脚本必须确保 `%APPDATA%` 与 `userdata/` 零数据丢失。
-3. **禁止提交构建产物与用户隐私数据**：`build/`、`userdata/`、`download/` 保持忽略，临时验证统一输出到 `build/qa/`。
+1. **禁止硬编码像素与忽视高 DPI / 4K**：坐标、间距、线宽、字号一律基于 `0.0~1.0` 归一化比例；`Input` 鼠标事件必须按逻辑窗口尺寸归一化，渲染与圆弧细分适配 `3840×2160` 4K UHD 物理像素，文字落点对齐整数物理像素。
+2. **禁止裸 `.string()` 与文本伪字符图标**：一切 `std::filesystem::path` 与 `std::string` 互转必须走 `Utf8ToPath` / `PathToUtf8`；外部谱面/压缩包必须经 `Encoding::NormalizeToUtf8` 归一化；UI 图标一律使用 `sakura::ui::UIIcon`，严禁出现 `□` 缺字豆腐块或同层控件重叠。
+3. **禁止破坏存档、回放哈希与旧谱面**：SQLite 升级必须支持幂等迁移；ChartLoader 兼容 v1~v4；Replay 兼容 v1~v3 且新增非竞技元数据（如书签）不得改变 `ComputeChartHash`；热更新确保 `%APPDATA%` 与 `userdata/` 零数据丢失。
+4. **禁止提交构建产物与用户隐私数据**：`build/`、`userdata/`、`download/`、`cache/` 保持忽略，临时验证统一输出到 `build/qa/`。

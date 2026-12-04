@@ -89,8 +89,7 @@ void Renderer::ReleaseTextResources()
 {
     Flush();
     ClearTextCache();
-    for (auto& [key, font] : m_sizedFonts) TTF_CloseFont(font);
-    m_sizedFonts.clear();
+    ClearSizedFonts();
 }
 
 void Renderer::DrawPetal(float cx, float cy, float size, float rotation, Color color)
@@ -128,8 +127,7 @@ void Renderer::BeginFrame()
     {
         Flush();
         ClearTextCache();
-        for (auto& [key, font] : m_sizedFonts) TTF_CloseFont(font);
-        m_sizedFonts.clear();
+        ClearSizedFonts();
         m_width = width; m_height = height;
     }
 }
@@ -468,7 +466,8 @@ Renderer::TextCacheEntry* Renderer::GetOrCreateTextCacheEntry(FontHandle fontHan
     if (const auto cached = m_sizedFonts.find(fontKey); cached != m_sizedFonts.end()) font = cached->second;
     else
     {
-        auto* base = ResourceManager::GetInstance().GetFont(fontHandle);
+        auto& resMgr = ResourceManager::GetInstance();
+        auto* base = resMgr.GetFont(fontHandle);
         if (!base) return nullptr;
         font = TTF_CopyFont(base);
         if (!font) return nullptr;
@@ -476,10 +475,41 @@ Renderer::TextCacheEntry* Renderer::GetOrCreateTextCacheEntry(FontHandle fontHan
         // Bound font copies as well as textures; animated headings can use many sizes.
         if (m_sizedFonts.size() >= 96)
         {
-            TTF_CloseFont(m_sizedFonts.begin()->second);
-            m_sizedFonts.erase(m_sizedFonts.begin());
+            EvictSizedFont(m_sizedFonts.begin()->first);
         }
+
+        std::vector<TTF_Font*> fallbackCopies;
+        const auto& fallbackHandles = resMgr.GetFallbackFontHandles();
+        fallbackCopies.reserve(fallbackHandles.size());
+        for (FontHandle fbHandle : fallbackHandles)
+        {
+            if (fbHandle == fontHandle)
+            {
+                continue;
+            }
+            TTF_Font* fbBase = resMgr.GetFont(fbHandle);
+            if (!fbBase || fbBase == base)
+            {
+                continue;
+            }
+            TTF_Font* fbCopy = TTF_CopyFont(fbBase);
+            if (!fbCopy)
+            {
+                continue;
+            }
+            TTF_SetFontSize(fbCopy, static_cast<float>(pixelFontSize));
+            if (TTF_AddFallbackFont(font, fbCopy))
+            {
+                fallbackCopies.push_back(fbCopy);
+            }
+            else
+            {
+                TTF_CloseFont(fbCopy);
+            }
+        }
+
         m_sizedFonts.emplace(fontKey, font);
+        m_sizedFontFallbacks[fontKey] = std::move(fallbackCopies);
     }
     SDL_Color white = {255, 255, 255, 255};
     const std::string textStr(text);
@@ -557,6 +587,58 @@ void Renderer::ClearTextCache()
     }
     m_textCache.clear();
     m_textCacheUseCounter = 0;
+}
+
+void Renderer::EvictSizedFont(uint64_t fontKey)
+{
+    if (auto it = m_sizedFonts.find(fontKey); it != m_sizedFonts.end())
+    {
+        if (it->second)
+        {
+            TTF_ClearFallbackFonts(it->second);
+            TTF_CloseFont(it->second);
+        }
+        m_sizedFonts.erase(it);
+    }
+
+    if (auto fbIt = m_sizedFontFallbacks.find(fontKey); fbIt != m_sizedFontFallbacks.end())
+    {
+        for (TTF_Font* fbFont : fbIt->second)
+        {
+            if (fbFont)
+            {
+                TTF_ClearFallbackFonts(fbFont);
+                TTF_CloseFont(fbFont);
+            }
+        }
+        m_sizedFontFallbacks.erase(fbIt);
+    }
+}
+
+void Renderer::ClearSizedFonts()
+{
+    for (auto& [key, font] : m_sizedFonts)
+    {
+        if (font)
+        {
+            TTF_ClearFallbackFonts(font);
+            TTF_CloseFont(font);
+        }
+    }
+    m_sizedFonts.clear();
+
+    for (auto& [key, fallbacks] : m_sizedFontFallbacks)
+    {
+        for (TTF_Font* fbFont : fallbacks)
+        {
+            if (fbFont)
+            {
+                TTF_ClearFallbackFonts(fbFont);
+                TTF_CloseFont(fbFont);
+            }
+        }
+    }
+    m_sizedFontFallbacks.clear();
 }
 
 // ============================================================================

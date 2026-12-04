@@ -31,10 +31,12 @@
 #include <cmath>
 #include "utils/archive.h"
 #include "utils/file_io.h"
+#include "utils/utf8_path.h"
 
 #include <algorithm>
 #include <filesystem>
 #include <memory>
+#include <string_view>
 #include <nlohmann/json.hpp>
 
 namespace
@@ -42,9 +44,7 @@ namespace
 // SDL_main passes UTF-8 arguments on Windows; keep non-ASCII script/output paths intact.
 std::filesystem::path Utf8ArgumentPath(const char* text)
 {
-    const std::string value(text);
-    return std::filesystem::absolute(std::filesystem::path(
-        std::u8string(reinterpret_cast<const char8_t*>(value.data()), value.size())));
+    return std::filesystem::absolute(sakura::utils::Utf8ToPath(text ? text : ""));
 }
 
 // Reproducible screenshots exercise the real SDL renderer, scenes, assets and
@@ -95,7 +95,7 @@ private:
         auto u32=[&](uint32_t v){u16(static_cast<uint16_t>(v));u16(static_cast<uint16_t>(v>>16));};
         wav.write("RIFF",4);u32(36+samples*2);wav.write("WAVEfmt ",8);u32(16);u16(1);u16(1);u32(44100);u32(88200);u16(2);u16(16);wav.write("data",4);u32(samples*2);
         for(int i=0;i<samples;++i)u16(static_cast<uint16_t>(static_cast<int16_t>(std::sin(i*6.2831853*220/44100)*1000)));
-        m_fixture.id="qa_fixture";m_fixture.title="Input & Replay Validation";m_fixture.folderPath=folder.string();m_fixture.musicFile="music.wav";
+        m_fixture.id="qa_fixture";m_fixture.title="Input & Replay Validation";m_fixture.folderPath=sakura::utils::PathToUtf8(folder);m_fixture.musicFile="music.wav";
         DifficultyInfo diff;diff.name="Normal";diff.chartFile="normal.json";m_fixture.difficulties={diff};
         m_events={{500,InputKind::LaneDown,0},{540,InputKind::LaneUp,0},{800,InputKind::MouseDown,0,0.5f,0.5f},{840,InputKind::MouseUp},
             {1000,InputKind::LaneDown,1},{1400,InputKind::MouseDown,0,0.35f,0.5f},{2010,InputKind::LaneUp,1},
@@ -120,6 +120,38 @@ private:
     void OnUpdate(float dt) override
     {
         auto& manager = GetSceneManager();
+        if (!m_started && m_stage == 0)
+        {
+            auto& rm = sakura::core::ResourceManager::GetInstance();
+            const auto defaultFont = rm.GetDefaultFontHandle();
+            const auto boldFont    = rm.GetBoldFontHandle();
+            if (defaultFont == sakura::core::INVALID_HANDLE || boldFont == sakura::core::INVALID_HANDLE)
+            {
+                succeeded = false;
+                RequestQuit();
+                return;
+            }
+            for (const char32_t cp : std::u32string_view(U"★☆▶⏸■♪✓✕⚠●○◌◎✦◆←→↑↓"))
+            {
+                if (!rm.HasGlyphInChain(defaultFont, static_cast<uint32_t>(cp)) ||
+                    !rm.HasGlyphInChain(boldFont, static_cast<uint32_t>(cp)))
+                {
+                    succeeded = false;
+                    RequestQuit();
+                    return;
+                }
+            }
+            for (const char32_t cp : std::u32string_view(U"樱华道场桜ノ詩新建验证"))
+            {
+                if (!rm.HasGlyphInChain(defaultFont, static_cast<uint32_t>(cp)) ||
+                    !rm.HasGlyphInChain(boldFont, static_cast<uint32_t>(cp)))
+                {
+                    succeeded = false;
+                    RequestQuit();
+                    return;
+                }
+            }
+        }
         if (!m_started)
         {
             using namespace sakura::scene;
@@ -146,7 +178,7 @@ private:
             if (name == "tutorial") scene = std::make_unique<SceneTutorial>(manager);
             if (name == "stats") {
                 std::error_code statsEc;
-                std::filesystem::remove(sakura::core::Paths::User("exports/sakura_b30_card.png"), statsEc);
+                std::filesystem::remove(sakura::utils::Utf8ToPath(sakura::core::Paths::User("exports/sakura_b30_card.png")), statsEc);
                 scene = std::make_unique<SceneStats>(manager);
             }
             if (name.starts_with("editor") && name != "editor_return") scene = std::make_unique<SceneEditor>(manager, m_chart.folderPath, m_chart.difficulties[0].chartFile);
@@ -228,8 +260,10 @@ private:
             if(name=="editor_return" || name=="first_run_skip")Key(SDL_SCANCODE_ESCAPE);
             if(name=="create_complete"){
                 const std::array<std::string,9> fields={"新建验证","Sakura QA","123","25","普通",
-                    std::filesystem::absolute(std::filesystem::path(m_chart.folderPath)/m_chart.musicFile).string(),"","",
-                    sakura::core::Paths::User("charts/新建验证")};
+                    sakura::utils::PathToUtf8(std::filesystem::absolute(
+                        sakura::utils::Utf8ToPath(m_chart.folderPath)/sakura::utils::Utf8ToPath(m_chart.musicFile))),"","",
+                    sakura::utils::PathToGenericUtf8(
+                        sakura::utils::Utf8ToPath(sakura::core::Paths::User("charts"))/sakura::utils::Utf8ToPath("新建验证"))};
                 for(size_t i=0;i<fields.size();++i){Key(SDL_SCANCODE_A,SDL_KMOD_CTRL);Type(fields[i]);if(i+1<fields.size())Key(SDL_SCANCODE_TAB);}
                 Key(SDL_SCANCODE_RETURN);
             }
@@ -277,7 +311,7 @@ private:
         m_capture = false;
         auto* surface = SDL_RenderReadPixels(GetRenderer().GetSDLRenderer(), nullptr);
         const auto file = m_directory / (m_scenes[m_stage] + ".png");
-        const bool saved = surface && IMG_SavePNG(surface, file.string().c_str());
+        const bool saved = surface && IMG_SavePNG(surface, sakura::utils::PathToUtf8(file).c_str());
         if (surface) SDL_DestroySurface(surface);
         const auto& name=m_scenes[m_stage];
         auto* current=GetSceneManager().GetCurrentScene();
@@ -291,7 +325,7 @@ private:
         if(name=="arena")m_semantic=dynamic_cast<SceneArena*>(current)!=nullptr;
         if(name=="stats"){
             auto* statsScene=dynamic_cast<SceneStats*>(current);
-            const std::filesystem::path cardPath(sakura::core::Paths::User("exports/sakura_b30_card.png"));
+            const std::filesystem::path cardPath = sakura::utils::Utf8ToPath(sakura::core::Paths::User("exports/sakura_b30_card.png"));
             std::error_code statsEc;
             m_semantic=statsScene!=nullptr&&std::filesystem::exists(cardPath,statsEc)&&std::filesystem::file_size(cardPath,statsEc)>4096;
         }
@@ -304,11 +338,12 @@ private:
         if(name=="editor_return")m_semantic=dynamic_cast<SceneEditor*>(current)!=nullptr;
         if(name=="create_complete"){
             sakura::game::ChartLoader loader;
-            const auto charts=loader.ScanCharts(sakura::core::Paths::User("charts"));
+            const auto charts=loader.ScanCharts(sakura::utils::PathToGenericUtf8(
+                sakura::utils::Utf8ToPath(sakura::core::Paths::User("charts"))));
             m_semantic=dynamic_cast<SceneEditor*>(current)&&std::any_of(charts.begin(),charts.end(),[](const auto& chart){
                 return chart.title=="新建验证" && chart.id=="新建验证" && chart.bpm==123 && chart.offset==25 &&
                     chart.coverFile.empty() && chart.backgroundFile.empty() &&
-                    std::filesystem::exists(std::filesystem::path(chart.folderPath)/chart.musicFile);
+                    std::filesystem::exists(sakura::utils::Utf8ToPath(chart.folderPath)/sakura::utils::Utf8ToPath(chart.musicFile));
             });
         }
         if(name=="result")m_semantic=dynamic_cast<SceneResult*>(current)!=nullptr;
@@ -346,8 +381,8 @@ bool RunVerifyOnline(const std::string& baseUrl)
     const fs::path e2eDir = fs::temp_directory_path(tmpEc) / "sakura_e2e_v110";
     fs::remove_all(e2eDir, tmpEc);
     fs::create_directories(e2eDir, tmpEc);
-    sakura::core::Config::GetInstance().Load((e2eDir / "settings.json").string());
-    sakura::net::APIClient api(nullptr, (e2eDir / "queue.json").string());
+    sakura::core::Config::GetInstance().Load(sakura::utils::PathToUtf8(e2eDir / "settings.json"));
+    sakura::net::APIClient api(nullptr, sakura::utils::PathToUtf8(e2eDir / "queue.json"));
     api.LoadFromConfig();
     api.SetServerUrl(baseUrl);
 
@@ -409,7 +444,7 @@ bool RunVerifyOnline(const std::string& baseUrl)
     liveResult.totalJudgments = liveSession.Score().GetJudgedCount();
     liveResult.assisted       = false;
 
-    const fs::path replayOut = fs::path(sakura::core::Paths::User("replays")) / "e2e_live.skr";
+    const fs::path replayOut = sakura::utils::Utf8ToPath(sakura::core::Paths::User("replays")) / "e2e_live.skr";
     std::error_code ec;
     fs::create_directories(replayOut.parent_path(), ec);
     Replay recorded;
@@ -419,8 +454,8 @@ bool RunVerifyOnline(const std::string& baseUrl)
     recorded.rate      = 1.0f;
     recorded.startMs   = 0;
     recorded.inputs    = liveSession.Recording();
-    if (!recorded.Save(replayOut.string())) return false;
-    liveResult.replayFile = replayOut.string();
+    if (!recorded.Save(sakura::utils::PathToUtf8(replayOut))) return false;
+    liveResult.replayFile = sakura::utils::PathToUtf8(replayOut);
 
     // Assisted score must be rejected by server
     GameResult assistedResult = liveResult;
@@ -446,10 +481,10 @@ bool RunVerifyOnline(const std::string& baseUrl)
         return false;
 
     // Download replay and verify deterministic frame-accurate playback parity
-    const fs::path dlPath = fs::path(sakura::core::Paths::User("replays")) / "e2e_downloaded.skr";
-    if (!api.DownloadReplay(submitted.scoreId, dlPath.string()))
+    const fs::path dlPath = sakura::utils::Utf8ToPath(sakura::core::Paths::User("replays")) / "e2e_downloaded.skr";
+    if (!api.DownloadReplay(submitted.scoreId, sakura::utils::PathToUtf8(dlPath)))
         return false;
-    const auto dlReplay = Replay::Load(dlPath.string());
+    const auto dlReplay = Replay::Load(sakura::utils::PathToUtf8(dlPath));
     if (!dlReplay || dlReplay->chartHash != chartHash)
         return false;
 
@@ -516,12 +551,12 @@ bool RunVerifyOnline(const std::string& baseUrl)
     if (!sakura::utils::CreateZipArchive(srcPkgDir, pkgArchive)) return false;
 
     auto failStep = [](const char* step, const std::string& detail = {}) {
-        std::ofstream f(sakura::core::Paths::User("verify-online-fail.txt"), std::ios::app);
+        std::ofstream f(sakura::utils::Utf8ToPath(sakura::core::Paths::User("verify-online-fail.txt")), std::ios::app);
         f << "[verify-online] FAIL at " << step << ": " << detail << "\n";
         return false;
     };
 
-    const auto pubRes = api.PublishChartPackage(pkgArchive.string(), "Automated v1.2.0 E2E package");
+    const auto pubRes = api.PublishChartPackage(sakura::utils::PathToUtf8(pkgArchive), "Automated v1.2.0 E2E package");
     if (!pubRes.ok || pubRes.chart.id.empty()) return failStep("PublishChartPackage", pubRes.error);
 
     sakura::net::MarketQuery mq;
@@ -538,15 +573,15 @@ bool RunVerifyOnline(const std::string& baseUrl)
     const fs::path freshChartsDir = e2eDir / "fresh_user_charts";
     fs::remove_all(freshChartsDir, ec);
     float lastProgress = 0.0f;
-    const auto dlRes = api.DownloadAndInstallChart(mktList.charts[0], freshChartsDir.string(),
+    const auto dlRes = api.DownloadAndInstallChart(mktList.charts[0], sakura::utils::PathToUtf8(freshChartsDir),
         [&](float p) { lastProgress = std::max(lastProgress, p); });
     if (!dlRes.ok || lastProgress < 0.99f)
         return failStep("DownloadAndInstallChart", dlRes.error + " prog=" + std::to_string(lastProgress));
-    if (sakura::net::APIClient::GetInstalledMarketState(mktList.charts[0], freshChartsDir.string()) != sakura::net::MarketInstallState::Installed)
+    if (sakura::net::APIClient::GetInstalledMarketState(mktList.charts[0], sakura::utils::PathToUtf8(freshChartsDir)) != sakura::net::MarketInstallState::Installed)
         return failStep("GetInstalledMarketState");
 
     ChartLoader mktLoader;
-    const auto installedCharts = mktLoader.ScanCharts(freshChartsDir.string());
+    const auto installedCharts = mktLoader.ScanCharts(sakura::utils::PathToUtf8(freshChartsDir));
     if (installedCharts.size() != 1 || installedCharts[0].id != mktSlug)
         return failStep("ScanCharts", "count=" + std::to_string(installedCharts.size()));
     auto loadedDiff = mktLoader.LoadChartData(installedCharts[0].folderPath + "/" + installedCharts[0].difficulties[0].chartFile);
@@ -571,7 +606,7 @@ bool RunVerifyOnline(const std::string& baseUrl)
     const fs::path dbA = e2eDir / "device_a.db";
     const fs::path dbB = e2eDir / "device_b.db";
     fs::remove(dbA, ec); fs::remove(dbB, ec);
-    if (!db.Initialize(dbA.string())) return failStep("InitDbA");
+    if (!db.Initialize(sakura::utils::PathToUtf8(dbA))) return failStep("InitDbA");
     if (!db.SaveScore(mktResult)) return failStep("SaveScoreDbA");
     if (!db.SaveAchievement("first_fc")) return failStep("SaveAchDbA");
     cfg.Set("gameplay.note_speed", 7.6f);
@@ -581,7 +616,7 @@ bool RunVerifyOnline(const std::string& baseUrl)
     if (!syncPush.ok) return failStep("SyncPush", syncPush.error);
 
     db.Shutdown();
-    if (!db.Initialize(dbB.string())) return failStep("InitDbB");
+    if (!db.Initialize(sakura::utils::PathToUtf8(dbB))) return failStep("InitDbB");
     cfg.Set("gameplay.note_speed", 5.0f);
     cfg.Set("audio.global_offset_ms", 0);
     cfg.Set("online.settings_updated_at", 0LL);
@@ -630,7 +665,7 @@ bool RunVerifyOnline(const std::string& baseUrl)
 
     const fs::path dbV140 = e2eDir / "device_v140.db";
     fs::remove(dbV140, ec);
-    if (!db.Initialize(dbV140.string())) return failStep("InitDbV140");
+    if (!db.Initialize(sakura::utils::PathToUtf8(dbV140))) return failStep("InitDbV140");
     const CourseRecord kaidenRec{ "dan_kaiden", "皆传", 10, 3920000, 99.1f, 84.0f, true, 1795600000LL };
     if (!db.SaveCourseRecord(kaidenRec)) return failStep("SaveCourseRecordV140");
 
@@ -648,7 +683,7 @@ bool RunVerifyOnline(const std::string& baseUrl)
 
     // v1.6.0 E2E: GhostRunner deterministic parity + 2-player Arena room match
     GhostRunner ghost;
-    if (!ghost.InitializeFromFile(chart, dlPath.string(), "OnlineRival"))
+    if (!ghost.InitializeFromFile(chart, sakura::utils::PathToUtf8(dlPath), "OnlineRival"))
         return failStep("GhostInitializeFromFile");
     GhostSnapshot ghostSnap;
     for (int t = 0; t <= 2600; t += 20)
@@ -656,7 +691,7 @@ bool RunVerifyOnline(const std::string& baseUrl)
     if (!ghostSnap.active || ghostSnap.ghostScore != liveResult.score || ghostSnap.deltaScore != 0)
         return failStep("GhostAdvanceTo", "ghost=" + std::to_string(ghostSnap.ghostScore) + " live=" + std::to_string(liveResult.score));
 
-    sakura::net::APIClient apiB(nullptr, (e2eDir / "queue_rival.json").string());
+    sakura::net::APIClient apiB(nullptr, sakura::utils::PathToUtf8(e2eDir / "queue_rival.json"));
     apiB.SetServerUrl(baseUrl);
     const std::string rivalName = uname + "_Rival";
     const auto regB = apiB.Register(rivalName, "SakuraPass123!");
@@ -722,7 +757,7 @@ bool RunVerifyOnline(const std::string& baseUrl)
         fs::remove(queueV210, ec);
         fs::remove(authV210, ec);
 
-        sakura::net::APIClient apiV210(nullptr, queueV210.string(), authV210.string());
+        sakura::net::APIClient apiV210(nullptr, sakura::utils::PathToUtf8(queueV210), sakura::utils::PathToUtf8(authV210));
         apiV210.SetServerUrl(baseUrl);
 
         const auto guestV210 = apiV210.LoginGuest("GuestV210");
@@ -773,7 +808,7 @@ bool RunVerifyOnline(const std::string& baseUrl)
         cfg.ResetToDefaults();
         cfg.SaveForce();
 
-        sakura::net::APIClient apiV210Reloaded(nullptr, queueV210.string(), authV210.string());
+        sakura::net::APIClient apiV210Reloaded(nullptr, sakura::utils::PathToUtf8(queueV210), sakura::utils::PathToUtf8(authV210));
         apiV210Reloaded.LoadFromConfig();
         if (!apiV210Reloaded.IsAuthenticated() ||
             apiV210Reloaded.GetCurrentUser().id != guestUserIdV210 ||
@@ -902,7 +937,7 @@ bool RunVerifyOnline(const std::string& baseUrl)
         fs::remove(queueRivalV220, ecV220);
         fs::remove(authRivalV220, ecV220);
 
-        sakura::net::APIClient apiRivalV220(nullptr, queueRivalV220.string(), authRivalV220.string());
+        sakura::net::APIClient apiRivalV220(nullptr, sakura::utils::PathToUtf8(queueRivalV220), sakura::utils::PathToUtf8(authRivalV220));
         apiRivalV220.SetServerUrl(baseUrl);
         const auto loginRivalV220 = apiRivalV220.Login(rivalName, "SakuraPass123!");
         if (!loginRivalV220.ok || !apiRivalV220.IsAuthenticated())
@@ -921,7 +956,7 @@ bool RunVerifyOnline(const std::string& baseUrl)
         float arenaAutoDlProgress = 0.0f;
         const auto arenaAutoDlRes = apiRivalV220.DownloadMarketChartById(
             joinedV220.room.marketChartId,
-            arenaAutoDlDir.string(),
+            sakura::utils::PathToUtf8(arenaAutoDlDir),
             [&](float p) { arenaAutoDlProgress = std::max(arenaAutoDlProgress, p); });
         if (!arenaAutoDlRes.ok || arenaAutoDlRes.chartId != mktSlug || arenaAutoDlProgress <= 0.0f)
         {
@@ -930,7 +965,7 @@ bool RunVerifyOnline(const std::string& baseUrl)
                 " prog=" + std::to_string(arenaAutoDlProgress));
         }
 
-        const auto syncedArenaCharts = mktLoader.ScanCharts(arenaAutoDlDir.string());
+        const auto syncedArenaCharts = mktLoader.ScanCharts(sakura::utils::PathToUtf8(arenaAutoDlDir));
         if (syncedArenaCharts.size() != 1 || syncedArenaCharts[0].id != mktSlug)
         {
             return failStep("V220ScanArenaSyncedChart",
@@ -1040,7 +1075,7 @@ bool RunVerifyOnline(const std::string& baseUrl)
             const std::string pwd310   = "SakuraV310Vault#Pass9";
 
             // a) Register + SetRememberPassword + LoginWithRemember on api310A with roaming vault enabled
-            sakura::net::APIClient api310A(nullptr, queue310A.string(), auth310A.string());
+            sakura::net::APIClient api310A(nullptr, sakura::utils::PathToUtf8(queue310A), sakura::utils::PathToUtf8(auth310A));
             api310A.GetAuthStore().SetCustomRoamingStorePath(roamingVaultPath);
             api310A.GetAuthStore().SetRoamingSyncEnabled(true);
             api310A.SetServerUrl(baseUrl);
@@ -1072,7 +1107,7 @@ bool RunVerifyOnline(const std::string& baseUrl)
             }
 
             // b) Fresh portable client bridges active session from roamingVaultPath via LoadFromConfig()
-            sakura::net::APIClient api310Portable(nullptr, portableQueue.string(), portableAuthPath.string());
+            sakura::net::APIClient api310Portable(nullptr, sakura::utils::PathToUtf8(portableQueue), sakura::utils::PathToUtf8(portableAuthPath));
             api310Portable.GetAuthStore().SetCustomRoamingStorePath(roamingVaultPath);
             api310Portable.GetAuthStore().SetRoamingSyncEnabled(true);
             api310Portable.LoadFromConfig();
@@ -1111,7 +1146,7 @@ bool RunVerifyOnline(const std::string& baseUrl)
             }
 
             // d) BootstrapSession(true) + BootstrapSession(false) silent auto-relogin when refresh token is invalidated
-            if (!db.Initialize(dbV310.string()))
+            if (!db.Initialize(sakura::utils::PathToUtf8(dbV310)))
                 return failStep("V310InitDb");
             const auto bootSync310 = api310Portable.BootstrapSession(true);
             db.Shutdown();
@@ -1140,7 +1175,7 @@ bool RunVerifyOnline(const std::string& baseUrl)
                     return failStep("V310SeedReloginStore", "failed to persist seed store");
             }
 
-            sakura::net::APIClient api310Relogin(nullptr, queue310Relogin.string(), auth310Relogin.string());
+            sakura::net::APIClient api310Relogin(nullptr, sakura::utils::PathToUtf8(queue310Relogin), sakura::utils::PathToUtf8(auth310Relogin));
             api310Relogin.GetAuthStore().SetRoamingSyncEnabled(false);
             api310Relogin.LoadFromConfig();
             api310Relogin.SetServerUrl(baseUrl);
@@ -1181,9 +1216,9 @@ bool RunVerifyOnline(const std::string& baseUrl)
             fs::remove(authWsGuest, ec320);
 
             sakura::net::APIClient apiWsHost(
-                sakura::net::CreateDefaultHttpTransport(), queueWsHost.string(), authWsHost.string());
+                sakura::net::CreateDefaultHttpTransport(), sakura::utils::PathToUtf8(queueWsHost), sakura::utils::PathToUtf8(authWsHost));
             sakura::net::APIClient apiWsGuest(
-                sakura::net::CreateDefaultHttpTransport(), queueWsGuest.string(), authWsGuest.string());
+                sakura::net::CreateDefaultHttpTransport(), sakura::utils::PathToUtf8(queueWsGuest), sakura::utils::PathToUtf8(authWsGuest));
             apiWsHost.GetAuthStore().SetRoamingSyncEnabled(false);
             apiWsGuest.GetAuthStore().SetRoamingSyncEnabled(false);
             apiWsHost.SetServerUrl(baseUrl);
@@ -1451,7 +1486,7 @@ bool RunVerifyOnline(const std::string& baseUrl)
         if (pkgBytes330.size() < 64U)
             return failStep("V330PackageTooSmall", std::to_string(pkgBytes330.size()));
 
-        const auto upRes = api.PublishChartPackage(pkgPath330.string(), "Automated v3.3.0 streaming media & Range E2E");
+        const auto upRes = api.PublishChartPackage(sakura::utils::PathToUtf8(pkgPath330), "Automated v3.3.0 streaming media & Range E2E");
         if (!upRes.ok || upRes.chart.id.empty() ||
             !upRes.chart.hasCover || !upRes.chart.hasPreview ||
             upRes.chart.previewStartMs != 500)
@@ -1525,10 +1560,10 @@ bool RunVerifyOnline(const std::string& baseUrl)
         float dlProg330 = 0.0f;
         const auto dlInstall330 = api.DownloadAndInstallChart(
             upRes.chart,
-            install330.string(),
+            sakura::utils::PathToUtf8(install330),
             [&](float p) { dlProg330 = std::max(dlProg330, p); });
         if (!dlInstall330.ok || dlProg330 < 0.99f ||
-            sakura::net::APIClient::GetInstalledMarketState(upRes.chart, install330.string()) !=
+            sakura::net::APIClient::GetInstalledMarketState(upRes.chart, sakura::utils::PathToUtf8(install330)) !=
                 sakura::net::MarketInstallState::Installed)
         {
             return failStep("V330DownloadAndInstallChart",
@@ -1551,7 +1586,7 @@ bool RunVerifyOnline(const std::string& baseUrl)
         { "dan_badge", profV140.user.danBadge },
         { "arena_room_code", roomCode }
     };
-    sakura::utils::AtomicWrite(fs::path(sakura::core::Paths::User("verify-online.json")), report.dump(2));
+    sakura::utils::AtomicWrite(sakura::utils::Utf8ToPath(sakura::core::Paths::User("verify-online.json")), report.dump(2));
     api.Shutdown();
     fs::remove_all(e2eDir, tmpEc);
     return true;
@@ -1572,11 +1607,11 @@ int main(int argc, char* argv[])
         for (int i = 1; i < argc; ++i)
         {
             const std::string arg = argv[i];
-            if (arg == "--smoke-test" && i + 1 < argc) capture = fs::absolute(argv[++i]);
+            if (arg == "--smoke-test" && i + 1 < argc) capture = Utf8ArgumentPath(argv[++i]);
             else if (arg == "--verify-play") verify=true;
             else if (arg == "--verify-online" && i + 1 < argc) verifyOnlineUrl = argv[++i];
-            else if (arg == "--verify-audio" && i+1<argc)verifyAudio=fs::absolute(argv[++i]);
-            else if (arg == "--verify-media" && i+1<argc){verifyAudio=fs::absolute(argv[++i]);verifyImages=true;}
+            else if (arg == "--verify-audio" && i+1<argc)verifyAudio=Utf8ArgumentPath(argv[++i]);
+            else if (arg == "--verify-media" && i+1<argc){verifyAudio=Utf8ArgumentPath(argv[++i]);verifyImages=true;}
             else if (arg == "--size" && i + 2 < argc) { width = std::stoi(argv[++i]); height = std::stoi(argv[++i]); }
             else if (arg == "--record" && i + 1 < argc) recordScript = Utf8ArgumentPath(argv[++i]);
             else if (arg == "--record-out" && i + 1 < argc) recordOutput = Utf8ArgumentPath(argv[++i]);
@@ -1588,18 +1623,19 @@ int main(int argc, char* argv[])
         if (!recordScript.empty() && (!capture.empty() || !verifyAudio.empty() || verify)) return 2;
         const fs::path original = fs::current_path();
         if(!verifyAudio.empty()&&capture.empty())capture=verifyAudio/"results";
-        const fs::path base = SDL_GetBasePath();
-        if (fs::exists(base / "resources/fonts")) fs::current_path(base);
+        const char* rawBase = SDL_GetBasePath();
+        const fs::path base = rawBase ? sakura::utils::Utf8ToPath(rawBase) : fs::path{};
+        if (!base.empty() && fs::exists(base / "resources/fonts")) fs::current_path(base);
         if (!recordScript.empty()) return sakura::scene::RunRecordMode(recordScript, recordOutput);
         fs::path userRoot;
         if (!capture.empty()) userRoot = capture / "userdata";
-        else if (const char* path = SDL_getenv("SAKURA_USER_DIR"); path && *path) userRoot = fs::absolute(path);
-        else if (fs::exists(base / "portable.txt")) userRoot = base / "userdata";
+        else if (const char* path = SDL_getenv("SAKURA_USER_DIR"); path && *path) userRoot = Utf8ArgumentPath(path);
+        else if (!base.empty() && fs::exists(base / "portable.txt")) userRoot = base / "userdata";
         else
         {
             char* preference = SDL_GetPrefPath("Sakura", "Sakura");
             if (!preference) return 1;
-            userRoot = preference;
+            userRoot = sakura::utils::Utf8ToPath(preference);
             SDL_free(preference);
         }
         fs::create_directories(userRoot);
@@ -1613,18 +1649,18 @@ int main(int argc, char* argv[])
             std::error_code pkgEc;
             if (fs::is_regular_file(openPackage, pkgEc))
             {
-                const fs::path stage = fs::path(sakura::core::Paths::User("imports")) / ("assoc-" + std::to_string(SDL_GetTicksNS()));
+                const fs::path stage = sakura::utils::Utf8ToPath(sakura::core::Paths::User("imports")) / ("assoc-" + std::to_string(SDL_GetTicksNS()));
                 if (sakura::utils::ExtractZipArchive(openPackage, stage))
                 {
                     sakura::game::ChartLoader loader;
-                    if (auto info = loader.LoadChartInfo((stage / "info.json").string()))
+                    if (auto info = loader.LoadChartInfo(sakura::utils::PathToUtf8(stage / "info.json")))
                     {
-                        bool valid = fs::is_regular_file(stage / info->musicFile, pkgEc);
+                        bool valid = fs::is_regular_file(stage / sakura::utils::Utf8ToPath(info->musicFile), pkgEc);
                         for (const auto& d : info->difficulties)
                             valid &= loader.LoadChartData(info->folderPath + "/" + d.chartFile).has_value();
                         if (valid)
                         {
-                            const fs::path dest = fs::path(sakura::core::Paths::User("charts")) / stage.filename();
+                            const fs::path dest = sakura::utils::Utf8ToPath(sakura::core::Paths::User("charts")) / stage.filename();
                             fs::create_directories(dest.parent_path(), pkgEc);
                             fs::rename(stage, dest, pkgEc);
                         }
@@ -1658,7 +1694,7 @@ int main(int argc, char* argv[])
                 auto& audio=sakura::audio::AudioManager::GetInstance();
                 nlohmann::json checks=nlohmann::json::array();bool passed=true;
                 for(const auto* extension:{"wav","mp3","flac","ogg"}){
-                    const bool loaded=audio.PlayMusic((verifyAudio/(std::string("fixture.")+extension)).string(),0,0,true);
+                    const bool loaded=audio.PlayMusic(sakura::utils::PathToUtf8(verifyAudio/(std::string("fixture.")+extension)),0,0,true);
                     const double duration=audio.GetMusicDuration();
                     const bool seek=loaded&&audio.SetMusicPosition(0.5);
                     audio.ResumeMusic();SDL_Delay(35);audio.PauseMusic();
@@ -1675,8 +1711,8 @@ int main(int argc, char* argv[])
                 if(verifyImages){
                     nlohmann::json images=nlohmann::json::array();
                     for(const auto* extension:{"png","jpg","webp","bmp"}){
-                        auto* surface=IMG_Load((verifyAudio/(std::string("fixture.")+extension)).string().c_str());
-                        const bool ok=surface&&IMG_SavePNG(surface,(capture/(std::string(extension)+"-converted.png")).string().c_str());
+                        auto* surface=IMG_Load(sakura::utils::PathToUtf8(verifyAudio/(std::string("fixture.")+extension)).c_str());
+                        const bool ok=surface&&IMG_SavePNG(surface,sakura::utils::PathToUtf8(capture/(std::string(extension)+"-converted.png")).c_str());
                         images.push_back({{"format",extension},{"verified",ok}});passed&=ok;
                         if(surface)SDL_DestroySurface(surface);
                     }

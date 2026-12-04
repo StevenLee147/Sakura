@@ -2,6 +2,7 @@
 
 #include "sfx_generator.h"
 #include "utils/logger.h"
+#include "utils/utf8_path.h"
 
 #include <algorithm>
 #include <array>
@@ -43,8 +44,8 @@ enum class SynthProfile
 
 SynthProfile DetectSynthProfile(std::string_view path)
 {
-    const std::filesystem::path fsPath(path);
-    const std::string dirName = fsPath.parent_path().filename().string();
+    const std::filesystem::path fsPath = sakura::utils::Utf8ToPath(path);
+    const std::string dirName = sakura::utils::PathToUtf8(fsPath.parent_path().filename());
     if (dirName == "cyber")   return SynthProfile::Cyber;
     if (dirName == "pure")    return SynthProfile::Pure;
     if (dirName == "ukiyo")   return SynthProfile::Ukiyo;
@@ -62,7 +63,7 @@ SynthProfile DetectSynthProfile(std::string_view path)
 
 bool IsCalibrationMonoExactPath(std::string_view path)
 {
-    const std::string filename = std::filesystem::path(path).filename().string();
+    const std::string filename = sakura::utils::PathToUtf8(sakura::utils::Utf8ToPath(path).filename());
     return filename == "calibration_beat.wav" || filename == "calibration_hit.wav";
 }
 
@@ -605,7 +606,7 @@ bool SfxGenerator::WriteWav(std::string_view path,
                             float fadeRatio,
                             bool  zeroHaas)
 {
-    const std::filesystem::path fsPath(path);
+    const std::filesystem::path fsPath = sakura::utils::Utf8ToPath(path);
     if (IsExistingValidMasterStereoWav(fsPath))
         return true;
 
@@ -679,7 +680,7 @@ bool SfxGenerator::WriteSweepWav(std::string_view path,
                                  float amplitude,
                                  bool  zeroHaas)
 {
-    const std::filesystem::path fsPath(path);
+    const std::filesystem::path fsPath = sakura::utils::Utf8ToPath(path);
     if (IsExistingValidMasterStereoWav(fsPath))
         return true;
 
@@ -689,7 +690,7 @@ bool SfxGenerator::WriteSweepWav(std::string_view path,
 
     const SynthProfile profile = DetectSynthProfile(path);
     const ProfileSpec spec     = GetProfileSpec(profile);
-    const std::string filename = fsPath.filename().string();
+    const std::string filename = sakura::utils::PathToUtf8(fsPath.filename());
     const bool isDrawerSlide   = (filename == "drawer_slide.wav");
 
     std::uint32_t seed = HashPathSeed(path) ^ static_cast<std::uint32_t>((freqStart + freqEnd) * 53.0f);
@@ -747,7 +748,7 @@ bool SfxGenerator::WriteChordWav(std::string_view path,
                                  bool upwardShimmer,
                                  bool zeroHaas)
 {
-    const std::filesystem::path fsPath(path);
+    const std::filesystem::path fsPath = sakura::utils::Utf8ToPath(path);
     if (IsExistingValidMasterStereoWav(fsPath))
         return true;
 
@@ -813,7 +814,7 @@ bool SfxGenerator::WriteSliderLoopWav(std::string_view path,
                                       int   durationMs,
                                       float amplitude)
 {
-    const std::filesystem::path fsPath(path);
+    const std::filesystem::path fsPath = sakura::utils::Utf8ToPath(path);
     if (IsExistingValidMasterStereoWav(fsPath))
         return true;
 
@@ -885,7 +886,7 @@ bool SfxGenerator::WriteArpeggioWav(std::string_view path,
                                     float amplitude,
                                     bool  celebratorySuzu)
 {
-    const std::filesystem::path fsPath(path);
+    const std::filesystem::path fsPath = sakura::utils::Utf8ToPath(path);
     if (IsExistingValidMasterStereoWav(fsPath))
         return true;
 

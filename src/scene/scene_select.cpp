@@ -22,6 +22,8 @@
 #include "ui/visual_style.h"
 #include "ui/toast.h"
 #include "utils/archive.h"
+#include "utils/encoding.h"
+#include "utils/utf8_path.h"
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -66,18 +68,18 @@ std::string Lower(std::string s) {
 std::filesystem::path ResolveInputPath(const std::string& rawPath) {
     if (rawPath.empty()) return {};
     std::error_code ec;
-    const auto* u8 = reinterpret_cast<const char8_t*>(rawPath.data());
-    std::filesystem::path u8Path{ std::u8string(u8, u8 + rawPath.size()) };
+    std::filesystem::path u8Path = sakura::utils::Utf8ToPath(rawPath);
     if (std::filesystem::exists(u8Path, ec) && !ec) return u8Path;
-    ec.clear();
-    std::filesystem::path localPath(rawPath);
-    if (std::filesystem::exists(localPath, ec) && !ec) return localPath;
+    if (!sakura::utils::IsValidUtf8(rawPath)) {
+        ec.clear();
+        std::filesystem::path normalizedPath = sakura::utils::Utf8ToPath(sakura::utils::NormalizeToUtf8(rawPath));
+        if (std::filesystem::exists(normalizedPath, ec) && !ec) return normalizedPath;
+    }
     return u8Path;
 }
 
 std::string PathExtLower(const std::filesystem::path& p) {
-    const auto u8 = p.extension().u8string();
-    return Lower(std::string(reinterpret_cast<const char*>(u8.data()), u8.size()));
+    return Lower(sakura::utils::PathToUtf8(p.extension()));
 }
 
 std::string Duration(int ms) {
@@ -88,11 +90,14 @@ std::string Duration(int ms) {
 bool ReplayFileExists(const std::string& path) {
     if (path.empty()) return false;
     std::error_code ec;
-    if (std::filesystem::is_regular_file(path, ec) && !ec) return true;
-    ec.clear();
-    const auto* u8 = reinterpret_cast<const char8_t*>(path.data());
-    const std::filesystem::path u8Path{ std::u8string(u8, u8 + path.size()) };
-    return std::filesystem::is_regular_file(u8Path, ec) && !ec;
+    const std::filesystem::path u8Path = sakura::utils::Utf8ToPath(path);
+    if (std::filesystem::is_regular_file(u8Path, ec) && !ec) return true;
+    if (!sakura::utils::IsValidUtf8(path)) {
+        ec.clear();
+        const std::filesystem::path normalizedPath = sakura::utils::Utf8ToPath(sakura::utils::NormalizeToUtf8(path));
+        return std::filesystem::is_regular_file(normalizedPath, ec) && !ec;
+    }
+    return false;
 }
 
 const char* GradeLabel(Grade g) {
@@ -947,7 +952,7 @@ void SceneSelect::OnEnter() {
                 Select(i, dIdx);
                 const std::string dest = Paths::User("replays/rivals/rival_" + item.scoreId + ".skr");
                 std::error_code ec;
-                std::filesystem::create_directories(std::filesystem::path(dest).parent_path(), ec);
+                std::filesystem::create_directories(sakura::utils::Utf8ToPath(dest).parent_path(), ec);
                 ToastManager::Instance().Show("正在下载劲敌 " + rivalName + " 的幽灵回放...", ToastType::Info, 2.0f);
                 auto alive = m_alive;
                 const ChartInfo chartCopy = m_charts[i];
@@ -1918,7 +1923,7 @@ void SceneSelect::Start(PlayMode mode) {
                     options.ghostRivalName  = rivalName;
                 } else {
                     std::error_code dirEc;
-                    std::filesystem::create_directories(std::filesystem::path(onlinePath).parent_path(), dirEc);
+                    std::filesystem::create_directories(sakura::utils::Utf8ToPath(onlinePath).parent_path(), dirEc);
                     m_ghostDownloading = true;
                     ToastManager::Instance().Show("正在同步 " + rivalName + " 的幽灵回放...", ToastType::Info, 2.0f);
                     auto alive               = m_alive;
@@ -1981,7 +1986,7 @@ void SceneSelect::ImportFolder() {
 }
 void SceneSelect::AcceptImport(const std::string& path) {
     if(path.empty())return;
-    const auto target=std::filesystem::path(Paths::User("imports"))/("import-"+std::to_string(SDL_GetTicksNS()));
+    const auto target=sakura::utils::Utf8ToPath(Paths::User("imports"))/sakura::utils::Utf8ToPath("import-"+std::to_string(SDL_GetTicksNS()));
     auto finishConvertedImport=[this](const sakura::game::ConversionResult& convRes){
         Scan();
         if(!SelectChart(convRes.chartInfo.id,0)) {
@@ -2000,7 +2005,7 @@ void SceneSelect::AcceptImport(const std::string& path) {
         if(!std::filesystem::exists(srcPath,fsEc) || fsEc)
             throw std::runtime_error("未找到要导入的谱面路径");
 
-        const std::filesystem::path destChartsRoot(Paths::User("charts"));
+        const std::filesystem::path destChartsRoot=sakura::utils::Utf8ToPath(Paths::User("charts"));
         const auto detectedFmt=sakura::game::ChartConverter::DetectFormat(srcPath);
         if(detectedFmt==sakura::game::ExternalChartFormat::PhiraPez ||
            detectedFmt==sakura::game::ExternalChartFormat::PhiraJson ||
@@ -2027,7 +2032,7 @@ void SceneSelect::AcceptImport(const std::string& path) {
                 ChartLoader zipCheckLoader;
                 const bool hasNativeRootInfo = std::filesystem::is_regular_file(target / "info.json", infoEc) &&
                                                !infoEc &&
-                                               zipCheckLoader.LoadChartInfo((target / "info.json").string()).has_value();
+                                               zipCheckLoader.LoadChartInfo(sakura::utils::PathToUtf8(target / "info.json")).has_value();
                 if(!hasNativeRootInfo) {
                     std::error_code mkEc;
                     std::filesystem::create_directories(destChartsRoot,mkEc);
@@ -2063,10 +2068,10 @@ void SceneSelect::AcceptImport(const std::string& path) {
         } else {
             throw std::runtime_error("未找到要导入的谱面路径");
         }
-        ChartLoader loader;auto info=loader.LoadChartInfo((target/"info.json").string());
+        ChartLoader loader;auto info=loader.LoadChartInfo(sakura::utils::PathToUtf8(target/"info.json"));
         if(!info)throw std::runtime_error("谱面包缺少有效的 info.json");
-        for(const auto& diff:info->difficulties)if(!loader.LoadChartData(info->folderPath+"/"+diff.chartFile))throw std::runtime_error("谱面数据无效："+diff.name);
-        if(!std::filesystem::is_regular_file(target/info->musicFile))throw std::runtime_error("没有找到音乐文件");
+        for(const auto& diff:info->difficulties)if(!loader.LoadChartData(sakura::utils::PathToUtf8(sakura::utils::Utf8ToPath(info->folderPath)/sakura::utils::Utf8ToPath(diff.chartFile))))throw std::runtime_error("谱面数据无效："+diff.name);
+        if(!std::filesystem::is_regular_file(target/sakura::utils::Utf8ToPath(info->musicFile)))throw std::runtime_error("没有找到音乐文件");
         const auto destination=destChartsRoot/target.filename();
         std::filesystem::create_directories(destination.parent_path());
         std::filesystem::rename(target,destination);

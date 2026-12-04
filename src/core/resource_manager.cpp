@@ -3,10 +3,13 @@
 
 #include "resource_manager.h"
 #include "utils/logger.h"
+#include "utils/utf8_path.h"
 
 #include <SDL3_image/SDL_image.h>
 #include <SDL3_ttf/SDL_ttf.h>
+#include <algorithm>
 #include <filesystem>
+#include <string_view>
 
 namespace sakura::core
 {
@@ -46,9 +49,23 @@ bool ResourceManager::Initialize(SDL_Renderer* renderer)
     m_ttfInitialized = true;
     LOG_INFO("SDL3_ttf 初始化成功");
 
+    m_fallbackFontHandles.clear();
+
     // 加载默认字体（NotoSansSC-Regular.ttf，24pt）
-    constexpr const char* DEFAULT_FONT_PATH = "resources/fonts/NotoSansSC-Regular.ttf";
+    constexpr const char* DEFAULT_FONT_PATH  = "resources/fonts/NotoSansSC-Regular.ttf";
+    constexpr const char* BOLD_FONT_PATH     = "resources/fonts/NotoSansSC-Bold.ttf";
+    constexpr const char* FALLBACK_FONT_PATH = "resources/fonts/SakuraFallback-Regular.ttf";
     constexpr int DEFAULT_FONT_SIZE = 24;
+
+    if (auto fallbackHandle = LoadFont(FALLBACK_FONT_PATH, DEFAULT_FONT_SIZE))
+    {
+        m_fallbackFontHandles.push_back(*fallbackHandle);
+        LOG_INFO("回退字体加载成功 (handle={})", *fallbackHandle);
+    }
+    else
+    {
+        LOG_WARN("回退字体加载失败: {}", FALLBACK_FONT_PATH);
+    }
 
     auto fontHandle = LoadFont(DEFAULT_FONT_PATH, DEFAULT_FONT_SIZE);
     if (!fontHandle)
@@ -61,7 +78,6 @@ bool ResourceManager::Initialize(SDL_Renderer* renderer)
         LOG_INFO("默认字体加载成功 (handle={})", m_defaultFontHandle);
     }
 
-    constexpr const char* BOLD_FONT_PATH = "resources/fonts/NotoSansSC-Bold.ttf";
     if (auto boldHandle = LoadFont(BOLD_FONT_PATH, DEFAULT_FONT_SIZE))
     {
         m_boldFontHandle = *boldHandle;
@@ -89,11 +105,16 @@ void ResourceManager::ReleaseAll()
 
     for (auto& [handle, font] : m_fonts)
     {
+        if (font) TTF_ClearFallbackFonts(font);
+    }
+    for (auto& [handle, font] : m_fonts)
+    {
         if (font) TTF_CloseFont(font);
     }
     m_fonts.clear();
     m_fontKeys.clear();
     m_fontKeysByHandle.clear();
+    m_fallbackFontHandles.clear();
 
     for (auto& [handle, dec] : m_sounds)
     {
@@ -141,7 +162,8 @@ std::optional<TextureHandle> ResourceManager::LoadTexture(const std::string& pat
         return it->second;
     }
 
-    if (!std::filesystem::exists(path))
+    std::error_code ec;
+    if (!std::filesystem::exists(sakura::utils::Utf8ToPath(path), ec))
     {
         LOG_ERROR("纹理文件不存在: {}", path);
         return std::nullopt;
@@ -203,7 +225,9 @@ std::optional<FontHandle> ResourceManager::LoadFont(const std::string& path, int
         return it->second;
     }
 
-    if (!std::filesystem::exists(path))
+    const auto fsPath = sakura::utils::Utf8ToPath(path);
+    std::error_code ec;
+    if (!std::filesystem::exists(fsPath, ec))
     {
         LOG_ERROR("字体文件不存在: {}", path);
         return std::nullopt;
@@ -221,6 +245,40 @@ std::optional<FontHandle> ResourceManager::LoadFont(const std::string& path, int
     m_fonts[handle]   = font;
     m_fontKeysByHandle[handle] = key;
 
+    const std::string normPath = sakura::utils::PathToGenericUtf8(fsPath);
+    const bool isFallbackSelf = (normPath == "resources/fonts/SakuraFallback-Regular.ttf") ||
+        (sakura::utils::PathToUtf8(fsPath.filename()) == "SakuraFallback-Regular.ttf");
+    if (!isFallbackSelf)
+    {
+        for (FontHandle fbHandle : m_fallbackFontHandles)
+        {
+            if (fbHandle == handle)
+            {
+                continue;
+            }
+            bool samePath = false;
+            if (auto fbKeyIt = m_fontKeysByHandle.find(fbHandle); fbKeyIt != m_fontKeysByHandle.end())
+            {
+                const std::size_t sep = fbKeyIt->second.rfind(':');
+                const std::string_view fbPathView = (sep != std::string::npos)
+                    ? std::string_view(fbKeyIt->second).substr(0, sep)
+                    : std::string_view(fbKeyIt->second);
+                const auto fbFsPath = sakura::utils::Utf8ToPath(fbPathView);
+                std::error_code eqEc;
+                samePath = (sakura::utils::PathToGenericUtf8(fbFsPath) == normPath) ||
+                           (std::filesystem::equivalent(fsPath, fbFsPath, eqEc) && !eqEc);
+            }
+            if (samePath)
+            {
+                continue;
+            }
+            if (TTF_Font* fbFont = GetFont(fbHandle); fbFont && fbFont != font)
+            {
+                TTF_AddFallbackFont(font, fbFont);
+            }
+        }
+    }
+
     LOG_DEBUG("字体已加载: {}:{}pt (handle={})", path, ptSize, handle);
     return handle;
 }
@@ -231,12 +289,61 @@ TTF_Font* ResourceManager::GetFont(FontHandle handle) const
     return (it != m_fonts.end()) ? it->second : nullptr;
 }
 
+bool ResourceManager::HasGlyphInChain(FontHandle fontHandle, uint32_t codepoint) const
+{
+    TTF_Font* primary = GetFont(fontHandle);
+    if (!primary)
+    {
+        return false;
+    }
+    if (TTF_FontHasGlyph(primary, codepoint))
+    {
+        return true;
+    }
+    for (FontHandle fbHandle : m_fallbackFontHandles)
+    {
+        if (fbHandle == fontHandle)
+        {
+            continue;
+        }
+        if (TTF_Font* fbFont = GetFont(fbHandle))
+        {
+            if (TTF_FontHasGlyph(fbFont, codepoint))
+            {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 void ResourceManager::UnloadFont(FontHandle handle)
 {
     auto it = m_fonts.find(handle);
     if (it == m_fonts.end()) return;
 
-    if (it->second) TTF_CloseFont(it->second);
+    TTF_Font* targetFont = it->second;
+    auto fbIt = std::find(m_fallbackFontHandles.begin(), m_fallbackFontHandles.end(), handle);
+    if (fbIt != m_fallbackFontHandles.end())
+    {
+        if (targetFont)
+        {
+            for (auto& [otherHandle, otherFont] : m_fonts)
+            {
+                if (otherHandle != handle && otherFont)
+                {
+                    TTF_RemoveFallbackFont(otherFont, targetFont);
+                }
+            }
+        }
+        m_fallbackFontHandles.erase(fbIt);
+    }
+
+    if (targetFont)
+    {
+        TTF_ClearFallbackFonts(targetFont);
+        TTF_CloseFont(targetFont);
+    }
     m_fonts.erase(it);
 
     auto keyIt = m_fontKeysByHandle.find(handle);
@@ -258,14 +365,19 @@ std::optional<SoundHandle> ResourceManager::LoadSound(const std::string& path)
         return it->second;
     }
 
-    if (!std::filesystem::exists(path))
+    std::error_code ec;
+    if (!std::filesystem::exists(sakura::utils::Utf8ToPath(path), ec))
     {
         LOG_ERROR("音效文件不存在: {}", path);
         return std::nullopt;
     }
 
     ma_decoder* dec = new ma_decoder();
+#ifdef _WIN32
+    ma_result result = ma_decoder_init_file_w(sakura::utils::Utf8ToPath(path).wstring().c_str(), nullptr, dec);
+#else
     ma_result result = ma_decoder_init_file(path.c_str(), nullptr, dec);
+#endif
     if (result != MA_SUCCESS)
     {
         LOG_ERROR("ma_decoder_init_file 失败 [{}]: error={}", path, static_cast<int>(result));
@@ -327,14 +439,19 @@ std::optional<MusicHandle> ResourceManager::LoadMusic(const std::string& path)
         return it->second;
     }
 
-    if (!std::filesystem::exists(path))
+    std::error_code ec;
+    if (!std::filesystem::exists(sakura::utils::Utf8ToPath(path), ec))
     {
         LOG_ERROR("音乐文件不存在: {}", path);
         return std::nullopt;
     }
 
     ma_decoder* dec = new ma_decoder();
+#ifdef _WIN32
+    ma_result result = ma_decoder_init_file_w(sakura::utils::Utf8ToPath(path).wstring().c_str(), nullptr, dec);
+#else
     ma_result result = ma_decoder_init_file(path.c_str(), nullptr, dec);
+#endif
     if (result != MA_SUCCESS)
     {
         LOG_ERROR("ma_decoder_init_file 失败 [{}]: error={}", path, static_cast<int>(result));

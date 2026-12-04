@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <cmath>
 #include "utils/logger.h"
+#include "utils/utf8_path.h"
 
 #include <chrono>
 #include <cstring>
@@ -72,7 +73,7 @@ LoudnessMetrics DecodeAndAnalyzeLoudnessWithMiniaudio(const std::filesystem::pat
     ma_decoder_config decCfg = ma_decoder_config_init(
         ma_format_f32, static_cast<ma_uint32>(kTargetChannels), static_cast<ma_uint32>(kTargetSampleRate));
 
-    std::string ext = audioPath.extension().string();
+    std::string ext = sakura::utils::PathToUtf8(audioPath.extension());
     std::transform(ext.begin(), ext.end(), ext.begin(),
                    [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     const bool isOgg = (ext == ".ogg" || ext == ".oga");
@@ -100,10 +101,11 @@ LoudnessMetrics DecodeAndAnalyzeLoudnessWithMiniaudio(const std::filesystem::pat
     }
     else
     {
-#if defined(_WIN32)
+#ifdef _WIN32
         decRes = ma_decoder_init_file_w(audioPath.wstring().c_str(), &decCfg, &decoder);
 #else
-        decRes = ma_decoder_init_file(audioPath.string().c_str(), &decCfg, &decoder);
+        const std::string utf8AudioPath = sakura::utils::PathToUtf8(audioPath);
+        decRes = ma_decoder_init_file(utf8AudioPath.c_str(), &decCfg, &decoder);
 #endif
         if (decRes != MA_SUCCESS)
             decRes = initFromMemory();
@@ -153,7 +155,7 @@ bool DecodePcmFloatWithMiniaudio(const std::filesystem::path& audioPath,
     ma_decoder_config decCfg = ma_decoder_config_init(
         ma_format_f32, static_cast<ma_uint32>(kTargetChannels), static_cast<ma_uint32>(kTargetSampleRate));
 
-    std::string ext = audioPath.extension().string();
+    std::string ext = sakura::utils::PathToUtf8(audioPath.extension());
     std::transform(ext.begin(), ext.end(), ext.begin(),
                    [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     const bool isOgg = (ext == ".ogg" || ext == ".oga");
@@ -181,10 +183,11 @@ bool DecodePcmFloatWithMiniaudio(const std::filesystem::path& audioPath,
     }
     else
     {
-#if defined(_WIN32)
+#ifdef _WIN32
         decRes = ma_decoder_init_file_w(audioPath.wstring().c_str(), &decCfg, &decoder);
 #else
-        decRes = ma_decoder_init_file(audioPath.string().c_str(), &decCfg, &decoder);
+        const std::string utf8AudioPath = sakura::utils::PathToUtf8(audioPath);
+        decRes = ma_decoder_init_file(utf8AudioPath.c_str(), &decCfg, &decoder);
 #endif
         if (decRes != MA_SUCCESS)
             decRes = initFromMemory();
@@ -236,6 +239,21 @@ float ResolveTrackLoudnessGain(const std::string& path)
     if (metrics.valid && std::isfinite(metrics.recommendedGainLin) && metrics.recommendedGainLin > 0.0f)
         return metrics.recommendedGainLin;
     return 1.0f;
+}
+
+ma_result InitSoundFromPath(ma_engine* engine,
+                            const std::filesystem::path& fsPath,
+                            ma_uint32 flags,
+                            ma_sound_group* group,
+                            ma_fence* fence,
+                            ma_sound* sound)
+{
+#ifdef _WIN32
+    return ma_sound_init_from_file_w(engine, fsPath.wstring().c_str(), flags, group, fence, sound);
+#else
+    const std::string utf8Path = sakura::utils::PathToUtf8(fsPath);
+    return ma_sound_init_from_file(engine, utf8Path.c_str(), flags, group, fence, sound);
+#endif
 }
 } // namespace
 
@@ -420,7 +438,7 @@ bool AudioManager::RebuildAudioBackend()
 
     if (!savedSet.empty())
         LoadHitsoundSet(savedSet);
-    if (hadMusic && std::filesystem::exists(savedPath))
+    if (hadMusic && std::filesystem::exists(sakura::utils::Utf8ToPath(savedPath)))
     {
         auto& deck = m_decks[static_cast<std::size_t>(m_activeDeck)];
         if (InitDeckFromFile(deck, savedPath, savedLooping, savedPos, savedPaused, 60))
@@ -478,7 +496,8 @@ bool AudioManager::InitDeckFromFile(MusicDeck& deck, const std::string& path, bo
     deck.activeStretchRate = 1.0f;
 
     ma_result result = MA_ERROR;
-    auto ext = std::filesystem::path(path).extension().string();
+    const std::filesystem::path fsPath = sakura::utils::Utf8ToPath(path);
+    auto ext = sakura::utils::PathToUtf8(fsPath.extension());
     std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     const bool useWsola = !m_offlineClock && std::abs(m_playbackSpeed - 1.0f) >= 0.01f &&
         sakura::core::Config::GetInstance().Get<bool>("audio.pitch_lock", true);
@@ -491,7 +510,6 @@ bool AudioManager::InitDeckFromFile(MusicDeck& deck, const std::string& path, bo
             std::vector<float>{}.swap(m_cachedWsolaRawPcm);
             m_cachedWsolaPath.clear();
 
-            const std::filesystem::path fsPath(path);
             ma_decoder tempDec{};
             auto decCfg = ma_decoder_config_init(ma_format_f32, 2, static_cast<ma_uint32>(kTargetSr));
             ma_result decRes = MA_ERROR;
@@ -516,10 +534,11 @@ bool AudioManager::InitDeckFromFile(MusicDeck& deck, const std::string& path, bo
             }
             else
             {
-#if defined(_WIN32)
+#ifdef _WIN32
                 decRes = ma_decoder_init_file_w(fsPath.wstring().c_str(), &decCfg, &tempDec);
 #else
-                decRes = ma_decoder_init_file(fsPath.string().c_str(), &decCfg, &tempDec);
+                const std::string utf8FsPath = sakura::utils::PathToUtf8(fsPath);
+                decRes = ma_decoder_init_file(utf8FsPath.c_str(), &decCfg, &tempDec);
 #endif
                 if (decRes != MA_SUCCESS)
                     decRes = initFromMemory();
@@ -587,10 +606,10 @@ bool AudioManager::InitDeckFromFile(MusicDeck& deck, const std::string& path, bo
     {
         if (ext == ".ogg" || ext == ".oga")
         {
-            const auto size = std::filesystem::file_size(path);
+            const auto size = std::filesystem::file_size(fsPath);
             if (size == 0 || size > 256 * 1024 * 1024) { ClearDeck(deck); return false; }
             deck.compressedMusic.resize(static_cast<std::size_t>(size));
-            std::ifstream source(path, std::ios::binary);
+            std::ifstream source(fsPath, std::ios::binary);
             if (!source.read(reinterpret_cast<char*>(deck.compressedMusic.data()), static_cast<std::streamsize>(size)))
             {
                 ClearDeck(deck);
@@ -606,7 +625,7 @@ bool AudioManager::InitDeckFromFile(MusicDeck& deck, const std::string& path, bo
         }
         else
         {
-            result = ma_sound_init_from_file(m_engine, path.c_str(), MA_SOUND_FLAG_STREAM, nullptr, nullptr, deck.sound);
+            result = InitSoundFromPath(m_engine, fsPath, MA_SOUND_FLAG_STREAM, nullptr, nullptr, deck.sound);
         }
     }
     if (result != MA_SUCCESS)
@@ -645,7 +664,7 @@ bool AudioManager::InitDeckFromFile(MusicDeck& deck, const std::string& path, bo
 
 bool AudioManager::PlayMusic(const std::string& path, int loops, double startPositionSeconds, bool startPaused)
 {
-    if (!m_initialized || !m_engine || !std::filesystem::exists(path))
+    if (!m_initialized || !m_engine || !std::filesystem::exists(sakura::utils::Utf8ToPath(path)))
         return false;
 
     StopMusic();
@@ -675,7 +694,7 @@ bool AudioManager::PlayMusic(const std::string& path, int loops, double startPos
 bool AudioManager::CrossfadeMusic(const std::string& path, double startSec,
                                   double loopStartSec, double loopEndSec, int fadeMs)
 {
-    if (!m_initialized || !m_engine || !std::filesystem::exists(path))
+    if (!m_initialized || !m_engine || !std::filesystem::exists(sakura::utils::Utf8ToPath(path)))
         return false;
 
     if (m_cachedWsolaPath != path)
@@ -738,7 +757,7 @@ void AudioManager::EnsureMenuBgm()
             FadeOutMusic(280);
         return;
     }
-    if (!std::filesystem::exists(kMenuBgmRel))
+    if (!std::filesystem::exists(sakura::utils::Utf8ToPath(kMenuBgmRel)))
         return;
     if (m_musicPath == kMenuBgmRel && IsPlaying() && !m_fadingOut)
         return;
@@ -941,7 +960,8 @@ bool AudioManager::IsPaused() const
 
 void AudioManager::CacheSFX(const std::string& path, bool isUi)
 {
-    if (!m_initialized || !m_engine || path.empty() || !std::filesystem::exists(path))
+    const std::filesystem::path fsPath = sakura::utils::Utf8ToPath(path);
+    if (!m_initialized || !m_engine || path.empty() || !std::filesystem::exists(fsPath))
         return;
     if (isUi)
     {
@@ -951,7 +971,7 @@ void AudioManager::CacheSFX(const std::string& path, bool isUi)
         for (auto& slot : voices)
         {
             slot.sound = new ma_sound();
-            if (ma_sound_init_from_file(m_engine, path.c_str(),
+            if (InitSoundFromPath(m_engine, fsPath,
                     MA_SOUND_FLAG_DECODE | MA_SOUND_FLAG_NO_SPATIALIZATION, m_uiSfxGroup, nullptr, slot.sound) != MA_SUCCESS)
             {
                 delete slot.sound;
@@ -967,7 +987,7 @@ void AudioManager::CacheSFX(const std::string& path, bool isUi)
     for (auto& slot : voices)
     {
         slot.sound = new ma_sound();
-        if (ma_sound_init_from_file(m_engine, path.c_str(),
+        if (InitSoundFromPath(m_engine, fsPath,
                 MA_SOUND_FLAG_DECODE | MA_SOUND_FLAG_NO_SPATIALIZATION, m_sfxGroup, nullptr, slot.sound) != MA_SUCCESS)
         {
             delete slot.sound;
@@ -1249,7 +1269,7 @@ bool AudioManager::ChangePlaybackSpeedPreservePosition(float speed)
 
     const bool pitchLock = sakura::core::Config::GetInstance().Get<bool>("audio.pitch_lock", true);
     std::error_code ec;
-    if ((pitchLock || std::abs(prevStretchRate - 1.0f) >= 0.01f) && std::filesystem::exists(path, ec))
+    if ((pitchLock || std::abs(prevStretchRate - 1.0f) >= 0.01f) && std::filesystem::exists(sakura::utils::Utf8ToPath(path), ec))
     {
         ClearDeck(m_decks[static_cast<std::size_t>(1 - m_activeDeck)]);
         const int fadeInMs = wasPaused ? 0 : 12;
@@ -1279,14 +1299,15 @@ bool AudioManager::EnsureSliderLoopSound()
         return true;
     if (!m_initialized || !m_engine || !m_sfxGroup || m_sliderLoopPath.empty())
         return false;
+    const std::filesystem::path sliderFsPath = sakura::utils::Utf8ToPath(m_sliderLoopPath);
     std::error_code ec;
-    if (!std::filesystem::exists(m_sliderLoopPath, ec))
+    if (!std::filesystem::exists(sliderFsPath, ec))
         return false;
 
     auto* snd = new ma_sound();
-    if (ma_sound_init_from_file(
+    if (InitSoundFromPath(
             m_engine,
-            m_sliderLoopPath.c_str(),
+            sliderFsPath,
             MA_SOUND_FLAG_DECODE | MA_SOUND_FLAG_NO_SPATIALIZATION,
             m_sfxGroup,
             nullptr,
@@ -1329,7 +1350,7 @@ bool AudioManager::LoadHitsoundSet(std::string_view name)
     if (!requestedName.empty() && requestedName != "." && requestedName != ".." && requestedName != "ui")
     {
         std::error_code ec;
-        if (std::filesystem::is_directory(std::filesystem::path(cacheRoot) / requestedName, ec))
+        if (std::filesystem::is_directory(sakura::utils::Utf8ToPath(cacheRoot) / sakura::utils::Utf8ToPath(requestedName), ec))
         {
             useRequestedDir = true;
             requestedBase   = sakura::core::Paths::User("cache/sfx-v6/" + requestedName + "/");
@@ -1347,7 +1368,7 @@ bool AudioManager::LoadHitsoundSet(std::string_view name)
         {
             std::string candidate = requestedBase + std::string(fileName);
             std::error_code ec;
-            if (std::filesystem::exists(candidate, ec))
+            if (std::filesystem::exists(sakura::utils::Utf8ToPath(candidate), ec))
                 return candidate;
         }
         return defaultBase + std::string(fileName);

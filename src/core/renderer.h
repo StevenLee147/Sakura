@@ -335,6 +335,8 @@ private:
                                               int pixelFontSize);
     void TrimTextCache();
     void ClearTextCache();
+    void EvictSizedFont(uint64_t fontKey);
+    void ClearSizedFonts();
     void QueueGeometry(const SDL_Vertex* vertices, int vertexCount, const int* indices, int indexCount);
     void ApplyClipRect(sakura::ui::LayoutRect rect);
 
@@ -345,6 +347,7 @@ private:
     std::unordered_map<std::string, TextCacheEntry> m_textCache;
     uint64_t m_textCacheUseCounter = 0;
     std::unordered_map<uint64_t, TTF_Font*> m_sizedFonts;
+    std::unordered_map<uint64_t, std::vector<TTF_Font*>> m_sizedFontFallbacks;
     mutable std::vector<SDL_Vertex> m_vertices;
     mutable std::vector<int> m_indices;
     int m_width = 0, m_height = 0;

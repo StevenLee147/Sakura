@@ -1,7 +1,9 @@
 // editor_core.cpp — 谱面编辑器核心状态实现
 
 #include "editor_core.h"
+#include "utils/encoding.h"
 #include "utils/file_io.h"
+#include "utils/utf8_path.h"
 #include "game/chart_loader.h"
 #if defined(SAKURA_APP_TARGET)
 #include "audio/audio_manager.h"
@@ -59,7 +61,10 @@ void EditorCore::NewChart(const std::string& chartId,
     m_chartInfo.title      = title;
     m_chartInfo.bpm        = bpm;
     m_chartInfo.offset     = offsetMs;
-    m_chartInfo.folderPath = folderPath;
+    const std::string normalizedFolder = folderPath.empty()
+        ? std::string{}
+        : sakura::utils::PathToUtf8(sakura::utils::Utf8ToPath(folderPath));
+    m_chartInfo.folderPath = normalizedFolder;
 
     sakura::game::DifficultyInfo diff;
     diff.name      = diffName;
@@ -77,7 +82,7 @@ void EditorCore::NewChart(const std::string& chartId,
     tp.timeSigDenominator = 4;
     m_chartData.timingPoints.push_back(tp);
 
-    m_folderPath        = folderPath;
+    m_folderPath        = normalizedFolder;
     m_diffFile          = diffFile;
     m_dirty             = false;
     ClearSelection();
@@ -98,8 +103,10 @@ void EditorCore::NewChart(const std::string& chartId,
 bool EditorCore::LoadChart(const std::string& folderPath,
                            const std::string& difficultyFile)
 {
-    std::string infoPath = folderPath + "/info.json";
-    std::string dataPath = folderPath + "/" + difficultyFile;
+    const fs::path folderFs = sakura::utils::Utf8ToPath(folderPath);
+    const std::string normalizedFolder = sakura::utils::PathToUtf8(folderFs);
+    std::string infoPath = sakura::utils::PathToUtf8(folderFs / "info.json");
+    std::string dataPath = sakura::utils::PathToUtf8(folderFs / sakura::utils::Utf8ToPath(difficultyFile));
 
     sakura::game::ChartLoader loader;
     auto infoOpt = loader.LoadChartInfo(infoPath);
@@ -116,10 +123,10 @@ bool EditorCore::LoadChart(const std::string& folderPath,
         return false;
     }
 
-    m_chartInfo           = std::move(*infoOpt);
-    m_chartInfo.folderPath = folderPath;
-    m_chartData           = std::move(*dataOpt);
-    m_folderPath          = folderPath;
+    m_chartInfo            = std::move(*infoOpt);
+    m_chartInfo.folderPath = normalizedFolder;
+    m_chartData            = std::move(*dataOpt);
+    m_folderPath           = normalizedFolder;
     m_diffFile            = difficultyFile;
     m_dirty               = false;
     ClearSelection();
@@ -147,7 +154,8 @@ bool EditorCore::SaveChart()
         LOG_WARN("[EditorCore] SaveChart: 未设置路径");
         return false;
     }
-    return SaveChartTo(m_folderPath + "/" + m_diffFile);
+    const fs::path targetPath = sakura::utils::Utf8ToPath(m_folderPath) / sakura::utils::Utf8ToPath(m_diffFile);
+    return SaveChartTo(sakura::utils::PathToUtf8(targetPath));
 }
 
 bool EditorCore::SaveChartTo(const std::string& fullPath, bool activate)
@@ -155,7 +163,7 @@ bool EditorCore::SaveChartTo(const std::string& fullPath, bool activate)
     try
     {
         // 确保目录存在
-        fs::path p(fullPath);
+        const fs::path p = sakura::utils::Utf8ToPath(fullPath);
         if (p.has_parent_path())
             fs::create_directories(p.parent_path());
 
@@ -287,11 +295,11 @@ bool EditorCore::SaveChartTo(const std::string& fullPath, bool activate)
 
         const int kbSorted=static_cast<int>(sortedKb.size()),mouseSorted=static_cast<int>(sortedMs.size());
         if(activate) {
-            const auto file=p.filename().string();
+            const auto file=sakura::utils::PathToUtf8(p.filename());
             auto info=m_chartInfo;
             auto it=std::find_if(info.difficulties.begin(),info.difficulties.end(),[&](const auto& d){return d.chartFile==file;});
             if(it==info.difficulties.end()){
-                sakura::game::DifficultyInfo diff;diff.name=p.stem().string();diff.chartFile=file;info.difficulties.push_back(diff);it=std::prev(info.difficulties.end());
+                sakura::game::DifficultyInfo diff;diff.name=sakura::utils::PathToUtf8(p.stem());diff.chartFile=file;info.difficulties.push_back(diff);it=std::prev(info.difficulties.end());
             }
             it->noteCount=kbSorted;it->mouseNoteCount=mouseSorted;
             it->holdCount=static_cast<int>(std::count_if(sortedKb.begin(),sortedKb.end(),[](const auto& n){return n.type==sakura::game::NoteType::Hold;}));
@@ -300,7 +308,11 @@ bool EditorCore::SaveChartTo(const std::string& fullPath, bool activate)
                              static_cast<int>(std::count_if(sortedMs.begin(),sortedMs.end(),[](const auto& n){return n.linkId>0 || n.requireLane>=0;}));
             const auto infoPath=p.parent_path()/"info.json";
             json meta;
-            if(fs::exists(infoPath)){std::ifstream input(infoPath);meta=json::parse(input);}
+            if(fs::exists(infoPath)){
+                std::string rawMeta;
+                if(!sakura::utils::ReadFileBytes(infoPath,rawMeta))return false;
+                meta=json::parse(sakura::utils::NormalizeToUtf8(rawMeta));
+            }
             else meta={{"version",usesV4?4:(usesV3?3:2)},{"id",info.id},{"title",info.title},{"artist",info.artist},{"charter",info.charter},
                 {"bpm",info.bpm},{"offset",info.offset},{"music_file",info.musicFile},{"cover_file",info.coverFile},
                 {"background_file",info.backgroundFile},{"preview_time",info.previewTime}};
@@ -312,19 +324,19 @@ bool EditorCore::SaveChartTo(const std::string& fullPath, bool activate)
             for(const auto& diff:info.difficulties)meta["difficulties"].push_back({{"name",diff.name},{"level",diff.level},
                 {"chart_file",diff.chartFile},{"note_count",diff.noteCount},{"hold_count",diff.holdCount},
                 {"mouse_note_count",diff.mouseNoteCount},{"thumb_count",diff.thumbCount},{"synergy_count",diff.synergyCount}});
-            const bool existed=fs::exists(fullPath);
+            const bool existed=fs::exists(p);
             std::string previous;
-            if(existed){std::ifstream input(fullPath,std::ios::binary);if(!input)return false;previous.assign(std::istreambuf_iterator<char>(input),{});}
-            if(!sakura::utils::AtomicWrite(fullPath,j.dump(2)))return false;
+            if(existed && !sakura::utils::ReadFileBytes(p,previous))return false;
+            if(!sakura::utils::AtomicWrite(p,j.dump(2)))return false;
             if(!sakura::utils::AtomicWrite(infoPath,meta.dump(2))){
-                if(existed)sakura::utils::AtomicWrite(fullPath,previous);
-                else {std::error_code ec;fs::remove(fullPath,ec);}
+                if(existed)sakura::utils::AtomicWrite(p,previous);
+                else {std::error_code ec;fs::remove(p,ec);}
                 return false;
             }
-            m_chartInfo=std::move(info);m_folderPath=p.parent_path().string();m_chartInfo.folderPath=m_folderPath;m_diffFile=file;
+            m_chartInfo=std::move(info);m_folderPath=sakura::utils::PathToUtf8(p.parent_path());m_chartInfo.folderPath=m_folderPath;m_diffFile=file;
             m_dirty=false;
         }
-        else if(!sakura::utils::AtomicWrite(fullPath,j.dump(2)))return false;
+        else if(!sakura::utils::AtomicWrite(p,j.dump(2)))return false;
         LOG_INFO("[EditorCore] 已保存谱面到: {} (KB={}, Mouse={})",
                  fullPath, kbSorted, mouseSorted);
         return true;

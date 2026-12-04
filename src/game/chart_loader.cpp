@@ -1,13 +1,15 @@
 // chart_loader.cpp — 谱面加载器实现
 
 #include "chart_loader.h"
+#include "utils/encoding.h"
 #include "utils/logger.h"
+#include "utils/utf8_path.h"
 
 #include <nlohmann/json.hpp>
 #include <filesystem>
-#include <fstream>
 #include <algorithm>
 #include <cmath>
+#include <system_error>
 
 namespace fs = std::filesystem;
 using json   = nlohmann::json;
@@ -19,7 +21,7 @@ namespace sakura::game
 
 static std::string ToGenericString(const fs::path& path)
 {
-    return path.lexically_normal().generic_string();
+    return sakura::utils::PathToGenericUtf8(path);
 }
 
 // 安全获取 JSON 字段，缺失时使用默认值
@@ -58,23 +60,27 @@ std::optional<ChartInfo> ChartLoader::LoadChartInfo(const std::string& infoJsonP
 {
     try
     {
-    if (!fs::exists(infoJsonPath))
+    const fs::path infoPath = sakura::utils::Utf8ToPath(infoJsonPath);
+    std::error_code ec;
+    if (!fs::exists(infoPath, ec) || ec)
     {
         LOG_ERROR("info.json 不存在: {}", infoJsonPath);
         return std::nullopt;
     }
 
-    std::ifstream file(infoJsonPath);
-    if (!file.is_open())
+    std::string rawBytes;
+    if (!sakura::utils::ReadFileBytes(infoPath, rawBytes))
     {
         LOG_ERROR("无法打开 info.json: {}", infoJsonPath);
         return std::nullopt;
     }
 
+    const std::string utf8Text = sakura::utils::NormalizeToUtf8(rawBytes);
+
     json j;
     try
     {
-        file >> j;
+        j = json::parse(utf8Text);
     }
     catch (const json::parse_error& e)
     {
@@ -149,8 +155,9 @@ std::optional<ChartInfo> ChartLoader::LoadChartInfo(const std::string& infoJsonP
     auto safeFile = [](const std::string& name)
     {
         if (name.empty()) return true;
-        const fs::path path(name);
-        if (path.is_absolute() || path.has_root_name() || name.find(':') != std::string::npos) return false;
+        if (name.front() == '/' || name.front() == '\\' || name.find(':') != std::string::npos) return false;
+        const fs::path path = sakura::utils::Utf8ToPath(name);
+        if (path.is_absolute() || path.has_root_name() || path.has_root_directory()) return false;
         for (const auto& part : path) if (part == "..") return false;
         return true;
     };
@@ -168,7 +175,7 @@ std::optional<ChartInfo> ChartLoader::LoadChartInfo(const std::string& infoJsonP
     }
 
     // 填充文件夹路径
-    info.folderPath = ToGenericString(fs::path(infoJsonPath).parent_path());
+    info.folderPath = ToGenericString(infoPath.parent_path());
 
     LOG_INFO("加载谱面信息成功: {} ({}) [{}难度]",
              info.title, info.id, info.difficulties.size());
@@ -187,23 +194,27 @@ std::optional<ChartData> ChartLoader::LoadChartData(const std::string& chartJson
 {
     try
     {
-    if (!fs::exists(chartJsonPath))
+    const fs::path chartPath = sakura::utils::Utf8ToPath(chartJsonPath);
+    std::error_code ec;
+    if (!fs::exists(chartPath, ec) || ec)
     {
         LOG_ERROR("谱面数据文件不存在: {}", chartJsonPath);
         return std::nullopt;
     }
 
-    std::ifstream file(chartJsonPath);
-    if (!file.is_open())
+    std::string rawBytes;
+    if (!sakura::utils::ReadFileBytes(chartPath, rawBytes))
     {
         LOG_ERROR("无法打开谱面数据文件: {}", chartJsonPath);
         return std::nullopt;
     }
 
+    const std::string utf8Text = sakura::utils::NormalizeToUtf8(rawBytes);
+
     json j;
     try
     {
-        file >> j;
+        j = json::parse(utf8Text);
     }
     catch (const json::parse_error& e)
     {
@@ -410,20 +421,25 @@ std::vector<ChartInfo> ChartLoader::ScanCharts(const std::string& rootDir)
 {
     std::vector<ChartInfo> charts;
 
+    const fs::path rootPath = sakura::utils::Utf8ToPath(rootDir);
     std::error_code scanError;
-    if (!fs::is_directory(rootDir,scanError))
+    if (!fs::is_directory(rootPath, scanError))
     {
         LOG_WARN("谱面根目录不存在: {}", rootDir);
         return charts;
     }
 
-    fs::recursive_directory_iterator iterator(rootDir,fs::directory_options::skip_permission_denied,scanError),end;
-    while(iterator!=end && !scanError) {
-        const auto entry=*iterator;
-        if(entry.is_regular_file(scanError) && entry.path().filename()=="info.json") {
-            if(auto chartInfo=LoadChartInfo(entry.path().string()))charts.push_back(std::move(*chartInfo));
+    fs::recursive_directory_iterator iterator(rootPath, fs::directory_options::skip_permission_denied, scanError), end;
+    while (iterator != end && !scanError)
+    {
+        const auto entry = *iterator;
+        if (entry.is_regular_file(scanError) && sakura::utils::PathToUtf8(entry.path().filename()) == "info.json")
+        {
+            if (auto chartInfo = LoadChartInfo(sakura::utils::PathToGenericUtf8(entry.path())))
+                charts.push_back(std::move(*chartInfo));
         }
-        if(iterator.depth()>8)iterator.disable_recursion_pending();
+        if (iterator.depth() > 8)
+            iterator.disable_recursion_pending();
         iterator.increment(scanError);
     }
     if(scanError)LOG_WARN("部分曲库无法读取: {}",scanError.message());

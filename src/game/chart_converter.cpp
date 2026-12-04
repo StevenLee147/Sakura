@@ -4,8 +4,10 @@
 #include "game/chart_converter.h"
 #include "game/chart_loader.h"
 #include "utils/archive.h"
+#include "utils/encoding.h"
 #include "utils/file_io.h"
 #include "utils/logger.h"
+#include "utils/utf8_path.h"
 
 #include <nlohmann/json.hpp>
 
@@ -88,15 +90,9 @@ std::string ToLowerAscii(std::string_view sv)
     return out;
 }
 
-std::string PathToUtf8(const fs::path& p)
-{
-    const auto u8 = p.generic_u8string();
-    return std::string(reinterpret_cast<const char*>(u8.data()), u8.size());
-}
-
 std::string PathExtLower(const fs::path& p)
 {
-    return ToLowerAscii(PathToUtf8(p.extension()));
+    return ToLowerAscii(sakura::utils::PathToUtf8(p.extension()));
 }
 
 bool ParseDoubleSafe(std::string_view sv, double& outVal)
@@ -1332,10 +1328,11 @@ void ChartConverter::OptimizeMouseSpatialLayout(std::vector<MouseNote>& mouseNot
 std::optional<ChartData> ChartConverter::ConvertPhigrosOfficialJson(std::string_view jsonText,
                                                                     float fallbackBpm)
 {
+    const std::string utf8Json = sakura::utils::NormalizeToUtf8(jsonText);
     json root;
     try
     {
-        root = json::parse(StripUtf8Bom(jsonText));
+        root = json::parse(StripUtf8Bom(utf8Json));
     }
     catch (const std::exception& e)
     {
@@ -1509,10 +1506,11 @@ std::optional<ChartData> ChartConverter::ConvertPhiraRpeJson(std::string_view js
                                                              ChartInfo* outMeta,
                                                              std::string* outLevelText)
 {
+    const std::string utf8Json = sakura::utils::NormalizeToUtf8(jsonText);
     json root;
     try
     {
-        root = json::parse(StripUtf8Bom(jsonText));
+        root = json::parse(StripUtf8Bom(utf8Json));
     }
     catch (const std::exception& e)
     {
@@ -1752,10 +1750,11 @@ std::optional<ChartData> ChartConverter::ConvertAnyPhiraJson(std::string_view js
                                                              ChartInfo* outMeta,
                                                              std::string* outLevelText)
 {
+    const std::string utf8Json = sakura::utils::NormalizeToUtf8(jsonText);
     json probe;
     try
     {
-        probe = json::parse(StripUtf8Bom(jsonText));
+        probe = json::parse(StripUtf8Bom(utf8Json));
     }
     catch (...)
     {
@@ -1766,11 +1765,11 @@ std::optional<ChartData> ChartConverter::ConvertAnyPhiraJson(std::string_view js
         return std::nullopt;
 
     if (probe.contains("BPMList") || probe.contains("META"))
-        return ConvertPhiraRpeJson(jsonText, outMeta, outLevelText);
+        return ConvertPhiraRpeJson(utf8Json, outMeta, outLevelText);
 
     if (probe.contains("judgeLineList") || probe.contains("formatVersion"))
     {
-        auto res = ConvertPhigrosOfficialJson(jsonText, fallbackBpm);
+        auto res = ConvertPhigrosOfficialJson(utf8Json, fallbackBpm);
         if (res.has_value() && outMeta != nullptr && !res->timingPoints.empty())
         {
             outMeta->version = 4;
@@ -1842,13 +1841,13 @@ std::string NormalizeRelAssetName(std::string_view raw)
         else
             break;
     }
-    const fs::path p(s);
+    const fs::path p = sakura::utils::Utf8ToPath(s);
     if (p.is_absolute() || p.has_root_name() || s.find(':') != std::string::npos)
-        return p.filename().generic_string();
+        return sakura::utils::PathToGenericUtf8(p.filename());
     for (const auto& part : p)
     {
         if (part == "..")
-            return p.filename().generic_string();
+            return sakura::utils::PathToGenericUtf8(p.filename());
     }
     return s;
 }
@@ -1903,13 +1902,7 @@ bool ReadWholeFileBinary(const fs::path& p, std::string& outBytes, std::uintmax_
     const auto sz = fs::file_size(p, ec);
     if (ec || sz > maxBytes)
         return false;
-    std::ifstream in(p, std::ios::binary);
-    if (!in)
-        return false;
-    outBytes.resize(static_cast<std::size_t>(sz));
-    if (sz > 0 && !in.read(outBytes.data(), static_cast<std::streamsize>(sz)))
-        return false;
-    return true;
+    return sakura::utils::ReadFileBytes(p, outBytes);
 }
 
 } // namespace
@@ -1922,7 +1915,8 @@ std::optional<ChartData> ChartConverter::ConvertOsuBeatmapText(std::string_view 
                                                                ChartInfo* outMeta,
                                                                DifficultyInfo* outDiffInfo)
 {
-    const std::string_view cleanText = StripUtf8Bom(osuText);
+    const std::string utf8Osu = sakura::utils::NormalizeToUtf8(osuText);
+    const std::string_view cleanText = StripUtf8Bom(utf8Osu);
     if (cleanText.empty())
         return std::nullopt;
 
@@ -2450,7 +2444,8 @@ bool ChartConverter::ConvertStepManiaSmText(
     std::vector<std::pair<DifficultyInfo, ChartData>>& outDifficulties)
 {
     outDifficulties.clear();
-    const std::string_view rawNoBom = StripUtf8Bom(smText);
+    const std::string utf8Sm = sakura::utils::NormalizeToUtf8(smText);
+    const std::string_view rawNoBom = StripUtf8Bom(utf8Sm);
     if (rawNoBom.empty())
         return false;
 
@@ -2833,7 +2828,8 @@ ExternalChartFormat ClassifyJsonFileFormat(const fs::path& jsonPath)
         return ExternalChartFormat::Unknown;
     try
     {
-        const json j = json::parse(StripUtf8Bom(raw));
+        const std::string utf8 = sakura::utils::NormalizeToUtf8(raw);
+        const json j = json::parse(StripUtf8Bom(utf8));
         if (!j.is_object())
             return ExternalChartFormat::Unknown;
         if (j.contains("BPMList") || j.contains("META") || j.contains("judgeLineList") || j.contains("formatVersion"))
@@ -2850,10 +2846,11 @@ ExternalChartFormat ClassifyJsonFileFormat(const fs::path& jsonPath)
 ExternalChartFormat InspectDirectoryFormat(const fs::path& dirPath)
 {
     std::error_code ec;
-    if (fs::is_regular_file(dirPath / "info.json", ec) && !ec)
+    const fs::path topInfoJson = dirPath / sakura::utils::Utf8ToPath("info.json");
+    if (fs::is_regular_file(topInfoJson, ec) && !ec)
     {
         ChartLoader loader;
-        if (loader.LoadChartInfo((dirPath / "info.json").string()).has_value())
+        if (loader.LoadChartInfo(sakura::utils::PathToGenericUtf8(topInfoJson)).has_value())
             return ExternalChartFormat::SakuraNative;
     }
 
@@ -2870,7 +2867,7 @@ ExternalChartFormat InspectDirectoryFormat(const fs::path& dirPath)
             it.disable_recursion_pending();
         if (it->is_regular_file(ec) && !ec)
         {
-            const std::string fnameLower = ToLowerAscii(PathToUtf8(it->path().filename()));
+            const std::string fnameLower = ToLowerAscii(sakura::utils::PathToUtf8(it->path().filename()));
             const std::string extLower   = PathExtLower(it->path());
             if (fnameLower == "info.yml" || fnameLower == "info.yaml" ||
                 fnameLower == "info.txt" || fnameLower == "info.csv")
@@ -2880,7 +2877,7 @@ ExternalChartFormat InspectDirectoryFormat(const fs::path& dirPath)
             else if (fnameLower == "info.json")
             {
                 ChartLoader loader;
-                if (loader.LoadChartInfo(it->path().string()).has_value())
+                if (loader.LoadChartInfo(sakura::utils::PathToGenericUtf8(it->path())).has_value())
                     sawSakura = true;
             }
             else if (extLower == ".osu")
@@ -2933,6 +2930,7 @@ ExternalChartFormat PeekZipFormat(const fs::path& zipPath)
             ++pos;
             continue;
         }
+        const std::uint16_t lFlags   = static_cast<std::uint16_t>(p[6]) | (static_cast<std::uint16_t>(p[7]) << 8U);
         const std::uint16_t nameLen  = static_cast<std::uint16_t>(p[26]) | (static_cast<std::uint16_t>(p[27]) << 8U);
         const std::uint16_t extraLen = static_cast<std::uint16_t>(p[28]) | (static_cast<std::uint16_t>(p[29]) << 8U);
         const std::uint32_t compSz   = static_cast<std::uint32_t>(p[18]) |
@@ -2941,10 +2939,12 @@ ExternalChartFormat PeekZipFormat(const fs::path& zipPath)
                                        (static_cast<std::uint32_t>(p[21]) << 24U);
         if (pos + 30 + nameLen > bytes.size())
             break;
-        const std::string entryLower = ToLowerAscii(std::string_view(bytes.data() + pos + 30, nameLen));
-        const fs::path ep(entryLower);
-        const std::string base = ep.filename().generic_string();
-        const std::string ext  = ep.extension().generic_string();
+        std::string normEntry = sakura::utils::NormalizeZipEntryName(
+            std::string_view(bytes.data() + pos + 30, nameLen), lFlags);
+        std::replace(normEntry.begin(), normEntry.end(), '\\', '/');
+        const fs::path ep      = sakura::utils::Utf8ToPath(normEntry);
+        const std::string base = ToLowerAscii(sakura::utils::PathToUtf8(ep.filename()));
+        const std::string ext  = ToLowerAscii(sakura::utils::PathToUtf8(ep.extension()));
         if (base == "info.json")                                                 hasInfoJson  = true;
         if (base == "info.yml" || base == "info.yaml" || base == "info.txt" || base == "info.csv") hasPhiraMeta = true;
         if (ext == ".osu")                                                       hasOsu       = true;
@@ -2979,8 +2979,9 @@ void ParsePhiraInfoYml(std::string_view text, std::vector<PhiraPackageEntry>& ou
 {
     PhiraPackageEntry entry;
     bool anyField = false;
+    const std::string utf8Text = sakura::utils::NormalizeToUtf8(text);
 
-    for (std::string_view rawLine : SplitLinesSv(StripUtf8Bom(text)))
+    for (std::string_view rawLine : SplitLinesSv(StripUtf8Bom(utf8Text)))
     {
         std::string line = TrimSv(rawLine);
         if (line.empty() || line.front() == '#')
@@ -3040,8 +3041,9 @@ void ParsePhiraInfoTxt(std::string_view text, std::vector<PhiraPackageEntry>& ou
 {
     PhiraPackageEntry cur;
     bool hasCur = false;
+    const std::string utf8Text = sakura::utils::NormalizeToUtf8(text);
 
-    for (std::string_view rawLine : SplitLinesSv(StripUtf8Bom(text)))
+    for (std::string_view rawLine : SplitLinesSv(StripUtf8Bom(utf8Text)))
     {
         const std::string line = TrimSv(rawLine);
         if (line.empty())
@@ -3119,7 +3121,8 @@ std::vector<std::string> ParseCsvRow(std::string_view line)
 
 void ParsePhiraInfoCsv(std::string_view text, std::vector<PhiraPackageEntry>& outEntries)
 {
-    const auto lines = SplitLinesSv(StripUtf8Bom(text));
+    const std::string utf8Text = sakura::utils::NormalizeToUtf8(text);
+    const auto lines = SplitLinesSv(StripUtf8Bom(utf8Text));
     int colChart = 0, colMusic = 1, colImage = 2, colName = 6, colLevel = 7, colArtist = -1, colCharter = 9;
     bool parsedHeader = false;
 
@@ -3209,19 +3212,20 @@ std::optional<fs::path> FindAssetFile(const fs::path& workDir,
     std::error_code ec;
     if (!preferredRel.empty())
     {
-        const std::string norm = NormalizeRelAssetName(preferredRel);
-        const fs::path direct  = workDir / fs::path(norm);
+        const std::string norm    = NormalizeRelAssetName(preferredRel);
+        const fs::path    relPath = sakura::utils::Utf8ToPath(norm);
+        const fs::path    direct  = workDir / relPath;
         if (fs::is_regular_file(direct, ec) && !ec)
             return direct;
 
-        const std::string wantNameLower = ToLowerAscii(fs::path(norm).filename().generic_string());
+        const std::string wantNameLower = ToLowerAscii(sakura::utils::PathToUtf8(relPath.filename()));
         fs::recursive_directory_iterator it(workDir, fs::directory_options::skip_permission_denied, ec), end;
         while (it != end && !ec)
         {
             if (it.depth() > 3) it.disable_recursion_pending();
             if (it->is_regular_file(ec) && !ec)
             {
-                if (ToLowerAscii(PathToUtf8(it->path().filename())) == wantNameLower)
+                if (ToLowerAscii(sakura::utils::PathToUtf8(it->path().filename())) == wantNameLower)
                     return it->path();
             }
             it.increment(ec);
@@ -3266,9 +3270,9 @@ std::string CopyAssetIntoOutDir(const std::optional<fs::path>& srcFile,
 
     std::error_code ec;
     const std::string ext      = PathExtLower(*srcFile);
-    const std::string safeStem = MakeSafeSlug(PathToUtf8(srcFile->stem()), fallbackBaseName);
+    const std::string safeStem = MakeSafeSlug(sakura::utils::PathToUtf8(srcFile->stem()), fallbackBaseName);
     const std::string destName = safeStem + (ext.empty() ? std::string("") : ext);
-    const fs::path    destPath = outDir / destName;
+    const fs::path    destPath = outDir / sakura::utils::Utf8ToPath(destName);
     fs::create_directories(outDir, ec);
     fs::copy_file(*srcFile, destPath, fs::copy_options::overwrite_existing, ec);
     if (ec)
@@ -3295,7 +3299,7 @@ ExternalChartFormat ChartConverter::DetectFormat(const std::filesystem::path& so
     {
         if (fs::is_regular_file(sourcePath, ec) && !ec)
             return ClassifyJsonFileFormat(sourcePath);
-        if (ToLowerAscii(PathToUtf8(sourcePath.filename())) == "info.json")
+        if (ToLowerAscii(sakura::utils::PathToUtf8(sourcePath.filename())) == "info.json")
             return ExternalChartFormat::SakuraNative;
         return ExternalChartFormat::Unknown;
     }
@@ -3334,10 +3338,10 @@ ConversionResult ChartConverter::ImportExternalPackage(const std::filesystem::pa
     const auto nowTicks = static_cast<unsigned long long>(
         std::chrono::steady_clock::now().time_since_epoch().count());
     const std::string stagingTag = sakura::utils::ComputeSha256Hex(
-        PathToUtf8(sourcePath) + "_" + std::to_string(nowTicks)).substr(0, 12);
-    const fs::path stagingRoot = destChartsRoot / (".sakura_import_staging_" + stagingTag);
-    const fs::path extractDir  = stagingRoot / "unpacked";
-    const fs::path outBuildDir = stagingRoot / "built";
+        sakura::utils::PathToGenericUtf8(sourcePath) + "_" + std::to_string(nowTicks)).substr(0, 12);
+    const fs::path stagingRoot = destChartsRoot / sakura::utils::Utf8ToPath(".sakura_import_staging_" + stagingTag);
+    const fs::path extractDir  = stagingRoot / sakura::utils::Utf8ToPath("unpacked");
+    const fs::path outBuildDir = stagingRoot / sakura::utils::Utf8ToPath("built");
 
     struct StagingGuard
     {
@@ -3424,9 +3428,10 @@ ConversionResult ChartConverter::ImportExternalPackage(const std::filesystem::pa
         bool gotMeta = false;
         for (const auto& osuPath : osuFiles)
         {
-            std::string osuText;
-            if (!ReadWholeFileBinary(osuPath, osuText))
+            std::string rawOsuBytes;
+            if (!ReadWholeFileBinary(osuPath, rawOsuBytes))
                 continue;
+            const std::string osuText = sakura::utils::NormalizeToUtf8(rawOsuBytes);
             ChartInfo      curMeta;
             DifficultyInfo curDiff;
             auto dataOpt = ConvertOsuBeatmapText(osuText, &curMeta, &curDiff);
@@ -3473,9 +3478,10 @@ ConversionResult ChartConverter::ImportExternalPackage(const std::filesystem::pa
 
         for (const auto& smPath : smFiles)
         {
-            std::string smText;
-            if (!ReadWholeFileBinary(smPath, smText))
+            std::string rawSmBytes;
+            if (!ReadWholeFileBinary(smPath, rawSmBytes))
                 continue;
+            const std::string smText = sakura::utils::NormalizeToUtf8(rawSmBytes);
             ChartInfo curMeta;
             std::vector<std::pair<DifficultyInfo, ChartData>> curDiffs;
             if (!ConvertStepManiaSmText(smText, curMeta, curDiffs))
@@ -3497,19 +3503,22 @@ ConversionResult ChartConverter::ImportExternalPackage(const std::filesystem::pa
         {
             for (const char* ymlName : { "info.yml", "info.yaml" })
             {
-                std::string txt;
-                if (fs::is_regular_file(workDir / ymlName, ec) && !ec && ReadWholeFileBinary(workDir / ymlName, txt))
-                    ParsePhiraInfoYml(txt, pkgEntries);
+                std::string rawBytes;
+                const fs::path ymlPath = workDir / sakura::utils::Utf8ToPath(ymlName);
+                if (fs::is_regular_file(ymlPath, ec) && !ec && ReadWholeFileBinary(ymlPath, rawBytes))
+                    ParsePhiraInfoYml(sakura::utils::NormalizeToUtf8(rawBytes), pkgEntries);
             }
             {
-                std::string txt;
-                if (fs::is_regular_file(workDir / "info.txt", ec) && !ec && ReadWholeFileBinary(workDir / "info.txt", txt))
-                    ParsePhiraInfoTxt(txt, pkgEntries);
+                std::string rawBytes;
+                const fs::path txtPath = workDir / sakura::utils::Utf8ToPath("info.txt");
+                if (fs::is_regular_file(txtPath, ec) && !ec && ReadWholeFileBinary(txtPath, rawBytes))
+                    ParsePhiraInfoTxt(sakura::utils::NormalizeToUtf8(rawBytes), pkgEntries);
             }
             {
-                std::string txt;
-                if (fs::is_regular_file(workDir / "info.csv", ec) && !ec && ReadWholeFileBinary(workDir / "info.csv", txt))
-                    ParsePhiraInfoCsv(txt, pkgEntries);
+                std::string rawBytes;
+                const fs::path csvPath = workDir / sakura::utils::Utf8ToPath("info.csv");
+                if (fs::is_regular_file(csvPath, ec) && !ec && ReadWholeFileBinary(csvPath, rawBytes))
+                    ParsePhiraInfoCsv(sakura::utils::NormalizeToUtf8(rawBytes), pkgEntries);
             }
         }
 
@@ -3526,7 +3535,7 @@ ConversionResult ChartConverter::ImportExternalPackage(const std::filesystem::pa
                 if (it.depth() > 3) it.disable_recursion_pending();
                 if (it->is_regular_file(ec) && !ec && PathExtLower(it->path()) == ".json")
                 {
-                    const std::string fnameLower = ToLowerAscii(PathToUtf8(it->path().filename()));
+                    const std::string fnameLower = ToLowerAscii(sakura::utils::PathToUtf8(it->path().filename()));
                     if (fnameLower != "info.json")
                         jsonFiles.push_back(it->path());
                 }
@@ -3537,9 +3546,10 @@ ConversionResult ChartConverter::ImportExternalPackage(const std::filesystem::pa
 
         for (const auto& jPath : jsonFiles)
         {
-            std::string jsonText;
-            if (!ReadWholeFileBinary(jPath, jsonText))
+            std::string rawJsonBytes;
+            if (!ReadWholeFileBinary(jPath, rawJsonBytes))
                 continue;
+            const std::string jsonText = sakura::utils::NormalizeToUtf8(rawJsonBytes);
 
             ChartInfo   rpeMeta;
             std::string rpeLevelText;
@@ -3548,12 +3558,12 @@ ConversionResult ChartConverter::ImportExternalPackage(const std::filesystem::pa
                 continue;
 
             // Match against package metadata entry by chart filename (or fallback to first entry)
-            const std::string jFileLower = ToLowerAscii(PathToUtf8(jPath.filename()));
+            const std::string jFileLower = ToLowerAscii(sakura::utils::PathToUtf8(jPath.filename()));
             const PhiraPackageEntry* matched = nullptr;
             for (const auto& pe : pkgEntries)
             {
                 if (!pe.chartFile.empty() &&
-                    ToLowerAscii(fs::path(pe.chartFile).filename().generic_string()) == jFileLower)
+                    ToLowerAscii(sakura::utils::PathToUtf8(sakura::utils::Utf8ToPath(pe.chartFile).filename())) == jFileLower)
                 {
                     matched = &pe;
                     break;
@@ -3594,7 +3604,7 @@ ConversionResult ChartConverter::ImportExternalPackage(const std::filesystem::pa
 
             const std::string effLevelText = (matched != nullptr && !matched->levelText.empty() &&
                                               (matched->chartFile.empty() ||
-                                               ToLowerAscii(fs::path(matched->chartFile).filename().generic_string()) == jFileLower ||
+                                               ToLowerAscii(sakura::utils::PathToUtf8(sakura::utils::Utf8ToPath(matched->chartFile).filename())) == jFileLower ||
                                                jsonFiles.size() == 1))
                                                  ? matched->levelText
                                                  : rpeLevelText;
@@ -3603,7 +3613,7 @@ ConversionResult ChartConverter::ImportExternalPackage(const std::filesystem::pa
                                           : ParseLevelFromText(effLevelText, 0.0f);
 
             DifficultyInfo di;
-            di.name      = ExtractDiffNameFromLevelText(effLevelText, PathToUtf8(jPath.stem()));
+            di.name      = ExtractDiffNameFromLevelText(effLevelText, sakura::utils::PathToUtf8(jPath.stem()));
             di.level     = EstimateChartLevel(*dataOpt, hintNumeric);
             di.chartFile = MakeSafeSlug(di.name, "in") + ".json";
             PopulateDifficultyCounts(di, *dataOpt);
@@ -3618,7 +3628,7 @@ ConversionResult ChartConverter::ImportExternalPackage(const std::filesystem::pa
     }
 
     // Fill fallback metadata defaults
-    const std::string stemFallback = PathToUtf8(sourcePath.stem());
+    const std::string stemFallback = sakura::utils::PathToUtf8(sourcePath.stem());
     if (chartInfo.title.empty())   chartInfo.title   = !stemFallback.empty() ? stemFallback : "Imported Chart";
     if (chartInfo.artist.empty())  chartInfo.artist  = "Unknown";
     if (chartInfo.charter.empty()) chartInfo.charter = "Unknown";
@@ -3671,7 +3681,7 @@ ConversionResult ChartConverter::ImportExternalPackage(const std::filesystem::pa
         PopulateDifficultyCounts(diffInfo, chartData);
 
         const json chartJson = SerializeChartDataJson(chartData);
-        if (!sakura::utils::AtomicWrite(outBuildDir / fileName, chartJson.dump(2)))
+        if (!sakura::utils::AtomicWrite(outBuildDir / sakura::utils::Utf8ToPath(fileName), chartJson.dump(2)))
         {
             result.error = "写入转换后的难度数据失败: " + fileName;
             return result;
@@ -3713,7 +3723,8 @@ ConversionResult ChartConverter::ImportExternalPackage(const std::filesystem::pa
     }
     infoJson["difficulties"] = std::move(diffsArr);
 
-    if (!sakura::utils::AtomicWrite(outBuildDir / "info.json", infoJson.dump(2)))
+    const fs::path stagedInfoPath = outBuildDir / sakura::utils::Utf8ToPath("info.json");
+    if (!sakura::utils::AtomicWrite(stagedInfoPath, infoJson.dump(2)))
     {
         result.error = "写入 info.json 失败";
         return result;
@@ -3721,7 +3732,7 @@ ConversionResult ChartConverter::ImportExternalPackage(const std::filesystem::pa
 
     // Verify output integrity via ChartLoader before promoting to destChartsRoot/<safeSlug>
     ChartLoader verifier;
-    const auto stagedInfo = verifier.LoadChartInfo((outBuildDir / "info.json").string());
+    const auto stagedInfo = verifier.LoadChartInfo(sakura::utils::PathToGenericUtf8(stagedInfoPath));
     if (!stagedInfo.has_value())
     {
         result.error = "转换生成的 info.json 未通过 ChartLoader 校验";
@@ -3729,7 +3740,8 @@ ConversionResult ChartConverter::ImportExternalPackage(const std::filesystem::pa
     }
     for (const auto& d : stagedInfo->difficulties)
     {
-        const auto stagedData = verifier.LoadChartData((outBuildDir / d.chartFile).string());
+        const auto stagedData = verifier.LoadChartData(
+            sakura::utils::PathToGenericUtf8(outBuildDir / sakura::utils::Utf8ToPath(d.chartFile)));
         if (!stagedData.has_value())
         {
             result.error = "转换生成的谱面数据未通过校验: " + d.chartFile;
@@ -3737,7 +3749,7 @@ ConversionResult ChartConverter::ImportExternalPackage(const std::filesystem::pa
         }
     }
 
-    const fs::path finalDir = destChartsRoot / safeSlug;
+    const fs::path finalDir = destChartsRoot / sakura::utils::Utf8ToPath(safeSlug);
     fs::remove_all(finalDir, ec);
     ec.clear();
     fs::rename(outBuildDir, finalDir, ec);
@@ -3753,7 +3765,8 @@ ConversionResult ChartConverter::ImportExternalPackage(const std::filesystem::pa
         }
     }
 
-    auto finalInfo = verifier.LoadChartInfo((finalDir / "info.json").string());
+    auto finalInfo = verifier.LoadChartInfo(
+        sakura::utils::PathToGenericUtf8(finalDir / sakura::utils::Utf8ToPath("info.json")));
     if (!finalInfo.has_value())
     {
         result.error = "最终谱面目录读取校验失败";

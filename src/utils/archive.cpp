@@ -1,6 +1,8 @@
 #include "utils/archive.h"
+#include "utils/encoding.h"
 #include "utils/file_io.h"
 #include "utils/logger.h"
+#include "utils/utf8_path.h"
 
 #include <algorithm>
 #include <array>
@@ -63,11 +65,12 @@ std::uint32_t ReadU32(const std::uint8_t* p)
 
 bool IsSafeRelativePath(const std::string& rawName)
 {
-    if (rawName.empty() || rawName.find(':') != std::string::npos || rawName[0] == '/' || rawName[0] == '\\')
+    if (rawName.empty() || rawName.find('\0') != std::string::npos ||
+        rawName.find(':') != std::string::npos || rawName[0] == '/' || rawName[0] == '\\')
         return false;
     std::string normalized = rawName;
     std::replace(normalized.begin(), normalized.end(), '\\', '/');
-    const fs::path p(normalized);
+    const fs::path p = sakura::utils::Utf8ToPath(normalized);
     if (p.is_absolute() || p.has_root_name() || p.has_root_directory())
         return false;
     for (const auto& part : p)
@@ -526,8 +529,11 @@ bool CreateZipArchive(const fs::path& sourceDir, const fs::path& archivePath)
 
     for (const auto& filePath : files)
     {
-        const std::string relName = fs::relative(filePath, sourceDir, ec).generic_string();
-        if (ec || !IsSafeRelativePath(relName) || relName.size() > 4096)
+        const fs::path relPath = fs::relative(filePath, sourceDir, ec);
+        if (ec)
+            return false;
+        const std::string relName = sakura::utils::PathToGenericUtf8(relPath);
+        if (!IsSafeRelativePath(relName) || relName.size() > 4096)
             return false;
 
         std::ifstream in(filePath, std::ios::binary);
@@ -864,9 +870,15 @@ bool ExtractZipArchive(const fs::path& archivePath, const fs::path& destDir, std
         if ((hostOs == 3U || hostOs == 19U) && ((extAttr >> 16U) & 0xF000U) == 0xA000U)
             return false;
 
-        if (!rawName.empty() && (rawName.back() == '/' || rawName.back() == '\\'))
+        if ((cdFlags & 0x0001U) != 0)
+            return false;
+
+        std::string normalizedName = sakura::utils::NormalizeZipEntryName(rawName, cdFlags);
+        std::replace(normalizedName.begin(), normalizedName.end(), '\\', '/');
+
+        if (!normalizedName.empty() && normalizedName.back() == '/')
             continue;
-        if ((cdFlags & 0x0001U) != 0 || !IsSafeRelativePath(rawName))
+        if (!IsSafeRelativePath(normalizedName))
             return false;
         if (method != 0 && method != 8)
             return false;
@@ -916,8 +928,7 @@ bool ExtractZipArchive(const fs::path& archivePath, const fs::path& destDir, std
 
         extractedTotal += content.size();
 
-        std::replace(rawName.begin(), rawName.end(), '\\', '/');
-        const fs::path relPath(std::u8string(reinterpret_cast<const char8_t*>(rawName.data()), rawName.size()));
+        const fs::path relPath = sakura::utils::Utf8ToPath(normalizedName);
         const fs::path outPath = destDir / relPath;
         if (outPath.has_parent_path())
             fs::create_directories(outPath.parent_path(), ec);

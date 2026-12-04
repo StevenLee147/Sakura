@@ -91,3 +91,13 @@ INCLUDING ANY GENERAL, SPECIAL, INDIRECT, INCIDENTAL, OR CONSEQUENTIAL
 DAMAGES, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
 FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
 OTHER DEALINGS IN THE FONT SOFTWARE.
+
+
+-----------------------------------------------------------
+SakuraFallback-Regular.ttf Attribution Notice
+-----------------------------------------------------------
+
+Copyright (c) 2026 Sakura Rhythm Project Contributors, with no Reserved Font Names.
+
+Font Software: SakuraFallback-Regular.ttf (deterministically built via scripts/build_fallback_font.py)
+This Font Software is licensed under the SIL Open Font License, Version 1.1, as set forth above.

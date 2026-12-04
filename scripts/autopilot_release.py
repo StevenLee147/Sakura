@@ -49,6 +49,16 @@ ROADMAP_RELEASES = [
     {"tag": "v3.6.0", "channel": "stable", "bump": "minor", "spec": "doc/roadmap/V3_6_GAMEPLAY_MODS_AND_CUSTOM_HUD.md"},
     {"tag": "v3.7.0", "channel": "stable", "bump": "minor", "spec": "doc/roadmap/V3_7_REPLAY_THEATER_AND_ANALYTICS.md"},
     {"tag": "v4.0.0", "channel": "stable", "bump": "major", "spec": "doc/roadmap/V4_0_ATELIER_WAVEFORM_AND_RELEASE.md"},
+    {"tag": "v4.1.0", "channel": "stable", "bump": "minor", "spec": "doc/roadmap/V4_1_ENCODING_UTF8_AND_FONT_FALLBACK.md"},
+    {"tag": "v4.2.0", "channel": "stable", "bump": "minor", "spec": "doc/roadmap/V4_2_LUMINOUS_ICONS_AND_VECTOR_ATLAS.md"},
+    {"tag": "v4.3.0", "channel": "stable", "bump": "minor", "spec": "doc/roadmap/V4_3_NATIVE_4K_UHD_AND_HIDPI_ENGINE.md"},
+    {"tag": "v4.4.0", "channel": "stable", "bump": "minor", "spec": "doc/roadmap/V4_4_UI_REFINEMENT_EDITOR_AND_SETTINGS.md"},
+    {"tag": "v4.5.0", "channel": "stable", "bump": "minor", "spec": "doc/roadmap/V4_5_UI_REFINEMENT_SELECT_AND_ONLINE_HUB.md"},
+    {"tag": "v4.6.0", "channel": "stable", "bump": "minor", "spec": "doc/roadmap/V4_6_UX_NAVIGATION_TOOLTIPS_AND_PALETTE.md"},
+    {"tag": "v4.7.0", "channel": "stable", "bump": "minor", "spec": "doc/roadmap/V4_7_STAGE_4K_VFX_AND_TRANSITIONS.md"},
+    {"tag": "v4.8.0", "channel": "stable", "bump": "minor", "spec": "doc/roadmap/V4_8_ATELIER_TEMPO_AI_AND_IMPORTER_PRO.md"},
+    {"tag": "v4.9.0", "channel": "stable", "bump": "minor", "spec": "doc/roadmap/V4_9_VISUAL_QA_GATE_AND_4K_PERFORMANCE.md"},
+    {"tag": "v5.0.0", "channel": "stable", "bump": "major", "spec": "doc/roadmap/V5_0_ULTIMATE_4K_POLISH_AND_RELEASE.md"},
 ]
 
 

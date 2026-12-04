@@ -6,6 +6,7 @@
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 // 前向声明 miniaudio decoder（避免在头文件中包含大型单文件库）
 struct ma_decoder;
@@ -78,6 +79,10 @@ public:
     FontHandle GetBoldFontHandle()    const { return m_boldFontHandle != INVALID_HANDLE ? m_boldFontHandle : m_defaultFontHandle; }
     TTF_Font*  GetBoldFont()          const { return GetFont(GetBoldFontHandle()); }
 
+    // 多语种与几何符号回退字体链（v4.1.0）
+    const std::vector<FontHandle>& GetFallbackFontHandles() const { return m_fallbackFontHandles; }
+    bool HasGlyphInChain(FontHandle fontHandle, uint32_t codepoint) const;
+
 private:
     bool m_ttfInitialized = false;
     ResourceManager() = default;
@@ -116,6 +121,7 @@ private:
     uint32_t   m_nextHandle        = INVALID_HANDLE;
     FontHandle m_defaultFontHandle = INVALID_HANDLE;
     FontHandle m_boldFontHandle    = INVALID_HANDLE;
+    std::vector<FontHandle> m_fallbackFontHandles;
 };
 
 } // namespace sakura::core

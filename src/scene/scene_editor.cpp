@@ -14,6 +14,7 @@
 #include "ui/toast.h"
 #include "utils/archive.h"
 #include "utils/logger.h"
+#include "utils/utf8_path.h"
 
 #include <SDL3/SDL.h>
 #include <memory>
@@ -77,13 +78,13 @@ void SceneEditor::OnEnter()
     if(!m_initFolderPath.empty()) {
         try {
             namespace fs=std::filesystem;
-            const auto source=fs::weakly_canonical(m_initFolderPath);
-            const auto builtin=fs::weakly_canonical("resources/charts");
+            const auto source=fs::weakly_canonical(sakura::utils::Utf8ToPath(m_initFolderPath));
+            const auto builtin=fs::weakly_canonical(sakura::utils::Utf8ToPath("resources/charts"));
             const auto relative=source.lexically_relative(builtin);
             if(!relative.empty() && *relative.begin()!="..") {
-                const auto target=fs::path(sakura::core::Paths::User("charts"))/source.filename();
+                const auto target=sakura::utils::Utf8ToPath(sakura::core::Paths::User("charts"))/source.filename();
                 if(!fs::exists(target)) {fs::create_directories(target);fs::copy(source,target,fs::copy_options::recursive);}
-                m_initFolderPath=target.string();
+                m_initFolderPath=sakura::utils::PathToUtf8(target);
             }
         }catch(const std::exception& e){
             sakura::ui::ToastManager::Instance().Show(std::string("无法创建可编辑副本：")+e.what(),sakura::ui::ToastType::Error);
@@ -575,9 +576,9 @@ void SceneEditor::DoExportSakura()
     std::string safeId = info.id.empty() ? "chart" : info.id;
     for (char& c : safeId)
         if (!(std::isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '_')) c = '_';
-    const auto outPath = std::filesystem::path(sakura::core::Paths::User("exports")) / (safeId + ".sakura");
-    if (sakura::utils::CreateZipArchive(m_core.GetFolderPath(), outPath))
-        sakura::ui::ToastManager::Instance().Show("已通过体检并导出：" + outPath.filename().string(), sakura::ui::ToastType::Success, 4.5f);
+    const auto outPath = sakura::utils::Utf8ToPath(sakura::core::Paths::User("exports")) / sakura::utils::Utf8ToPath(safeId + ".sakura");
+    if (sakura::utils::CreateZipArchive(sakura::utils::Utf8ToPath(m_core.GetFolderPath()), outPath))
+        sakura::ui::ToastManager::Instance().Show("已通过体检并导出：" + sakura::utils::PathToUtf8(outPath.filename()), sakura::ui::ToastType::Success, 4.5f);
     else
         sakura::ui::ToastManager::Instance().Show(".sakura 谱面包导出失败", sakura::ui::ToastType::Error);
 }
@@ -623,8 +624,8 @@ void SceneEditor::DoPublishMarket()
     std::string safeId = info.id.empty() ? "chart" : info.id;
     for (char& c : safeId)
         if (!(std::isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '_')) c = '_';
-    const auto outPath = std::filesystem::path(sakura::core::Paths::User("exports")) / (safeId + ".sakura");
-    if (!sakura::utils::CreateZipArchive(m_core.GetFolderPath(), outPath))
+    const auto outPath = sakura::utils::Utf8ToPath(sakura::core::Paths::User("exports")) / sakura::utils::Utf8ToPath(safeId + ".sakura");
+    if (!sakura::utils::CreateZipArchive(sakura::utils::Utf8ToPath(m_core.GetFolderPath()), outPath))
     {
         sakura::ui::ToastManager::Instance().Show("打包 .sakura 失败，无法上传", sakura::ui::ToastType::Error);
         return;
@@ -635,7 +636,7 @@ void SceneEditor::DoPublishMarket()
     sakura::ui::ToastManager::Instance().Show("正在打包并上传谱面至在线市场...", sakura::ui::ToastType::Info, 2.5f);
 
     auto alive = m_alive;
-    api.PublishChartPackageAsync(outPath.string(), info.source, [this, alive](sakura::net::MarketPublishResult res)
+    api.PublishChartPackageAsync(sakura::utils::PathToUtf8(outPath), info.source, [this, alive](sakura::net::MarketPublishResult res)
     {
         if (!*alive) return;
         m_publishing = false;
@@ -851,8 +852,8 @@ void SceneEditor::OnUpdate(float dt)
     if(m_recoveryTimer>=45){
         m_recoveryTimer=0;
         if(m_core.IsDirty()&&!m_core.GetChartInfo().folderPath.empty()){
-            const auto path=std::filesystem::path(m_core.GetChartInfo().folderPath)/("recovery_"+m_core.GetDiffFile());
-            if(!m_core.SaveChartTo(path.string(),false))sakura::ui::ToastManager::Instance().Show("恢复副本写入失败，请及时保存",sakura::ui::ToastType::Warning);
+            const auto path=sakura::utils::Utf8ToPath(m_core.GetChartInfo().folderPath)/sakura::utils::Utf8ToPath("recovery_"+m_core.GetDiffFile());
+            if(!m_core.SaveChartTo(sakura::utils::PathToUtf8(path),false))sakura::ui::ToastManager::Instance().Show("恢复副本写入失败，请及时保存",sakura::ui::ToastType::Warning);
         }
     }
     // 预览模式下只更新预览

@@ -3,7 +3,9 @@
 #include "scene_chart_wizard.h"
 #include "core/paths.h"
 #include "game/chart_converter.h"
+#include "utils/encoding.h"
 #include "utils/file_io.h"
+#include "utils/utf8_path.h"
 #include "scene_menu.h"
 #include "scene_editor.h"
 #include "core/resource_manager.h"
@@ -448,19 +450,20 @@ bool SceneChartWizard::ValidateAndCreate()
         outFolder = sakura::core::Paths::User("charts/" + Slugify(title));
     }
 
-    if(fs::exists(fs::path(outFolder)/"info.json")){ShowError("该目录已有谱面，请选择一个新目录");return false;}
+    const fs::path outFolderPath = sakura::utils::Utf8ToPath(outFolder);
+    if(fs::exists(outFolderPath/"info.json")){ShowError("该目录已有谱面，请选择一个新目录");return false;}
     if(musicSource.empty()){ShowError("请选择音乐文件");FocusField(FIELD_MUSIC_SRC);return false;}
     // 生成难度文件名
     std::string diffFile = Slugify(diffName) + ".json";
 
-    const fs::path staging=outFolder+".creating-"+std::to_string(SDL_GetTicksNS());
+    const fs::path staging=sakura::utils::Utf8ToPath(outFolder+".creating-"+std::to_string(SDL_GetTicksNS()));
     try{
-        if(fs::exists(outFolder)&&!fs::is_empty(outFolder)){ShowError("请选择空目录，避免覆盖已有文件");return false;}
-        if(!CreateChartFiles(staging.string(),title,artist,bpm,offsetMs,diffName,musicSource,coverSource,backgroundSource)){
+        if(fs::exists(outFolderPath)&&!fs::is_empty(outFolderPath)){ShowError("请选择空目录，避免覆盖已有文件");return false;}
+        if(!CreateChartFiles(sakura::utils::PathToUtf8(staging),title,artist,bpm,offsetMs,diffName,musicSource,coverSource,backgroundSource)){
             std::error_code cleanup;fs::remove_all(staging,cleanup);return false;
         }
-        if(fs::exists(outFolder))fs::remove(outFolder); // confirmed empty above
-        fs::rename(staging,outFolder);
+        if(fs::exists(outFolderPath))fs::remove(outFolderPath); // confirmed empty above
+        fs::rename(staging,outFolderPath);
     }catch(const std::exception& e){std::error_code cleanup;fs::remove_all(staging,cleanup);ShowError(std::string("创建失败：")+e.what());return false;}
 
     sakura::ui::ToastManager::Instance().Show(
@@ -485,10 +488,11 @@ bool SceneChartWizard::CreateChartFiles(const std::string& folderPath,
                                         const std::string& coverSourceFile,
                                         const std::string& backgroundSourceFile)
 {
+    const fs::path folderFsPath = sakura::utils::Utf8ToPath(folderPath);
     try
     {
         // 创建目录
-        fs::create_directories(folderPath);
+        fs::create_directories(folderFsPath);
         LOG_INFO("[SceneChartWizard] 创建目录: {}", folderPath);
     }
     catch (const fs::filesystem_error& e)
@@ -542,14 +546,14 @@ bool SceneChartWizard::CreateChartFiles(const std::string& folderPath,
         diff["mouse_note_count"] = 0;
         info["difficulties"]     = json::array({ diff });
 
-        std::string infoPath = folderPath + "/info.json";
+        const fs::path infoPath = folderFsPath / "info.json";
         if (!sakura::utils::AtomicWrite(infoPath,info.dump(2)))
         {
             ShowError("无法写入 info.json");
             return false;
         }
 
-        LOG_INFO("[SceneChartWizard] 写入 info.json: {}", infoPath);
+        LOG_INFO("[SceneChartWizard] 写入 info.json: {}", sakura::utils::PathToUtf8(infoPath));
     }
 
     // ── 写空难度文件 ──────────────────────────────────────────────────────────
@@ -567,14 +571,14 @@ bool SceneChartWizard::CreateChartFiles(const std::string& folderPath,
         chart["keyboard_notes"]  = json::array();
         chart["mouse_notes"]     = json::array();
 
-        std::string chartPath = folderPath + "/" + diffFile;
+        const fs::path chartPath = folderFsPath / sakura::utils::Utf8ToPath(diffFile);
         if (!sakura::utils::AtomicWrite(chartPath,chart.dump(2)))
         {
             ShowError("无法写入难度文件: " + diffFile);
             return false;
         }
 
-        LOG_INFO("[SceneChartWizard] 写入难度文件: {}", chartPath);
+        LOG_INFO("[SceneChartWizard] 写入难度文件: {}", sakura::utils::PathToUtf8(chartPath));
     }
 
     return true;
@@ -614,15 +618,14 @@ bool SceneChartWizard::CopyResourceToChartFolder(const std::string& sourcePath,
         outFileName = standardBaseName + normalizeExtension("", defaultExtension);
     if (sourcePath.empty()) {outFileName.clear();return true;}
 
-    const auto* sourceUtf8 = reinterpret_cast<const char8_t*>(sourcePath.c_str());
-    fs::path source = fs::path(std::u8string(sourceUtf8, sourceUtf8 + sourcePath.size()));
+    fs::path source = sakura::utils::Utf8ToPath(sourcePath);
     if (!fs::exists(source) || !fs::is_regular_file(source))
     {
         ShowError(resourceLabel + "不存在或不可读");
         return false;
     }
 
-    std::string ext = normalizeExtension(source.extension().string(), defaultExtension);
+    std::string ext = normalizeExtension(sakura::utils::PathToUtf8(source.extension()), defaultExtension);
     if (!allowedExtensions.empty())
     {
         bool matched = std::any_of(allowedExtensions.begin(), allowedExtensions.end(),
@@ -640,20 +643,23 @@ bool SceneChartWizard::CopyResourceToChartFolder(const std::string& sourcePath,
         outFileName = standardBaseName + ext;
     // convertToPng 情况下 outFileName 已在前面设置为 standardBaseName + ".png"
 
-    fs::path target = fs::path(folderPath) / outFileName;
+    const fs::path folderFs = sakura::utils::Utf8ToPath(folderPath);
+    fs::path target = folderFs / sakura::utils::Utf8ToPath(outFileName);
     try
     {
         if (convertToPng)
         {
             // 通过 SDL_image 加载再保存，去除所有特殊元数据，确保与 SDL_Renderer 兼容
-            SDL_Surface* surface = IMG_Load(source.string().c_str());
+            const std::string sourceUtf8Path = sakura::utils::PathToUtf8(source);
+            const std::string targetUtf8Path = sakura::utils::PathToUtf8(target);
+            SDL_Surface* surface = IMG_Load(sourceUtf8Path.c_str());
             if (surface)
             {
-                bool saved = IMG_SavePNG(surface, target.string().c_str());
+                bool saved = IMG_SavePNG(surface, targetUtf8Path.c_str());
                 SDL_DestroySurface(surface);
                 if (saved)
                 {
-                    LOG_INFO("[SceneChartWizard] 已转换{}为 PNG: {} -> {}", resourceLabel, sourcePath, target.string());
+                    LOG_INFO("[SceneChartWizard] 已转换{}为 PNG: {} -> {}", resourceLabel, sourcePath, targetUtf8Path);
                     return true;
                 }
                 LOG_WARN("[SceneChartWizard] IMG_SavePNG 失败 ({}), 回退到直接复制", SDL_GetError());
@@ -664,14 +670,14 @@ bool SceneChartWizard::CopyResourceToChartFolder(const std::string& sourcePath,
             }
             // 回退：直接复制（保留原扩展名）
             outFileName = standardBaseName + ext;
-            target = fs::path(folderPath) / outFileName;
+            target = folderFs / sakura::utils::Utf8ToPath(outFileName);
         }
 
         if (fs::exists(target) && fs::equivalent(source, target))
             return true;
 
         fs::copy_file(source, target, fs::copy_options::overwrite_existing);
-        LOG_INFO("[SceneChartWizard] 已复制{}: {} -> {}", resourceLabel, sourcePath, target.string());
+        LOG_INFO("[SceneChartWizard] 已复制{}: {} -> {}", resourceLabel, sourcePath, sakura::utils::PathToUtf8(target));
     }
     catch (const fs::filesystem_error& e)
     {
@@ -809,18 +815,17 @@ bool SceneChartWizard::ImportExternalChartFile(const std::string& filePath)
         return false;
     }
 
-    const auto* utf8Ptr = reinterpret_cast<const char8_t*>(filePath.c_str());
-    fs::path sourcePath = fs::path(std::u8string(utf8Ptr, utf8Ptr + filePath.size()));
+    fs::path sourcePath = sakura::utils::Utf8ToPath(filePath);
     std::error_code ec;
-    if (!fs::exists(sourcePath, ec))
+    if (!fs::exists(sourcePath, ec) && !sakura::utils::IsValidUtf8(filePath))
     {
-        fs::path fallbackPath(filePath);
+        fs::path fallbackPath = sakura::utils::Utf8ToPath(sakura::utils::NormalizeToUtf8(filePath));
         if (fs::exists(fallbackPath, ec))
             sourcePath = std::move(fallbackPath);
     }
 
-    const fs::path destChartsRoot = fs::path(sakura::core::Paths::User("charts"));
-    LOG_INFO("[SceneChartWizard] 开始转换外部谱面: {} -> {}", filePath, destChartsRoot.string());
+    const fs::path destChartsRoot = sakura::utils::Utf8ToPath(sakura::core::Paths::User("charts"));
+    LOG_INFO("[SceneChartWizard] 开始转换外部谱面: {} -> {}", filePath, sakura::utils::PathToUtf8(destChartsRoot));
 
     const auto conv = sakura::game::ChartConverter::ImportExternalPackage(sourcePath, destChartsRoot);
     if (!conv.ok || conv.chartInfo.difficulties.empty())

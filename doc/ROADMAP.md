@@ -1,4 +1,4 @@
-﻿# Sakura-樱 开发路线图 v6（全自动持续迭代与发布版：v0.1 → v4.0）
+﻿# Sakura-樱 开发路线图 v7（全自动持续迭代与发布版：v0.1 → v5.0）
 
 > 本路线图面向 **零人工介入（Unattended Autopilot）** 持续迭代与自动发版设计。
 > 任意 Copilot 会话只需读取 [roadmap/AUTOPILOT_PLAYBOOK.md](roadmap/AUTOPILOT_PLAYBOOK.md) 与 `VERSION.json`，即可自动完成「代码实现 → 本地构建/单测/实机冒烟校验 → 打包 → 非交互升版打标 → 推送 `main` 与 Tag → 监控 GitHub Actions 产出 Release → 自动进入下一版本」完整闭环。
@@ -104,6 +104,36 @@ v3.7.0       (回放剧场控制与高阶演奏分析：支持进度跳转与倍
       │
       ▼
 v4.0.0       (4.0 樱华工房声波精编与正式收官：双声道高精波形包络与瞬态对齐辅助 + 批处理制谱增强 + 全链路压测与 4.0 正式版发布)
+      │
+      ▼
+v4.1.0       (全链路乱码根治：跨平台 UTF-8 路径铁律 + 多语种符号回退字体栈消灭 □ 豆腐块 + GBK/Shift-JIS 智能转码引擎)
+      │
+      ▼
+v4.2.0       (流光琉璃图标重塑：1024 超采样多帧 sakura.ico + 专属 .sakura 谱面图标 + 36 枚抗锯齿 UIIcon 全场景替代伪字符)
+      │
+      ▼
+v4.3.0       (原生 4K 超高清引擎：Per-Monitor V2 高 DPI 坐标精准对齐 + 3840×2160 锐利文字/自适应细分 + 4K 视觉资产与生涯名片)
+      │
+      ▼
+v4.4.0       (UI 布局精修一期：UTF-8 智能省略/走马灯 TextFlow + 制谱工坊双层防碰撞工具栏重构 + 设置中心分类图标与渐隐滚动)
+      │
+      ▼
+v4.5.0       (UI 布局精修二期：选歌大厅双行减负与流光英雄按钮 + 谱面市场动效卡 + 竞技场离线引导卡与全场景 21:9/4K 对齐)
+      │
+      ▼
+v4.6.0       (无障碍导航与效率交互：二维空间键盘焦点环 FocusNavigator + 防穿屏悬浮 Tooltip + 全局 Ctrl+K 模糊命令面板)
+      │
+      ▼
+v4.7.0       (4K 演奏舞台视效进化：4K 高细分丝绸滑条与双区连携能量弦 + 判定星芒爆发层次 + 月影转场帷幕与实时皮肤预览窗)
+      │
+      ▼
+v4.8.0       (Atelier 智能辅助与导谱 Pro：零依赖音频 BPM/首拍自动侦测器 TempoDetector + 谱面段落书签轴 + 多包批量导入自愈)
+      │
+      ▼
+v4.9.0       (自动化视觉门禁与 4K 提速：VisualQaInspector 零缺字/零重叠门禁 + 3840×2160 实机冒烟 + HUD 字形图集合批与异步封面缓存)
+      │
+      ▼
+v5.0.0       (5.0 月夜流光·4K 终极收官：全分辨率/高 DPI 矩阵压测 + 双语安装器与 SHA-256 热更终验 + 全文档同步与 5.0 正式版发布)
 ```
 
 | 版本 | 通道 | 阶段主题 | 核心交付物 | 状态 |
@@ -131,6 +161,16 @@ v4.0.0       (4.0 樱华工房声波精编与正式收官：双声道高精波�
 | v3.6.0 | stable | 双区玩法模组与自定义舞台 HUD | `Mirror / Random / Hidden / FadeIn / SuddenDeath / AllPerfectTrial` 模组矩阵、`.skr` Replay v3、四大归一化 HUD 锚点预设、实时早晚 `±ms` 色标与 `S/SS/PB` 目标配速条 | ✅ 已完成 |
 | v3.7.0 | stable | 全息回放剧场与深度结算遥测 v2 | 每 `2000ms` 关键帧秒跳与 `0.25x~2.0x` WSOLA 变速的 `ReplayTheater`、`InputOverlay` 遥测、`PerformanceAnalytics` v2（散点漂移曲线、五轨柱状图、`8×8` 热力图与 `12s` 最弱窗口一键特训） | ✅ 已完成 |
 | v4.0.0 | stable | 樱华制谱工坊 Atelier 4.0 与正式收官 | 6 级 MIP 频谱分色波形引擎 `WaveformCache`、首拍 `Offset` 拖拽校准、双区框选可逆批处理、6 规则可玩性诊断医官 `Playability Doctor`、一键发谱工坊与 `v4.0.0` 双产物正式收官 | ✅ 已完成 |
+| v4.1.0 | stable | 全链路乱码根治与多语种回退字体 | `Utf8ToPath/PathToUtf8` 清零裸 `.string()`、`SakuraFallback` 多符号/日韩繁回退字体栈根除 `□` 豆腐块、`Encoding` 智能转码 `.osz/.pez/.sm` 与 ZIP 文件名、双语安装脚本防乱码 | ✅ 已完成 |
+| v4.2.0 | stable | 流光琉璃图标重塑与矢量 UI 图集 | 1024 超采样多帧 `sakura.ico`（含 16/24px 任务栏锐化）与 `.sakura` 专属关联图标 `sakura_chart.ico`、36 枚 1:1 抗锯齿 `UIIcon` 全面替换全界面伪字符图标 | 📋 待推进 |
+| v4.3.0 | stable | 原生 4K UHD 与 Per-Monitor V2 高 DPI | `PerMonitorV2` 清单与高 DPI 逻辑/物理鼠标坐标精准对齐、4K 整像素文字吸附与自适应圆弧细分、`3840×2160` 无边框/窗口预设、4K 背景/徽章资产与 4K 生涯名片导出 | 📋 待推进 |
+| v4.4.0 | stable | 全场景 UI 精修一期（工坊与设置） | `TextFlow` UTF-8 像素省略与走马灯、`SolveHorizontalToolbar` 双层无重叠编辑器工具栏与检查器重构、`ScrollPanel` 上下渐隐留白与 6 大分类带图标设置中心 | 📋 待推进 |
+| v4.5.0 | stable | 全场景 UI 精修二期（选歌与在线中心） | `SceneSelect` 双行筛选减负与右下流光英雄开始按钮、`SceneArena` 离线引导状态卡与建房面板修复、`SceneMarket` 动效预览卡与全大厅 `21:9 / 4K` 对齐 | 📋 待推进 |
+| v4.6.0 | stable | 全界面键盘导航、Tooltip 与命令面板 | `FocusNavigator` 二维空间焦点环与纯键盘丝滑流、`TooltipManager` 防穿屏磨砂提示浮层、全局 `Ctrl+K` 中英模糊搜索命令面板（秒跳场景/曲目/动作） | 📋 待推进 |
+| v4.7.0 | stable | 4K 演奏舞台视效进化与转场演出 | `StageVfxProfile` 4K 高细分丝绸滑条与双区 `Link` 能量弦线、分层判定星芒与低干扰保护、`SceneManager` 月影帷幕转场及设置/选歌内嵌实时动态皮肤预览窗 | 📋 待推进 |
+| v4.8.0 | stable | Atelier 智能测速与外部批量导谱 Pro | 零依赖音频 `TempoDetector` 自动估算 BPM 与首拍 `Offset`、不破坏回放哈希的谱面段落书签轴、`ChartConverter` 多包批量递归导入与缺失封面自动生成 | 📋 待推进 |
+| v4.9.0 | stable | 自动化视觉/乱码门禁与 4K 渲染提速 | `VisualQaInspector` 零缺字/零非法 UTF-8/零控件重叠门禁、`--smoke-test --verify-4k` (`3840×2160`) 实机校验、HUD `GlyphAtlas` 单次合批与 `CoverCache` 异步缩略图预热 | 📋 待推进 |
+| v5.0.0 | stable | Sakura 5.0 月夜流光·4K 终极版收官 | 六大分辨率与高 DPI 全矩阵压测、双产物安装器图标关联与 `Updater` SHA-256 热更新终验、全仓库五大文档升级至 `v5.0.0` 与线上服同步收官 | 📋 待推进 |
 
 ---
 
@@ -143,7 +183,7 @@ v4.0.0       (4.0 樱华工房声波精编与正式收官：双声道高精波�
 | [roadmap/AUTOPILOT_PLAYBOOK.md](roadmap/AUTOPILOT_PLAYBOOK.md) | 无人值守连续更新+发布+线上服 SSH 自动部署协议与一键续跑 Prompt |
 | [../scripts/autopilot_release.py](../scripts/autopilot_release.py) | 非交互式本地门禁、升版打标、GitHub Release 监控与 `steven-lee.tech` 生产服同步脚本 |
 
-### 分版本实施规范 (v0.8 → v4.0)
+### 分版本实施规范 (v0.8 → v5.0)
 
 | 文件 | 覆盖版本 | 内容 |
 |------|----------|------|
@@ -171,6 +211,16 @@ v4.0.0       (4.0 樱华工房声波精编与正式收官：双声道高精波�
 | [roadmap/V3_6_GAMEPLAY_MODS_AND_CUSTOM_HUD.md](roadmap/V3_6_GAMEPLAY_MODS_AND_CUSTOM_HUD.md) | `v3.6.0` | 多维演奏模组（Mirror/Random/Hidden/Sudden/Hard）、模组倍率计分规则与模块化自定义舞台 HUD |
 | [roadmap/V3_7_REPLAY_THEATER_AND_ANALYTICS.md](roadmap/V3_7_REPLAY_THEATER_AND_ANALYTICS.md) | `v3.7.0` | 全功能进度跳转与倍速回放剧场、双区判定误差热力散点图与乐段稳定性深度分析 |
 | [roadmap/V4_0_ATELIER_WAVEFORM_AND_RELEASE.md](roadmap/V4_0_ATELIER_WAVEFORM_AND_RELEASE.md) | `v4.0.0` | 樱华工房双声道高精波形时轴、瞬态拍点辅助精编、全链路压测与 `v4.0.0` 正式版收官 |
+| [roadmap/V4_1_ENCODING_UTF8_AND_FONT_FALLBACK.md](roadmap/V4_1_ENCODING_UTF8_AND_FONT_FALLBACK.md) | `v4.1.0` | 全链路 UTF-8 路径清零、多语种符号回退字体栈根除 `□` 豆腐块与 GBK/Shift-JIS 智能转码引擎 |
+| [roadmap/V4_2_LUMINOUS_ICONS_AND_VECTOR_ATLAS.md](roadmap/V4_2_LUMINOUS_ICONS_AND_VECTOR_ATLAS.md) | `v4.2.0` | 流光琉璃多尺寸桌面/谱面 `.ico` 图标重制与 36 枚抗锯齿 `UIIcon` 全场景去伪字符图标化 |
+| [roadmap/V4_3_NATIVE_4K_UHD_AND_HIDPI_ENGINE.md](roadmap/V4_3_NATIVE_4K_UHD_AND_HIDPI_ENGINE.md) | `v4.3.0` | 原生 4K UHD (`3840×2160`) 渲染管线、Per-Monitor V2 高 DPI 坐标对齐、4K 视觉资产与 4K 生涯名片 |
+| [roadmap/V4_4_UI_REFINEMENT_EDITOR_AND_SETTINGS.md](roadmap/V4_4_UI_REFINEMENT_EDITOR_AND_SETTINGS.md) | `v4.4.0` | `TextFlow` 省略/走马灯排版、制谱工坊双层零碰撞工具栏重构与设置中心分类图标/渐隐滚动 |
+| [roadmap/V4_5_UI_REFINEMENT_SELECT_AND_ONLINE_HUB.md](roadmap/V4_5_UI_REFINEMENT_SELECT_AND_ONLINE_HUB.md) | `v4.5.0` | 选歌大厅层级减负与流光英雄按钮、谱面市场动效卡与竞技场离线状态引导卡精修 |
+| [roadmap/V4_6_UX_NAVIGATION_TOOLTIPS_AND_PALETTE.md](roadmap/V4_6_UX_NAVIGATION_TOOLTIPS_AND_PALETTE.md) | `v4.6.0` | 二维空间键盘焦点导航器 `FocusNavigator`、防穿屏悬浮 `Tooltip` 与全局 `Ctrl+K` 命令面板 |
+| [roadmap/V4_7_STAGE_4K_VFX_AND_TRANSITIONS.md](roadmap/V4_7_STAGE_4K_VFX_AND_TRANSITIONS.md) | `v4.7.0` | 4K 演奏舞台高清音符/滑条/连携弦线视效、月影转场帷幕与实时动态皮肤预览窗 |
+| [roadmap/V4_8_ATELIER_TEMPO_AI_AND_IMPORTER_PRO.md](roadmap/V4_8_ATELIER_TEMPO_AI_AND_IMPORTER_PRO.md) | `v4.8.0` | 音频智能 BPM/首拍自动侦测器 `TempoDetector`、谱面段落书签轴与多包批量导入器 Pro |
+| [roadmap/V4_9_VISUAL_QA_GATE_AND_4K_PERFORMANCE.md](roadmap/V4_9_VISUAL_QA_GATE_AND_4K_PERFORMANCE.md) | `v4.9.0` | `VisualQaInspector` 自动化乱码/重叠门禁、`3840×2160` 4K 冒烟校验、HUD 字形图集合批与异步封面缓存 |
+| [roadmap/V5_0_ULTIMATE_4K_POLISH_AND_RELEASE.md](roadmap/V5_0_ULTIMATE_4K_POLISH_AND_RELEASE.md) | `v5.0.0` | Sakura 5.0「月夜流光 · 4K 终极版」全分辨率压测、安装热更终验、全文档同步与正式版收官 |
 
 ### 历史归档与参考文档
 
@@ -185,6 +235,6 @@ v4.0.0       (4.0 樱华工房声波精编与正式收官：双声道高精波�
 
 ## 当前状态
 
-- **当前版本：** v4.0.0
+- **当前版本：** v4.1.0
 - **当前交付：** 樱华制谱工坊 **Atelier 4.0**（6 级 MIP 高低频瞬态分色波形缓存 `WaveformCache`、首拍 `Offset` 可视化拖拽校准、双区矩形框选全可逆批处理、6 规则 `Playability Doctor` 可玩性诊断医官与一键 `.sakura` 打包发布/更新在线工坊）、**全息回放剧场 `ReplayTheater`**（`2000ms` 关键帧瞬时拖拽秒跳、`0.25x～2.0x` WSOLA 锁调变速与 `InputOverlay` 遥测浮层）与**深度结算遥测 `PerformanceAnalytics` v2**（全曲 `±150ms` 散点漂移曲线、五轨准度偏移柱状图、`8×8` 鼠标空间热力图、`12s` 滑动窗口最弱段落一键特训）、**双区玩法模组矩阵**（`Mirror / Random / Hidden / FadeIn / SuddenDeath / AllPerfectTrial` + `.skr` Replay v3）与舞台四锚点自定义 HUD / `S·SS·PB` 实时目标配速条、**48kHz 双声道物理建模音效 `sfx-v6`**（含双区立体声像定位、连续滤波滑条循环音与 `-14 dBFS` `LoudnessAnalyzer` 全曲库响度自动均衡）、`ScrollPanel` 裁剪平滑滚动 UI 与「樱华实时看板 (Live Hub)」/ 三标签零重叠选歌台、**谱面市场封面/试听流媒体与 HTTP `Range` 断点续传**（同步赋能 `Updater` v2 游戏内 SHA-256 原子热更新自重启）、**原生 WinHTTP WebSocket 全双工实时竞技场**（含全局顶栏实时 RTT 延迟徽章与 HTTP 无感降级）、**全域漫游凭据保险箱**（`%APPDATA%` 双写、串行会话自愈与服务端 60s 刷新宽限窗）、**21 首纯 Suno OGG 官方原创曲库（Vol.02～Vol.05 共 61 张多难度谱面，最高定数 Master 15.0）**、樱华赛季排位赛与宿命劲敌社交、樱华道场 6 阶段位认定、UTC+8 每日挑战日榜、Phira `.pez` / osu! `.osz` / StepMania `.sm` 智能双区转换器、B30 + R10 **Sakura Rating** `1920×1080` 生涯名片导出及多端幂等云存档同步。
-- **里程碑状态：** `v0.1` 基线至 `v0.8.0-alpha → v4.0.0` 全部 **27 个规划里程碑版本**（含 `v3.1.0 → v4.0.0` 八大核心升级战役）已 **✅ 已完成**，全面达成双区演奏、视听演出、在线竞技、回放遥测与 Atelier 4.0 专业制谱工坊终态闭环。
+- **里程碑状态：** `v0.1` 基线至 `v0.8.0-alpha → v4.0.0` 前序 **27 个里程碑版本** 已 **✅ 已完成**；下一阶段 **`v4.1.0 → v5.0.0` 十大深度升级战役**（全链路乱码根治、流光琉璃图标体系、原生 4K UHD 与高 DPI 引擎、全场景 UI 零重叠重构、无障碍导航与 `Ctrl+K` 面板、4K 舞台视效、智能测速导谱 Pro、自动化视觉门禁与 4K 合批提速、5.0 正式收官）已就绪待 Autopilot 连续自动发布。

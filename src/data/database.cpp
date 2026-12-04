@@ -2,6 +2,7 @@
 
 #include "database.h"
 #include "utils/logger.h"
+#include "utils/utf8_path.h"
 
 #include <sqlite3.h>
 #include <nlohmann/json.hpp>
@@ -227,19 +228,27 @@ bool Database::Initialize(std::string_view dbPath)
 
     m_path = ResolveDatabasePath(dbPath);
 
+    const bool isMemoryDb = (m_path == ":memory:");
+    const std::filesystem::path dbFsPath = isMemoryDb
+        ? std::filesystem::path{}
+        : sakura::utils::Utf8ToPath(m_path);
+
     // 确保父目录存在
-    try
+    if (!isMemoryDb)
     {
-        std::filesystem::path p(m_path);
-        if (p.has_parent_path())
-            std::filesystem::create_directories(p.parent_path());
-    }
-    catch (const std::exception& e)
-    {
-        LOG_WARN("[Database] 创建目录失败: {}", e.what());
+        try
+        {
+            if (dbFsPath.has_parent_path())
+                std::filesystem::create_directories(dbFsPath.parent_path());
+        }
+        catch (const std::exception& e)
+        {
+            LOG_WARN("[Database] 创建目录失败: {}", e.what());
+        }
     }
 
-    int rc = sqlite3_open(m_path.c_str(), &m_db);
+    const std::string openUtf8Path = isMemoryDb ? m_path : sakura::utils::PathToUtf8(dbFsPath);
+    int rc = sqlite3_open(openUtf8Path.c_str(), &m_db);
     if (rc != SQLITE_OK)
     {
         LOG_ERROR("[Database] 无法打开数据库 {}: {}", m_path, sqlite3_errmsg(m_db));
@@ -248,7 +257,7 @@ bool Database::Initialize(std::string_view dbPath)
         return false;
     }
 
-    if (m_path != ":memory:")
+    if (!isMemoryDb)
     {
         sqlite3_stmt* checkStmt = nullptr;
         bool healthy = false;
@@ -268,16 +277,17 @@ bool Database::Initialize(std::string_view dbPath)
             sqlite3_close(m_db);
             m_db = nullptr;
             std::error_code ec;
-            const std::filesystem::path dbFile(m_path);
+            const std::filesystem::path dbFile = sakura::utils::Utf8ToPath(m_path);
             if (std::filesystem::exists(dbFile, ec))
             {
-                std::filesystem::copy_file(dbFile, m_path + ".corrupt.bak",
+                std::filesystem::copy_file(dbFile, sakura::utils::Utf8ToPath(m_path + ".corrupt.bak"),
                     std::filesystem::copy_options::overwrite_existing, ec);
                 std::filesystem::remove(dbFile, ec);
             }
-            std::filesystem::remove(m_path + "-wal", ec);
-            std::filesystem::remove(m_path + "-shm", ec);
-            if (sqlite3_open(m_path.c_str(), &m_db) != SQLITE_OK)
+            std::filesystem::remove(sakura::utils::Utf8ToPath(m_path + "-wal"), ec);
+            std::filesystem::remove(sakura::utils::Utf8ToPath(m_path + "-shm"), ec);
+            const std::string reopenUtf8Path = sakura::utils::PathToUtf8(dbFile);
+            if (sqlite3_open(reopenUtf8Path.c_str(), &m_db) != SQLITE_OK)
             {
                 if (m_db) sqlite3_close(m_db);
                 m_db = nullptr;
@@ -396,8 +406,18 @@ sakura::game::GameResult Database::RowToGameResult(sqlite3_stmt* stmt) const
 bool Database::BackupTo(const std::string& path) const
 {
     if (!m_db) return false;
+    const bool isMemory = (path == ":memory:");
+    const std::filesystem::path destFsPath = isMemory
+        ? std::filesystem::path{}
+        : sakura::utils::Utf8ToPath(path);
+    if (!isMemory && destFsPath.has_parent_path())
+    {
+        std::error_code ec;
+        std::filesystem::create_directories(destFsPath.parent_path(), ec);
+    }
+    const std::string destUtf8 = isMemory ? path : sakura::utils::PathToUtf8(destFsPath);
     sqlite3* destination = nullptr;
-    if (sqlite3_open(path.c_str(), &destination) != SQLITE_OK)
+    if (sqlite3_open(destUtf8.c_str(), &destination) != SQLITE_OK)
     { if (destination) sqlite3_close(destination); return false; }
     auto* backup = sqlite3_backup_init(destination, "main", m_db, "main");
     const bool copied = backup && sqlite3_backup_step(backup, -1) == SQLITE_DONE;
@@ -409,8 +429,16 @@ bool Database::BackupTo(const std::string& path) const
 bool Database::RestoreFrom(const std::string& path)
 {
     if (!m_db) return false;
+    const bool isMemory = (path == ":memory:");
+    const std::filesystem::path srcFsPath = isMemory
+        ? std::filesystem::path{}
+        : sakura::utils::Utf8ToPath(path);
+    std::error_code ec;
+    if (!isMemory && !std::filesystem::exists(srcFsPath, ec))
+        return false;
+    const std::string srcUtf8 = isMemory ? path : sakura::utils::PathToUtf8(srcFsPath);
     sqlite3* source = nullptr;
-    if (sqlite3_open_v2(path.c_str(), &source, SQLITE_OPEN_READONLY, nullptr) != SQLITE_OK)
+    if (sqlite3_open_v2(srcUtf8.c_str(), &source, SQLITE_OPEN_READONLY, nullptr) != SQLITE_OK)
     { if (source) sqlite3_close(source); return false; }
     sqlite3_stmt* check = nullptr;
     bool valid = sqlite3_prepare_v2(source, "PRAGMA quick_check", -1, &check, nullptr) == SQLITE_OK;

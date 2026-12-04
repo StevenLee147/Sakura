@@ -42,6 +42,7 @@ add_executable(SakuraTests
     test_v360_mods_and_hud.cpp
     test_v370_replay_scrub_and_analytics.cpp
     test_v400_atelier_waveform_and_batch.cpp
+    test_v410_encoding_and_font_fallback.cpp
 )
 
 target_compile_definitions(SakuraTests PRIVATE
