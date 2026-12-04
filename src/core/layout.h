@@ -2,10 +2,12 @@
 
 // layout.h — 归一化布局与度量工具
 
+#include "core/config.h"
 #include "renderer.h"
 #include "safe_layout.h"
 
 #include <algorithm>
+#include <cmath>
 #include <vector>
 
 namespace sakura::core
@@ -22,6 +24,12 @@ struct EdgeInsets
 class Layout
 {
 public:
+    static float UiScale()
+    {
+        const float scale = Config::GetInstance().Get<float>(ConfigKeys::kUiScale, 1.0f);
+        return std::isfinite(scale) ? std::clamp(scale, 0.85f, 1.30f) : 1.0f;
+    }
+
     static float ShortSideRatio(const Renderer& renderer)
     {
         const int width  = renderer.GetScreenWidth();
@@ -32,7 +40,7 @@ public:
 
     static float FontSizeFromShortSide(const Renderer& renderer, float normShortSideSize)
     {
-        return normShortSideSize * ShortSideRatio(renderer);
+        return normShortSideSize * ShortSideRatio(renderer) * UiScale();
     }
 
     static NormRect Inset(NormRect rect, EdgeInsets insets)

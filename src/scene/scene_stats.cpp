@@ -13,6 +13,7 @@
 #include "ui/ui_icon.h"
 #include "ui/visual_style.h"
 #include "utils/logger.h"
+#include "utils/utf8_path.h"
 
 #include <SDL3_image/SDL_image.h>
 
@@ -27,6 +28,7 @@
 #include <filesystem>
 #include <iomanip>
 #include <sstream>
+#include <utility>
 
 namespace sakura::scene
 {
@@ -1100,7 +1102,7 @@ bool SceneStats::ExportCareerCardPng(const std::string& outputPath)
         : outputPath;
 
     std::error_code ec;
-    const std::filesystem::path outPath(outFile);
+    const std::filesystem::path outPath = sakura::utils::Utf8ToPath(outFile);
     if (outPath.has_parent_path())
         std::filesystem::create_directories(outPath.parent_path(), ec);
 
@@ -1112,66 +1114,103 @@ bool SceneStats::ExportCareerCardPng(const std::string& outputPath)
     }
 
     sakura::core::Renderer& renderer = *g_activeStatsRenderer;
-    SDL_Renderer* sdlRen = renderer.GetSDLRenderer();
-    if (!sdlRen)
+    SDL_Renderer* sdlRenderer = renderer.GetSDLRenderer();
+    if (!sdlRenderer)
     {
         sakura::ui::ToastManager::Instance().Show("导出失败：渲染器不可用", sakura::ui::ToastType::Error, 3.5f);
         return false;
     }
 
-    constexpr int kCardWidth  = 1920;
-    constexpr int kCardHeight = 1080;
+    const Sint64 maxTex = SDL_GetNumberProperty(
+        SDL_GetRendererProperties(sdlRenderer),
+        SDL_PROP_RENDERER_MAX_TEXTURE_SIZE_NUMBER,
+        4096);
+    auto [cardW, cardH] = (maxTex >= kCareerCardWidth4K)
+        ? std::pair{ kCareerCardWidth4K, kCareerCardHeight4K }
+        : std::pair{ kCareerCardWidthFHD, kCareerCardHeightFHD };
 
-    SDL_Texture* prevTarget = SDL_GetRenderTarget(sdlRen);
-    const bool hadViewport = SDL_RenderViewportSet(sdlRen);
+    const bool hadRendererClip = renderer.HasActiveClipRect();
+    const sakura::core::NormRect prevRendererClip = renderer.GetCurrentClipRect();
+
+    SDL_Texture* prevTarget = SDL_GetRenderTarget(sdlRenderer);
+    const bool hadViewport = SDL_RenderViewportSet(sdlRenderer);
     SDL_Rect prevViewport{};
     if (hadViewport)
-        SDL_GetRenderViewport(sdlRen, &prevViewport);
-    const bool hadClip = SDL_RenderClipEnabled(sdlRen);
+        SDL_GetRenderViewport(sdlRenderer, &prevViewport);
+    const bool hadClip = SDL_RenderClipEnabled(sdlRenderer);
     SDL_Rect prevClip{};
     if (hadClip)
-        SDL_GetRenderClipRect(sdlRen, &prevClip);
+        SDL_GetRenderClipRect(sdlRenderer, &prevClip);
 
     SDL_Texture* targetTex = SDL_CreateTexture(
-        sdlRen, SDL_PIXELFORMAT_RGBA8888, SDL_TEXTUREACCESS_TARGET, kCardWidth, kCardHeight);
+        sdlRenderer, SDL_PIXELFORMAT_RGBA8888, SDL_TEXTUREACCESS_TARGET, cardW, cardH);
+    if (!targetTex && cardW > kCareerCardWidthFHD)
+    {
+        LOG_WARN("[SceneStats] SDL_CreateTexture {}x{} failed ({}), falling back to {}x{}",
+                 cardW, cardH, SDL_GetError(), kCareerCardWidthFHD, kCareerCardHeightFHD);
+        cardW = kCareerCardWidthFHD;
+        cardH = kCareerCardHeightFHD;
+        targetTex = SDL_CreateTexture(
+            sdlRenderer, SDL_PIXELFORMAT_RGBA8888, SDL_TEXTUREACCESS_TARGET, cardW, cardH);
+    }
     if (!targetTex)
     {
-        LOG_ERROR("[SceneStats] SDL_CreateTexture 1920x1080 failed: {}", SDL_GetError());
+        LOG_ERROR("[SceneStats] SDL_CreateTexture {}x{} failed: {}", cardW, cardH, SDL_GetError());
         sakura::ui::ToastManager::Instance().Show("导出失败：无法创建离线画布", sakura::ui::ToastType::Error, 3.5f);
         return false;
     }
     SDL_SetTextureBlendMode(targetTex, SDL_BLENDMODE_BLEND);
 
-    if (!SDL_SetRenderTarget(sdlRen, targetTex))
+    if (!SDL_SetRenderTarget(sdlRenderer, targetTex) && cardW > kCareerCardWidthFHD)
+    {
+        LOG_WARN("[SceneStats] SDL_SetRenderTarget {}x{} failed ({}), falling back to {}x{}",
+                 cardW, cardH, SDL_GetError(), kCareerCardWidthFHD, kCareerCardHeightFHD);
+        SDL_DestroyTexture(targetTex);
+        cardW = kCareerCardWidthFHD;
+        cardH = kCareerCardHeightFHD;
+        targetTex = SDL_CreateTexture(
+            sdlRenderer, SDL_PIXELFORMAT_RGBA8888, SDL_TEXTUREACCESS_TARGET, cardW, cardH);
+        if (targetTex)
+            SDL_SetTextureBlendMode(targetTex, SDL_BLENDMODE_BLEND);
+    }
+
+    if (!targetTex || !SDL_SetRenderTarget(sdlRenderer, targetTex))
     {
         LOG_ERROR("[SceneStats] SDL_SetRenderTarget failed: {}", SDL_GetError());
-        SDL_DestroyTexture(targetTex);
+        if (targetTex)
+            SDL_DestroyTexture(targetTex);
+        SDL_SetRenderTarget(sdlRenderer, prevTarget);
+        renderer.BeginFrame();
         sakura::ui::ToastManager::Instance().Show("导出失败：无法切换渲染目标", sakura::ui::ToastType::Error, 3.5f);
         return false;
     }
 
-    SDL_SetRenderViewport(sdlRen, nullptr);
-    SDL_SetRenderClipRect(sdlRen, nullptr);
+    SDL_SetRenderViewport(sdlRenderer, nullptr);
+    SDL_SetRenderClipRect(sdlRenderer, nullptr);
     renderer.BeginFrame();
     renderer.Clear({ 10, 14, 26, 255 });
+    SDL_SetRenderViewport(sdlRenderer, nullptr);
+    SDL_SetRenderClipRect(sdlRenderer, nullptr);
     renderer.SetBlendMode(sakura::core::BlendMode::Alpha);
 
     RenderB30MatrixContent(renderer, true);
     renderer.Flush();
 
-    SDL_Surface* surface = SDL_RenderReadPixels(sdlRen, nullptr);
+    SDL_Surface* surface = SDL_RenderReadPixels(sdlRenderer, nullptr);
 
-    SDL_SetRenderTarget(sdlRen, prevTarget);
-    if (hadViewport)
-        SDL_SetRenderViewport(sdlRen, &prevViewport);
-    else
-        SDL_SetRenderViewport(sdlRen, nullptr);
-    if (hadClip)
-        SDL_SetRenderClipRect(sdlRen, &prevClip);
-    else
-        SDL_SetRenderClipRect(sdlRen, nullptr);
-    renderer.SetBlendMode(sakura::core::BlendMode::Alpha);
+    SDL_SetRenderTarget(sdlRenderer, prevTarget);
     renderer.BeginFrame();
+    if (hadViewport)
+        SDL_SetRenderViewport(sdlRenderer, &prevViewport);
+    else
+        SDL_SetRenderViewport(sdlRenderer, nullptr);
+    if (hadRendererClip)
+        renderer.PushClipRect(prevRendererClip);
+    else if (hadClip)
+        SDL_SetRenderClipRect(sdlRenderer, &prevClip);
+    else
+        SDL_SetRenderClipRect(sdlRenderer, nullptr);
+    renderer.SetBlendMode(sakura::core::BlendMode::Alpha);
 
     SDL_DestroyTexture(targetTex);
 
@@ -1187,9 +1226,10 @@ bool SceneStats::ExportCareerCardPng(const std::string& outputPath)
 
     if (saved)
     {
-        LOG_INFO("[SceneStats] 已导出 1920x1080 B30 生涯名片: {}", outFile);
+        LOG_INFO("[SceneStats] 已导出 {}x{} B30 生涯名片: {}", cardW, cardH, outFile);
+        const std::string qualityLabel = (cardW >= kCareerCardWidth4K) ? "4K UHD " : "高清 ";
         sakura::ui::ToastManager::Instance().Show(
-            "已导出高清 B30 名片：" + outFile,
+            "已导出 " + qualityLabel + "B30 名片：" + outFile,
             sakura::ui::ToastType::Success, 4.0f);
     }
     else

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <SDL3/SDL.h>
+#include "core/dpi_scale.h"
 #include "resource_manager.h"
 #include "ui/scroll_layout_math.h"
 #include <cstddef>
@@ -309,6 +310,8 @@ public:
     // ── 屏幕信息 ──────────────────────────────────────────────────────────────
     int GetScreenWidth()  const;
     int GetScreenHeight() const;
+    void RefreshOutputSize();
+    void SyncOutputSizeOverride(int width, int height);
 
     // ── 原生访问器 ────────────────────────────────────────────────────────────
     SDL_Renderer* GetSDLRenderer() const { Flush(); return m_renderer; }
@@ -327,6 +330,7 @@ private:
         SDL_Texture* texture = nullptr;
         float width = 0.0f;
         float height = 0.0f;
+        std::size_t byteSize = 0;
         uint64_t lastUsed = 0;
     };
 
@@ -340,11 +344,13 @@ private:
     void QueueGeometry(const SDL_Vertex* vertices, int vertexCount, const int* indices, int indexCount);
     void ApplyClipRect(sakura::ui::LayoutRect rect);
 
-    static constexpr std::size_t MAX_TEXT_CACHE_ENTRIES = 256;
+    static constexpr std::size_t MAX_TEXT_CACHE_ENTRIES = 768;
+    static constexpr std::size_t MAX_TEXT_CACHE_BYTES   = 96ULL * 1024ULL * 1024ULL;
 
     SDL_Renderer* m_renderer = nullptr;
     SDL_Window*   m_window   = nullptr;
     std::unordered_map<std::string, TextCacheEntry> m_textCache;
+    std::size_t m_textCacheBytes = 0;
     uint64_t m_textCacheUseCounter = 0;
     std::unordered_map<uint64_t, TTF_Font*> m_sizedFonts;
     std::unordered_map<uint64_t, std::vector<TTF_Font*>> m_sizedFontFallbacks;

@@ -66,7 +66,7 @@ def build_radial_glow(size: int = 256) -> None:
     save_rgba(arr, PARTICLES_DIR / "glow_radial.png")
 
 
-def build_anamorphic_streak(w: int = 512, h: int = 128) -> None:
+def build_anamorphic_streak(w: int = 768, h: int = 192) -> None:
     y, x = np.ogrid[:h, :w]
     nx = (x - (w - 1) * 0.5) / ((w - 1) * 0.5)
     ny = (y - (h - 1) * 0.5) / ((h - 1) * 0.5)
@@ -144,7 +144,7 @@ def build_sakura_petals() -> None:
         (0.06, 0.24, 0.62, "petal_primary.png"),
         (-0.08, 0.18, 0.50, "petal_slender.png"),
     ]):
-        ss = 512
+        ss = 1024
         y, x = np.mgrid[0:ss, 0:ss].astype(np.float32)
         nx = (x - ss * 0.5) / (ss * 0.42)
         ny = (y - ss * 0.52) / (ss * 0.42)
@@ -162,7 +162,7 @@ def build_sakura_petals() -> None:
         dist_top = top_limit - v
         dist_bot = v + 0.95
         sdf = np.minimum(np.minimum(dist_edge, dist_top), dist_bot)
-        alpha = np.clip(sdf * 38.0, 0.0, 1.0) * inside_y
+        alpha = np.clip(sdf * 76.0, 0.0, 1.0) * inside_y
 
         # Delicate vein & base-to-tip luminous gradient (near-white so vertex Color tints cleanly)
         vein = np.exp(-26.0 * (nx_bent ** 2)) * np.clip(1.0 - t * 0.85, 0.0, 1.0)
@@ -180,7 +180,7 @@ def build_sakura_petals() -> None:
             np.clip(alpha_shaded, 0.0, 1.0) * 255.0,
         ], axis=-1)
         img = Image.fromarray(np.clip(arr, 0, 255).astype(np.uint8), mode="RGBA")
-        img = img.resize((128, 128), Image.Resampling.LANCZOS)
+        img = img.resize((256, 256), Image.Resampling.LANCZOS)
         img.save(PARTICLES_DIR / fname, optimize=True)
 
 
@@ -208,7 +208,7 @@ def draw_sakura_blossom_mask(size: int, outer_r: float, inner_r: float, rotation
 
 
 def build_sakura_crest() -> None:
-    ss = 512
+    ss = 1024
     mask_outer = draw_sakura_blossom_mask(ss, ss * 0.42, ss * 0.13)
     mask_inner = draw_sakura_blossom_mask(ss, ss * 0.25, ss * 0.08, rotation=-math.pi / 2 + math.pi / 5)
 
@@ -239,11 +239,11 @@ def build_sakura_crest() -> None:
         y1 = c + math.sin(a) * (ss * 0.05)
         x2 = c + math.cos(a) * (ss * 0.145)
         y2 = c + math.sin(a) * (ss * 0.145)
-        draw.line([(x1, y1), (x2, y2)], fill=(252, 224, 170, 235), width=3)
-        draw.ellipse([x2 - 5, y2 - 5, x2 + 5, y2 + 5], fill=(255, 242, 206, 250))
-    draw.ellipse([c - 11, c - 11, c + 11, c + 11], fill=(255, 245, 222, 255))
+        draw.line([(x1, y1), (x2, y2)], fill=(252, 224, 170, 235), width=6)
+        draw.ellipse([x2 - 10, y2 - 10, x2 + 10, y2 + 10], fill=(255, 242, 206, 250))
+    draw.ellipse([c - 22, c - 22, c + 22, c + 22], fill=(255, 245, 222, 255))
 
-    img.resize((256, 256), Image.Resampling.LANCZOS).save(UI_DIR / "sakura_crest.png", optimize=True)
+    img.resize((512, 512), Image.Resampling.LANCZOS).save(UI_DIR / "sakura_crest.png", optimize=True)
 
 
 def build_rank_emblems() -> None:
@@ -255,7 +255,7 @@ def build_rank_emblems() -> None:
         ("C",  (156, 214, 186), (96, 166, 152),  (234, 250, 242)),
         ("D",  (178, 168, 192), (112, 104, 132), (232, 228, 238)),
     ]
-    ss = 512
+    ss = 1024
     c = ss * 0.5
     for label, col_top, col_bot, col_spec in ranks:
         img = Image.new("RGBA", (ss, ss), (0, 0, 0, 0))
@@ -281,29 +281,29 @@ def build_rank_emblems() -> None:
                 a = rot + i * math.pi / 2.0
                 pts.append((c + math.cos(a) * rad, c + math.sin(a) * rad))
             fill_col = (24, 22, 42, 205) if k == 0 else (34, 28, 56, 155)
-            draw.polygon(pts, fill=fill_col, outline=(*col_top, 230), width=5 if k == 0 else 3)
+            draw.polygon(pts, fill=fill_col, outline=(*col_top, 230), width=10 if k == 0 else 6)
 
         # Concentric gilded ring
         ring_r = ss * 0.31
         draw.ellipse([c - ring_r, c - ring_r, c + ring_r, c + ring_r],
-                     fill=(18, 20, 38, 220), outline=(*col_spec, 240), width=5)
+                     fill=(18, 20, 38, 220), outline=(*col_spec, 240), width=10)
         inner_r = ss * 0.275
         draw.ellipse([c - inner_r, c - inner_r, c + inner_r, c + inner_r],
-                     outline=(*col_bot, 185), width=2)
+                     outline=(*col_bot, 185), width=4)
 
         # Rank typography with gradient fill
-        font_sz = 190 if len(label) == 1 else 152
+        font_sz = 380 if len(label) == 1 else 304
         font = load_font(bold=True, size=font_sz)
         txt_mask = Image.new("L", (ss, ss), 0)
         td = ImageDraw.Draw(txt_mask)
         bbox = td.textbbox((0, 0), label, font=font)
         tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
         tx = c - tw * 0.5 - bbox[0]
-        ty = c - th * 0.5 - bbox[1] - 4
+        ty = c - th * 0.5 - bbox[1] - 8
         td.text((tx, ty), label, font=font, fill=255)
 
         # Soft glow behind glyph
-        glow_mask = txt_mask.filter(ImageFilter.GaussianBlur(radius=14))
+        glow_mask = txt_mask.filter(ImageFilter.GaussianBlur(radius=28))
         glow_layer = Image.new("RGBA", (ss, ss), (*col_bot, 0))
         glow_layer.putalpha(ImageEnhance.Brightness(glow_mask).enhance(0.9))
         img = Image.alpha_composite(img, glow_layer)
@@ -312,14 +312,14 @@ def build_rank_emblems() -> None:
         gy = np.linspace(0.0, 1.0, ss, dtype=np.float32)[:, None]
         grad_rgb = np.zeros((ss, ss, 4), dtype=np.uint8)
         for ch in range(3):
-            v = col_spec[ch] * np.clip(1.0 - gy * 1.9, 0.0, 1.0) + \
-                col_top[ch] * (1.0 - np.abs(gy - 0.48) * 1.6).clip(0.0, 1.0) * 0.65 + \
-                col_bot[ch] * np.clip((gy - 0.35) * 1.5, 0.0, 1.0)
+            v = (col_spec[ch] * np.clip(1.0 - gy * 1.9, 0.0, 1.0)
+                 + col_top[ch] * (1.0 - np.abs(gy - 0.48) * 1.6).clip(0.0, 1.0) * 0.65
+                 + col_bot[ch] * np.clip((gy - 0.35) * 1.5, 0.0, 1.0))
             grad_rgb[..., ch] = np.clip(v, 0, 255).astype(np.uint8)
         grad_rgb[..., 3] = np.asarray(txt_mask, dtype=np.uint8)
         img = Image.alpha_composite(img, Image.fromarray(grad_rgb, "RGBA"))
 
-        img.resize((256, 256), Image.Resampling.LANCZOS).save(
+        img.resize((512, 512), Image.Resampling.LANCZOS).save(
             UI_DIR / f"rank_{label.lower()}.png", optimize=True
         )
 
@@ -350,6 +350,7 @@ def render_ink_sakura_artwork(
     geometric_motif: str = "moon",
 ) -> Image.Image:
     rng = np.random.default_rng(seed)
+    scale = width / 1200.0
     y, x = np.mgrid[0:height, 0:width].astype(np.float32)
     nx = x / max(width - 1, 1)
     ny = y / max(height - 1, 1)
@@ -384,10 +385,10 @@ def render_ink_sakura_artwork(
     draw = ImageDraw.Draw(img)
 
     # Starfield pinpoints
-    for _ in range(int(95 * (width / 1200.0))):
+    for _ in range(int(95 * scale)):
         sx = float(rng.uniform(0.02, 0.98)) * width
         sy = float(rng.uniform(0.02, 0.62)) * height
-        sr = float(rng.uniform(0.7, 2.1))
+        sr = float(rng.uniform(0.7, 2.1)) * scale
         sa = int(rng.uniform(70, 210))
         draw.ellipse([sx - sr, sy - sr, sx + sr, sy + sr], fill=(255, 246, 232, sa))
 
@@ -406,7 +407,7 @@ def render_ink_sakura_artwork(
         mdraw.ellipse(
             [mcx - rr, mcy - rr, mcx + rr, mcy + rr],
             outline=(int(gold[0]), int(gold[1]), int(gold[2]), alpha_ring),
-            width=max(1, int(w_ring * width / 1200)),
+            width=max(1, int(round(w_ring * scale))),
         )
 
     if geometric_motif == "prism":
@@ -422,7 +423,7 @@ def render_ink_sakura_artwork(
             mdraw.polygon(
                 pts,
                 outline=(int(accent[0]), int(accent[1]), 255, 130 - k * 32),
-                width=max(2, int(3 * width / 1200)),
+                width=max(2, int(round(3 * scale))),
             )
     elif geometric_motif == "vortex":
         for i in range(18):
@@ -433,7 +434,7 @@ def render_ink_sakura_artwork(
                 start=a0,
                 end=a0 + 68.0,
                 fill=(255, 195, 222, 135),
-                width=max(2, int(3 * width / 1200)),
+                width=max(2, int(round(3 * scale))),
             )
     elif geometric_motif == "clockwork":
         for i in range(24):
@@ -444,7 +445,7 @@ def render_ink_sakura_artwork(
                 [(mcx + math.cos(ang) * r_in, mcy + math.sin(ang) * r_in),
                  (mcx + math.cos(ang) * r_out, mcy + math.sin(ang) * r_out)],
                 fill=(int(gold[0]), int(gold[1]), int(gold[2]), 165),
-                width=max(2, int(2 * width / 1200)),
+                width=max(2, int(round(2 * scale))),
             )
 
     img = Image.alpha_composite(img, moon_disc)
@@ -484,7 +485,7 @@ def render_ink_sakura_artwork(
         ey = by + math.sin(angle) * length
         mx = (bx + ex) * 0.5 + math.sin(angle * 2.3 + depth) * length * 0.08
         my = (by + ey) * 0.5 - math.cos(angle * 1.9 + depth) * length * 0.08
-        w_line = max(1, int((1.5 + depth * 2.6) * (min(width, height) / 1200.0)))
+        w_line = max(1, int((1.5 + depth * 2.6) * scale))
         bark = (32, 22, 38, 245)
         bd.line([(bx, by), (mx, my), (ex, ey)], fill=bark, width=w_line, joint="curve")
         if depth > 0:
@@ -529,7 +530,8 @@ def render_ink_sakura_artwork(
         is_gold = rng.random() < 0.38
         col = (*[int(c) for c in (gold if is_gold else accent)], int(rng.uniform(22, 72)))
         fxd.ellipse([bx - br, by - br, bx + br, by + br], fill=col)
-    fx_layer = fx_layer.filter(ImageFilter.GaussianBlur(radius=max(2, width // 260)))
+    bokeh_blur = max(2, int(round(4 * scale)))
+    fx_layer = fx_layer.filter(ImageFilter.GaussianBlur(radius=bokeh_blur))
     img = Image.alpha_composite(img, fx_layer)
 
     if with_typography is not None:
@@ -577,7 +579,7 @@ def render_ink_sakura_artwork(
 
 
 def build_backgrounds_and_covers() -> None:
-    # 1920x1080 default moonlit ink-sakura menu/gameplay backdrop
+    # 3840x2160 (4K UHD) master moonlit ink-sakura menu/gameplay backdrop
     base_palette = {
         "sky_top": (9, 12, 26),
         "sky_mid": (22, 25, 50),
@@ -589,8 +591,10 @@ def build_backgrounds_and_covers() -> None:
         "moon_r": 0.20,
         "ridges": [(28, 26, 48), (20, 19, 37), (13, 13, 26)],
     }
-    bg_img = render_ink_sakura_artwork(1920, 1080, base_palette, seed=202601, with_typography=None, geometric_motif="moon")
-    bg_img.convert("RGB").save(BG_DIR / "moonlit_sakura_bg.png", optimize=True)
+    bg_img = render_ink_sakura_artwork(
+        3840, 2160, base_palette, seed=202601, with_typography=None, geometric_motif="moon"
+    )
+    bg_img.convert("RGB").save(BG_DIR / "moonlit_sakura_bg.png", optimize=True, compress_level=9)
 
     # Default fallback cover (1200x1200)
     default_cover = render_ink_sakura_artwork(

@@ -76,6 +76,9 @@ private:
     float m_audioPreviewPulse = 0.0f;
     Uint64 m_lastAudioPulseMs = 0;
     sakura::ui::Slider* m_draggingSlider = nullptr;
+    sakura::ui::Dropdown* m_windowModeDropdown = nullptr;
+    std::string m_lastObservedWindowMode;
+    bool m_lastObservedFullscreen = false;
     bool m_dirty = false;
     bool m_closeRequested = false;
     int m_modal = 0; // unsaved / reset / restore
@@ -101,6 +104,7 @@ private:
     sakura::ui::Dropdown* FindExpandedDropdown() const;
     void TriggerAudioVolumePreviewPulse(std::string_view key);
     void RefreshAudioPipelineHint();
+    void SyncWindowModeControl();
     void RenderLivePreviewStrip(sakura::core::Renderer& renderer) const;
     void SyncAudio();
     bool Save();

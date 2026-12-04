@@ -25,6 +25,11 @@ namespace sakura::scene
 class SceneStats final : public Scene
 {
 public:
+    static constexpr int kCareerCardWidth4K   = 3840;
+    static constexpr int kCareerCardHeight4K  = 2160;
+    static constexpr int kCareerCardWidthFHD  = 1920;
+    static constexpr int kCareerCardHeightFHD = 1080;
+
     explicit SceneStats(SceneManager& mgr);
 
     void OnEnter() override;
@@ -32,6 +37,8 @@ public:
     void OnUpdate(float dt) override;
     void OnRender(sakura::core::Renderer& renderer) override;
     void OnEvent(const SDL_Event& event) override;
+
+    bool ExportCareerCardPng(const std::string& outputPath = {});
 
 private:
     struct StatsSnapshot
@@ -90,7 +97,6 @@ private:
     void RefreshData();
     void RefreshAchievementList();
     void RenderB30MatrixContent(sakura::core::Renderer& renderer, bool exportCardMode = false);
-    bool ExportCareerCardPng(const std::string& outputPath = {});
     static std::string FormatDuration(double seconds);
 };
 

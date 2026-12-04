@@ -16,8 +16,9 @@ float        Input::s_mousePixelX   = 0.0f;
 float        Input::s_mousePixelY   = 0.0f;
 float        Input::s_mouseDeltaX   = 0.0f;
 float        Input::s_mouseDeltaY   = 0.0f;
-int          Input::s_screenWidth   = 0;
-int          Input::s_screenHeight  = 0;
+int          Input::s_screenWidth   = 1600;
+int          Input::s_screenHeight  = 900;
+DpiMetrics   Input::s_dpiMetrics{};
 float        Input::s_wheelDelta    = 0.0f;
 SDL_Scancode Input::s_lastPressedKey = SDL_SCANCODE_UNKNOWN;
 std::string  Input::s_textInput;
@@ -79,25 +80,20 @@ void Input::ProcessEvent(const SDL_Event& event)
             // 使用按键事件本身携带的坐标，避免依赖可能陈旧的 MOTION 事件位置
             s_mousePixelX = event.button.x;
             s_mousePixelY = event.button.y;
-            const float normX = (s_screenWidth > 0)
-                ? s_mousePixelX / static_cast<float>(s_screenWidth)
-                : 0.0f;
-            const float normY = (s_screenHeight > 0)
-                ? s_mousePixelY / static_cast<float>(s_screenHeight)
-                : 0.0f;
+            const DpiNormPoint norm = LogicalEventToNorm(s_mousePixelX, s_mousePixelY, s_dpiMetrics);
             s_frameInputBuffer.PushMouseButtonPress(
                 btn,
-                normX,
-                normY,
+                norm.x,
+                norm.y,
                 s_mousePixelX,
                 s_mousePixelY);
 
             if (s_debugLog)
             {
-                LOG_DEBUG("[Input] 鼠标键按下: {} @ 像素({},{}) 归一化({:.3f},{:.3f})",
+                LOG_DEBUG("[Input] 鼠标键按下: {} @ 逻辑({},{}) 归一化({:.3f},{:.3f})",
                     btn,
                     static_cast<int>(s_mousePixelX), static_cast<int>(s_mousePixelY),
-                    normX, normY);
+                    norm.x, norm.y);
             }
             break;
         }
@@ -172,10 +168,30 @@ void Input::Update()
 
 // ── 屏幕尺寸 ──────────────────────────────────────────────────────────────────
 
+void Input::SetDpiMetrics(const DpiMetrics& metrics)
+{
+    s_dpiMetrics = BuildDpiMetrics(
+        metrics.logicalWidth,
+        metrics.logicalHeight,
+        metrics.pixelWidth,
+        metrics.pixelHeight,
+        metrics.displayScale,
+        metrics.userUiScale);
+    s_screenWidth  = s_dpiMetrics.logicalWidth;
+    s_screenHeight = s_dpiMetrics.logicalHeight;
+}
+
 void Input::SetScreenSize(int width, int height)
 {
-    if (width  > 0) s_screenWidth  = width;
-    if (height > 0) s_screenHeight = height;
+    const int logicalW = (width > 0) ? width : s_dpiMetrics.logicalWidth;
+    const int logicalH = (height > 0) ? height : s_dpiMetrics.logicalHeight;
+    SetDpiMetrics(BuildDpiMetrics(
+        logicalW,
+        logicalH,
+        logicalW,
+        logicalH,
+        s_dpiMetrics.displayScale,
+        s_dpiMetrics.userUiScale));
 }
 
 // ── 键盘查询 ──────────────────────────────────────────────────────────────────
@@ -253,10 +269,8 @@ MousePos Input::GetMousePosition()
     if (s_screenWidth <= 0 || s_screenHeight <= 0)
         return { 0.0f, 0.0f };
 
-    return {
-        s_mousePixelX / static_cast<float>(s_screenWidth),
-        s_mousePixelY / static_cast<float>(s_screenHeight)
-    };
+    const DpiNormPoint norm = LogicalEventToNorm(s_mousePixelX, s_mousePixelY, s_dpiMetrics);
+    return { norm.x, norm.y };
 }
 
 MousePixelPos Input::GetMousePixelPosition()
@@ -272,10 +286,8 @@ MousePos Input::GetMouseDelta()
     if (s_screenWidth <= 0 || s_screenHeight <= 0)
         return { 0.0f, 0.0f };
 
-    return {
-        s_mouseDeltaX / static_cast<float>(s_screenWidth),
-        s_mouseDeltaY / static_cast<float>(s_screenHeight)
-    };
+    const DpiNormPoint delta = LogicalDeltaToNorm(s_mouseDeltaX, s_mouseDeltaY, s_dpiMetrics);
+    return { delta.x, delta.y };
 }
 
 MousePixelPos Input::GetMousePixelDelta()

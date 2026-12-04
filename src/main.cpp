@@ -123,6 +123,14 @@ private:
         if (!m_started && m_stage == 0)
         {
             auto& rm = sakura::core::ResourceManager::GetInstance();
+            const auto dpiMetrics = GetWindow().GetDpiMetrics();
+            if (dpiMetrics.logicalWidth <= 0 || dpiMetrics.logicalHeight <= 0 ||
+                dpiMetrics.pixelWidth <= 0 || dpiMetrics.pixelHeight <= 0)
+            {
+                succeeded = false;
+                RequestQuit();
+                return;
+            }
             const auto defaultFont = rm.GetDefaultFontHandle();
             const auto boldFont    = rm.GetBoldFontHandle();
             if (defaultFont == sakura::core::INVALID_HANDLE || boldFont == sakura::core::INVALID_HANDLE)
@@ -327,7 +335,21 @@ private:
             auto* statsScene=dynamic_cast<SceneStats*>(current);
             const std::filesystem::path cardPath = sakura::utils::Utf8ToPath(sakura::core::Paths::User("exports/sakura_b30_card.png"));
             std::error_code statsEc;
-            m_semantic=statsScene!=nullptr&&std::filesystem::exists(cardPath,statsEc)&&std::filesystem::file_size(cardPath,statsEc)>4096;
+            bool cardValid = std::filesystem::exists(cardPath, statsEc) && std::filesystem::file_size(cardPath, statsEc) > 4096;
+            if (cardValid)
+            {
+                SDL_Surface* cardSurf = IMG_Load(sakura::utils::PathToUtf8(cardPath).c_str());
+                const Sint64 maxTexSize = SDL_GetNumberProperty(
+                    SDL_GetRendererProperties(GetRenderer().GetSDLRenderer()),
+                    SDL_PROP_RENDERER_MAX_TEXTURE_SIZE_NUMBER,
+                    0);
+                cardValid = (cardSurf != nullptr && cardSurf->w >= 1920 && cardSurf->h >= 1080);
+                if (cardValid && maxTexSize >= 3840)
+                    cardValid = (cardSurf->w == 3840 && cardSurf->h == 2160);
+                if (cardSurf != nullptr)
+                    SDL_DestroySurface(cardSurf);
+            }
+            m_semantic = (statsScene != nullptr) && cardValid;
         }
         if(name.starts_with("settings")){const auto* settings=dynamic_cast<SceneSettings*>(current);int page=name=="settings"?0:name=="settings_audio"?1:name=="settings_controls"?2:name=="settings_display"?3:name=="settings_visual"?4:5;m_semantic=settings&&settings->CurrentPage()==page;}
         if(name=="game"){const auto* game=dynamic_cast<SceneGame*>(current);m_semantic=game&&game->State().IsPlaying()&&game->Session().Score().GetJudgedCount()>0;}

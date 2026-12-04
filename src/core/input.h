@@ -1,6 +1,7 @@
 #pragma once
 
 #include <SDL3/SDL.h>
+#include "core/dpi_scale.h"
 #include "frame_input_buffer.h"
 
 #include <span>
@@ -43,8 +44,10 @@ public:
     // 必须在本帧所有输入查询完成后调用（App::Update 末尾）
     static void Update();
 
-    // 屏幕尺寸（用于归一化鼠标坐标，每帧由 App 同步）
+    // 屏幕尺寸 / 高 DPI 度量（用于按逻辑坐标精准归一化鼠标位置，每帧由 App 同步）
     static void SetScreenSize(int width, int height);
+    static void SetDpiMetrics(const DpiMetrics& metrics);
+    static const DpiMetrics& GetDpiMetrics() noexcept { return s_dpiMetrics; }
 
     // ── 日志开关 ──────────────────────────────────────────────────────────────
 
@@ -143,9 +146,10 @@ private:
     static float s_mouseDeltaX;
     static float s_mouseDeltaY;
 
-    // 屏幕尺寸
-    static int   s_screenWidth;
-    static int   s_screenHeight;
+    // 屏幕逻辑尺寸与高 DPI 度量
+    static int        s_screenWidth;
+    static int        s_screenHeight;
+    static DpiMetrics s_dpiMetrics;
 
     // 滚轮 Y 轴增量（每帧累加，Update 清零）
     static float s_wheelDelta;

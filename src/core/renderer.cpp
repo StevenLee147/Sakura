@@ -1,4 +1,5 @@
 #include "renderer.h"
+#include "core/dpi_scale.h"
 #include "utils/logger.h"
 
 #include <SDL3_ttf/SDL_ttf.h>
@@ -63,8 +64,8 @@ bool Renderer::Initialize(SDL_Window* window)
     }
 
     SDL_GetCurrentRenderOutputSize(m_renderer, &m_width, &m_height);
-    m_vertices.reserve(16384);
-    m_indices.reserve(32768);
+    m_vertices.reserve(32768);
+    m_indices.reserve(65536);
     // 启用 Alpha 混合
     SDL_SetRenderDrawBlendMode(m_renderer, SDL_BLENDMODE_BLEND);
 
@@ -117,19 +118,7 @@ void Renderer::BeginFrame()
     ResetClipRects();
     m_lastFrameStats = m_currFrameStats;
     m_currFrameStats = {};
-    if (!m_renderer)
-    {
-        return;
-    }
-    int width = 0, height = 0;
-    SDL_GetCurrentRenderOutputSize(m_renderer, &width, &height);
-    if (width != m_width || height != m_height)
-    {
-        Flush();
-        ClearTextCache();
-        ClearSizedFonts();
-        m_width = width; m_height = height;
-    }
+    RefreshOutputSize();
 }
 
 void Renderer::EndFrame()
@@ -212,12 +201,14 @@ void Renderer::DrawFilledRect(NormRect rect, Color color)
 
 void Renderer::DrawRectOutline(NormRect rect, Color color, float normThickness)
 {
-    const float px = normThickness * std::min(m_width, m_height);
-    const float tx = px / std::max(1, m_width), ty = px / std::max(1, m_height);
+    const float px = ClampMinStrokePixels(
+        normThickness * static_cast<float>(std::min(m_width, m_height)), 1.0f);
+    const float tx = px / static_cast<float>(std::max(1, m_width));
+    const float ty = px / static_cast<float>(std::max(1, m_height));
     DrawFilledRect({rect.x, rect.y, rect.width, ty}, color);
     DrawFilledRect({rect.x, rect.y + rect.height - ty, rect.width, ty}, color);
-    DrawFilledRect({rect.x, rect.y + ty, tx, rect.height - 2 * ty}, color);
-    DrawFilledRect({rect.x + rect.width - tx, rect.y + ty, tx, rect.height - 2 * ty}, color);
+    DrawFilledRect({rect.x, rect.y + ty, tx, rect.height - 2.0f * ty}, color);
+    DrawFilledRect({rect.x + rect.width - tx, rect.y + ty, tx, rect.height - 2.0f * ty}, color);
 }
 
 void Renderer::DrawGradientRect(NormRect rect, Color colorTopLeft, Color colorTopRight, Color colorBottomLeft, Color colorBottomRight)
@@ -343,6 +334,45 @@ NormRect Renderer::GetCurrentClipRect() const noexcept
 int Renderer::GetScreenWidth() const { return m_width; }
 int Renderer::GetScreenHeight() const { return m_height; }
 
+void Renderer::RefreshOutputSize()
+{
+    if (!m_renderer)
+    {
+        return;
+    }
+    int width = 0;
+    int height = 0;
+    if (!SDL_GetCurrentRenderOutputSize(m_renderer, &width, &height) || width <= 0 || height <= 0)
+    {
+        return;
+    }
+    if (width != m_width || height != m_height)
+    {
+        Flush();
+        ClearTextCache();
+        ClearSizedFonts();
+        m_width = width;
+        m_height = height;
+    }
+}
+
+void Renderer::SyncOutputSizeOverride(int width, int height)
+{
+    if (width <= 0 || height <= 0)
+    {
+        RefreshOutputSize();
+        return;
+    }
+    if (width != m_width || height != m_height)
+    {
+        Flush();
+        ClearTextCache();
+        ClearSizedFonts();
+        m_width = width;
+        m_height = height;
+    }
+}
+
 void Renderer::Flush() const
 {
     if (m_renderer && !m_vertices.empty())
@@ -359,8 +389,12 @@ void Renderer::Flush() const
 
 void Renderer::QueueGeometry(const SDL_Vertex* vertices, int vertexCount, const int* indices, int indexCount)
 {
-    if (!m_renderer) return;
-    if (m_vertices.size() + vertexCount > 16000) Flush();
+    if (!m_renderer || vertexCount <= 0 || indexCount <= 0) return;
+    if (m_vertices.size() + static_cast<std::size_t>(vertexCount) > 32000 ||
+        m_indices.size() + static_cast<std::size_t>(indexCount) > 64000)
+    {
+        Flush();
+    }
     const int base = static_cast<int>(m_vertices.size());
     m_vertices.insert(m_vertices.end(), vertices, vertices + vertexCount);
     for (int i = 0; i < indexCount; ++i) m_indices.push_back(base + indices[i]);
@@ -410,14 +444,16 @@ void Renderer::DrawText(FontHandle fontHandle,
             break;
     }
 
-    SDL_FRect dest = { pxX, pxY, entry->width, entry->height };
+    SDL_FRect dstRect = { pxX, pxY, entry->width, entry->height };
+    dstRect.x = SnapPixelCoord(dstRect.x);
+    dstRect.y = SnapPixelCoord(dstRect.y);
     SDL_SetTextureColorMod(entry->texture, color.r, color.g, color.b);
     SDL_SetTextureAlphaMod(entry->texture, color.a);
     Flush();
     ++m_currFrameStats.batchCount;
     m_currFrameStats.vertexCount += 4;
     m_currFrameStats.indexCount  += 6;
-    SDL_RenderTexture(m_renderer, entry->texture, nullptr, &dest);
+    SDL_RenderTexture(m_renderer, entry->texture, nullptr, &dstRect);
     SDL_SetTextureColorMod(entry->texture, 255, 255, 255);
     SDL_SetTextureAlphaMod(entry->texture, 255);
 }
@@ -471,9 +507,13 @@ Renderer::TextCacheEntry* Renderer::GetOrCreateTextCacheEntry(FontHandle fontHan
         if (!base) return nullptr;
         font = TTF_CopyFont(base);
         if (!font) return nullptr;
+        const TTF_HintingFlags hint = (pixelFontSize >= 28)
+            ? TTF_HINTING_LIGHT_SUBPIXEL
+            : TTF_HINTING_NORMAL;
         TTF_SetFontSize(font, static_cast<float>(pixelFontSize));
+        TTF_SetFontHinting(font, hint);
         // Bound font copies as well as textures; animated headings can use many sizes.
-        if (m_sizedFonts.size() >= 96)
+        if (m_sizedFonts.size() >= 160)
         {
             EvictSizedFont(m_sizedFonts.begin()->first);
         }
@@ -498,6 +538,7 @@ Renderer::TextCacheEntry* Renderer::GetOrCreateTextCacheEntry(FontHandle fontHan
                 continue;
             }
             TTF_SetFontSize(fbCopy, static_cast<float>(pixelFontSize));
+            TTF_SetFontHinting(fbCopy, hint);
             if (TTF_AddFallbackFont(font, fbCopy))
             {
                 fallbackCopies.push_back(fbCopy);
@@ -535,27 +576,35 @@ Renderer::TextCacheEntry* Renderer::GetOrCreateTextCacheEntry(FontHandle fontHan
     float texW = 0.0f;
     float texH = 0.0f;
     SDL_GetTextureSize(texture, &texW, &texH);
-
-    TrimTextCache();
+    const std::size_t texPxW = static_cast<std::size_t>(std::max(0L, std::lround(texW)));
+    const std::size_t texPxH = static_cast<std::size_t>(std::max(0L, std::lround(texH)));
+    const std::size_t entryBytes = texPxW * texPxH * 4ULL;
 
     auto [insertedIt, inserted] = m_textCache.emplace(std::move(key), TextCacheEntry{
         texture,
         texW,
         texH,
+        entryBytes,
         ++m_textCacheUseCounter
     });
     if (!inserted)
     {
         SDL_DestroyTexture(texture);
         insertedIt->second.lastUsed = ++m_textCacheUseCounter;
+        return &insertedIt->second;
     }
+
+    m_textCacheBytes += entryBytes;
+    TrimTextCache();
 
     return &insertedIt->second;
 }
 
 void Renderer::TrimTextCache()
 {
-    while (m_textCache.size() >= MAX_TEXT_CACHE_ENTRIES)
+    while (m_textCache.size() > 1 &&
+           (m_textCache.size() > MAX_TEXT_CACHE_ENTRIES ||
+            m_textCacheBytes > MAX_TEXT_CACHE_BYTES))
     {
         auto oldestIt = m_textCache.end();
         uint64_t oldestUse = std::numeric_limits<uint64_t>::max();
@@ -574,6 +623,9 @@ void Renderer::TrimTextCache()
 
         if (oldestIt->second.texture)
             SDL_DestroyTexture(oldestIt->second.texture);
+        m_textCacheBytes = (m_textCacheBytes >= oldestIt->second.byteSize)
+            ? (m_textCacheBytes - oldestIt->second.byteSize)
+            : 0;
         m_textCache.erase(oldestIt);
     }
 }
@@ -586,6 +638,7 @@ void Renderer::ClearTextCache()
             SDL_DestroyTexture(entry.texture);
     }
     m_textCache.clear();
+    m_textCacheBytes = 0;
     m_textCacheUseCounter = 0;
 }
 
@@ -762,19 +815,20 @@ void Renderer::DrawCircleFilled(float cx, float cy, float normRadius,
 
     const int sw = GetScreenWidth();
     const int sh = GetScreenHeight();
-    const float pxCX = cx * sw;
-    const float pxCY = cy * sh;
-    const float pxR  = normRadius * std::min(sw, sh);
+    const float pxCX = cx * static_cast<float>(sw);
+    const float pxCY = cy * static_cast<float>(sh);
+    const float pxR  = normRadius * static_cast<float>(std::min(m_width, m_height));
+    const int effSegments = ComputeAdaptiveArcSegments(pxR, std::max(8, segments), 160);
 
     const SDL_FColor fc = color.ToSDLFColor();
 
     static thread_local std::vector<SDL_Vertex> verts;
     static thread_local std::vector<int> indices;
     verts.clear(); indices.clear();
-    verts.reserve(static_cast<size_t>(segments + 2));
-    indices.reserve(static_cast<size_t>(segments * 3));
+    verts.reserve(static_cast<size_t>(effSegments + 2));
+    indices.reserve(static_cast<size_t>(effSegments * 3));
 
-    BuildCircleGeometry(pxCX, pxCY, pxR, segments, 0.0f, kPi * 2.0f, fc, verts, indices);
+    BuildCircleGeometry(pxCX, pxCY, pxR, effSegments, 0.0f, kPi * 2.0f, fc, verts, indices);
 
     QueueGeometry(verts.data(), static_cast<int>(verts.size()), indices.data(), static_cast<int>(indices.size()));
 }
@@ -786,20 +840,22 @@ void Renderer::DrawCircleOutline(float cx, float cy, float normRadius,
 
     const int sw = GetScreenWidth();
     const int sh = GetScreenHeight();
-    const float pxCX    = cx * sw;
-    const float pxCY    = cy * sh;
-    const float pxR     = normRadius * std::min(sw, sh);
-    const float pxThick = normThickness * std::min(sw, sh);
+    const float minDim  = static_cast<float>(std::min(m_width, m_height));
+    const float pxCX    = cx * static_cast<float>(sw);
+    const float pxCY    = cy * static_cast<float>(sh);
+    const float pxR     = normRadius * minDim;
+    const float pxThick = ClampMinStrokePixels(normThickness * minDim, 1.0f);
+    const int effSegments = ComputeAdaptiveArcSegments(pxR, std::max(8, segments), 160);
 
     const SDL_FColor fc = color.ToSDLFColor();
     const float outerR = pxR + pxThick * 0.5f;
-    const float innerR = pxR - pxThick * 0.5f;
+    const float innerR = std::max(0.0f, pxR - pxThick * 0.5f);
 
     // 环形：外圈 & 内圈顶点，每段两个三角形
     static thread_local std::vector<SDL_Vertex> verts;
     static thread_local std::vector<int> indices;
     verts.clear(); indices.clear();
-    const int n = segments;
+    const int n = effSegments;
     verts.reserve(static_cast<size_t>((n + 1) * 2));
     indices.reserve(static_cast<size_t>(n * 6));
 
@@ -830,9 +886,11 @@ void Renderer::DrawLine(float x1, float y1, float x2, float y2,
     const int sw = GetScreenWidth();
     const int sh = GetScreenHeight();
 
-    const float px1 = x1 * sw, py1 = y1 * sh;
-    const float px2 = x2 * sw, py2 = y2 * sh;
-    const float halfT = normThickness * 0.5f * std::min(sw, sh);
+    const float px1 = x1 * static_cast<float>(sw), py1 = y1 * static_cast<float>(sh);
+    const float px2 = x2 * static_cast<float>(sw), py2 = y2 * static_cast<float>(sh);
+    const float pxThick = ClampMinStrokePixels(
+        normThickness * static_cast<float>(std::min(m_width, m_height)), 1.0f);
+    const float halfT = pxThick * 0.5f;
 
     // 方向向量
     const float dx = px2 - px1;
@@ -865,26 +923,28 @@ void Renderer::DrawArc(float cx, float cy, float normRadius,
 
     const int sw = GetScreenWidth();
     const int sh = GetScreenHeight();
-    const float pxCX    = cx * sw;
-    const float pxCY    = cy * sh;
-    const float pxR     = normRadius * std::min(sw, sh);
-    const float pxThick = normThickness * std::min(sw, sh);
+    const float minDim  = static_cast<float>(std::min(m_width, m_height));
+    const float pxCX    = cx * static_cast<float>(sw);
+    const float pxCY    = cy * static_cast<float>(sh);
+    const float pxR     = normRadius * minDim;
+    const float pxThick = ClampMinStrokePixels(normThickness * minDim, 1.0f);
+    const int effSegments = ComputeAdaptiveArcSegments(pxR, std::max(8, segments), 160);
 
     const float startRad = startAngleDeg * kPi / 180.0f;
     const float endRad   = endAngleDeg   * kPi / 180.0f;
     const float outerR = pxR + pxThick * 0.5f;
-    const float innerR = pxR - pxThick * 0.5f;
+    const float innerR = std::max(0.0f, pxR - pxThick * 0.5f);
 
     const SDL_FColor fc = color.ToSDLFColor();
 
     static thread_local std::vector<SDL_Vertex> verts;
     static thread_local std::vector<int> indices;
     verts.clear(); indices.clear();
-    verts.reserve(static_cast<size_t>((segments + 1) * 2));
-    indices.reserve(static_cast<size_t>(segments * 6));
+    verts.reserve(static_cast<size_t>((effSegments + 1) * 2));
+    indices.reserve(static_cast<size_t>(effSegments * 6));
 
-    const float step = (endRad - startRad) / static_cast<float>(segments);
-    for (int i = 0; i <= segments; ++i)
+    const float step = (endRad - startRad) / static_cast<float>(effSegments);
+    for (int i = 0; i <= effSegments; ++i)
     {
         const float angle = startRad + step * static_cast<float>(i);
         const float cosA = std::cos(angle);
@@ -911,14 +971,23 @@ void Renderer::DrawRoundedRect(NormRect rect, float normCornerRadius,
 
     const int sw = GetScreenWidth();
     const int sh = GetScreenHeight();
+    if (sw <= 0 || sh <= 0) return;
 
-    const float pxX = rect.x      * sw;
-    const float pxY = rect.y      * sh;
-    const float pxW = rect.width  * sw;
-    const float pxH = rect.height * sh;
-    const float pxR = normCornerRadius * std::min(sw, sh);
+    const float fsw = static_cast<float>(sw);
+    const float fsh = static_cast<float>(sh);
+    const float minDim = static_cast<float>(std::min(m_width, m_height));
+    const float pxX = rect.x      * fsw;
+    const float pxY = rect.y      * fsh;
+    const float pxW = rect.width  * fsw;
+    const float pxH = rect.height * fsh;
+    const float pxR = normCornerRadius * minDim;
 
-    const float r  = std::min(pxR, std::min(pxW * 0.5f, pxH * 0.5f));
+    const float pxCornerR = std::clamp(pxR, 0.0f, std::min(pxW * 0.5f, pxH * 0.5f));
+    const float r = pxCornerR;
+    cornerSegments = std::clamp(
+        ComputeAdaptiveArcSegments(pxCornerR, std::max(6, cornerSegments * 4), 96) / 4,
+        std::max(4, cornerSegments),
+        32);
     const SDL_FColor fc = color.ToSDLFColor();
 
     if (filled)
@@ -926,12 +995,12 @@ void Renderer::DrawRoundedRect(NormRect rect, float normCornerRadius,
         // 三个填充矩形（水平中间 + 上/下带圆角的矩形通过三角扇补全）
         // 中心矩形（水平延展，高度 = pxH - 2r）
         SDL_FRect mid = { pxX, pxY + r, pxW, pxH - 2.0f * r };
-        DrawFilledRect({mid.x / sw, mid.y / sh, mid.w / sw, mid.h / sh}, color);
+        DrawFilledRect({mid.x / fsw, mid.y / fsh, mid.w / fsw, mid.h / fsh}, color);
         // 上/下横条（宽 = pxW - 2r，高 = r）
         SDL_FRect top = { pxX + r, pxY,              pxW - 2.0f * r, r };
         SDL_FRect bot = { pxX + r, pxY + pxH - r,   pxW - 2.0f * r, r };
-        DrawFilledRect({top.x / sw, top.y / sh, top.w / sw, top.h / sh}, color);
-        DrawFilledRect({bot.x / sw, bot.y / sh, bot.w / sw, bot.h / sh}, color);
+        DrawFilledRect({top.x / fsw, top.y / fsh, top.w / fsw, top.h / fsh}, color);
+        DrawFilledRect({bot.x / fsw, bot.y / fsh, bot.w / fsw, bot.h / fsh}, color);
 
         // 四个角扇形
         struct CornerDef { float cx; float cy; float startDeg; };
@@ -957,7 +1026,9 @@ void Renderer::DrawRoundedRect(NormRect rect, float normCornerRadius,
     }
     else
     {
-        DrawRoundedRectOutlineGradient(rect, normCornerRadius, color, color, normThickness, cornerSegments);
+        const float pxThick = ClampMinStrokePixels(normThickness * minDim, 1.0f);
+        const float effNormThickness = (minDim > 0.0f) ? (pxThick / minDim) : normThickness;
+        DrawRoundedRectOutlineGradient(rect, normCornerRadius, color, color, effNormThickness, cornerSegments);
     }
 }
 
@@ -1048,8 +1119,13 @@ void Renderer::DrawRoundedGradientRect(NormRect rect, float normCornerRadius,
     const float pxY = rect.y * static_cast<float>(sh);
     const float pxW = rect.width * static_cast<float>(sw);
     const float pxH = rect.height * static_cast<float>(sh);
-    const float minDim = static_cast<float>(std::min(sw, sh));
-    const float r = std::clamp(normCornerRadius * minDim, 0.0f, std::min(pxW, pxH) * 0.5f);
+    const float minDim = static_cast<float>(std::min(m_width, m_height));
+    const float pxCornerR = std::clamp(normCornerRadius * minDim, 0.0f, std::min(pxW, pxH) * 0.5f);
+    const float r = pxCornerR;
+    cornerSegments = std::clamp(
+        ComputeAdaptiveArcSegments(pxCornerR, std::max(6, cornerSegments * 4), 96) / 4,
+        std::max(4, cornerSegments),
+        32);
 
     const SDL_FColor tl = topLeft.ToSDLFColor();
     const SDL_FColor tr = topRight.ToSDLFColor();
@@ -1135,9 +1211,15 @@ void Renderer::DrawRoundedRectOutlineGradient(NormRect rect, float normCornerRad
     const float pxY = rect.y * static_cast<float>(sh);
     const float pxW = rect.width * static_cast<float>(sw);
     const float pxH = rect.height * static_cast<float>(sh);
-    const float minDim = static_cast<float>(std::min(sw, sh));
-    const float r = std::clamp(normCornerRadius * minDim, 0.0f, std::min(pxW, pxH) * 0.5f);
-    const float halfT = std::max(0.5f, normThickness * minDim * 0.5f);
+    const float minDim = static_cast<float>(std::min(m_width, m_height));
+    const float pxCornerR = std::clamp(normCornerRadius * minDim, 0.0f, std::min(pxW, pxH) * 0.5f);
+    const float r = pxCornerR;
+    cornerSegments = std::clamp(
+        ComputeAdaptiveArcSegments(pxCornerR, std::max(6, cornerSegments * 4), 96) / 4,
+        std::max(4, cornerSegments),
+        32);
+    const float pxThick = ClampMinStrokePixels(normThickness * minDim, 1.0f);
+    const float halfT = pxThick * 0.5f;
     const float feather = 0.65f;
 
     const SDL_FColor tc = topColor.ToSDLFColor();
@@ -1311,13 +1393,15 @@ void Renderer::DrawRingGradient(float cx, float cy,
 
     const int sw = GetScreenWidth();
     const int sh = GetScreenHeight();
-    const float minDim = static_cast<float>(std::min(sw, sh));
+    const float minDim = static_cast<float>(std::min(m_width, m_height));
     const float pxCX = cx * static_cast<float>(sw);
     const float pxCY = cy * static_cast<float>(sh);
     const float inR = std::max(0.0f, normInnerRadius * minDim);
     const float outR = normOuterRadius * minDim;
+    const float pxR = outR;
 
-    const int n = std::max(6, segments);
+    const int effSegments = ComputeAdaptiveArcSegments(pxR, std::max(8, segments), 160);
+    const int n = effSegments;
     const float sRad = startAngleDeg * kPi / 180.0f;
     const float eRad = endAngleDeg * kPi / 180.0f;
     const SDL_FColor ic = innerColor.ToSDLFColor();

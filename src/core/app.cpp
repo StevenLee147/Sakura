@@ -64,6 +64,30 @@ std::string ResolveDatabasePath()
         sakura::core::ConfigKeys::kDatabasePath, "data/sakura.db"));
     return path.is_absolute() ? path.generic_string() : sakura::core::Paths::User(path.generic_string());
 }
+
+sakura::core::WindowDisplayMode ParseWindowDisplayMode(std::string_view modeStr, bool fallbackFullscreen) noexcept
+{
+    if (modeStr == "borderless" || modeStr == "borderless_desktop")
+        return sakura::core::WindowDisplayMode::BorderlessDesktop;
+    if (modeStr == "fullscreen" || modeStr == "exclusive" || modeStr == "exclusive_fullscreen")
+        return sakura::core::WindowDisplayMode::ExclusiveFullscreen;
+    if (modeStr == "windowed")
+        return sakura::core::WindowDisplayMode::Windowed;
+    return fallbackFullscreen
+        ? sakura::core::WindowDisplayMode::BorderlessDesktop
+        : sakura::core::WindowDisplayMode::Windowed;
+}
+
+std::string_view WindowDisplayModeToConfigString(sakura::core::WindowDisplayMode mode) noexcept
+{
+    switch (mode)
+    {
+        case sakura::core::WindowDisplayMode::BorderlessDesktop:   return "borderless";
+        case sakura::core::WindowDisplayMode::ExclusiveFullscreen: return "fullscreen";
+        case sakura::core::WindowDisplayMode::Windowed:
+        default:                                                   return "windowed";
+    }
+}
 }
 
 namespace sakura::core
@@ -138,19 +162,22 @@ bool App::Initialize()
     LOG_INFO("SDL 初始化成功");
 
     // ── 窗口 ──────────────────────────────────────────────────────────────────
-    if (!m_window.Create("Sakura-樱",
-        Config::GetInstance().Get<int>(ConfigKeys::kWindowWidth, 1600),
-        Config::GetInstance().Get<int>(ConfigKeys::kWindowHeight, 900)))
+    const int initWidth  = Config::GetInstance().Get<int>(ConfigKeys::kWindowWidth, 1600);
+    const int initHeight = Config::GetInstance().Get<int>(ConfigKeys::kWindowHeight, 900);
+    if (!m_window.Create("Sakura-樱", initWidth, initHeight))
     {
         return false;
     }
+    m_appliedWidth  = initWidth;
+    m_appliedHeight = initHeight;
 
     // ── 渲染器 ────────────────────────────────────────────────────────────────
     if (!m_renderer.Initialize(m_window.GetSDLWindow()))
     {
         return false;
     }
-    Input::SetScreenSize(m_window.GetWidth(), m_window.GetHeight());
+    Input::SetDpiMetrics(m_window.GetDpiMetrics(
+        Config::GetInstance().Get<float>(ConfigKeys::kUiScale, 1.0f)));
 
     // ── 资源管理器 ───────────────────────────────────────────────────────────
     if (!ResourceManager::GetInstance().Initialize(m_renderer.GetSDLRenderer()))
@@ -294,13 +321,12 @@ void App::ProcessEvents()
     SDL_Event event;
     while (SDL_PollEvent(&event))
     {
-        // 先转发给 Window 处理（F11、resize 等）
+        // 先转发给 Window 处理（F11、resize、DPI 变化等）
         const bool windowConsumed = m_window.HandleEvent(event);
-        // SDL pointer coordinates are window units, which differ from framebuffer
-        // pixels under Windows display scaling. Normalize in window coordinates.
-        int inputW = 0, inputH = 0;
-        SDL_GetWindowSize(m_window.GetSDLWindow(), &inputW, &inputH);
-        Input::SetScreenSize(inputW, inputH);
+        // SDL pointer coordinates are logical window units, which differ from
+        // framebuffer pixels under Windows HiDPI scaling.
+        Input::SetDpiMetrics(m_window.GetDpiMetrics(
+            Config::GetInstance().Get<float>(ConfigKeys::kUiScale, 1.0f)));
 
         if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat && event.key.scancode == SDL_SCANCODE_F3)
         {
@@ -323,6 +349,7 @@ void App::ProcessEvents()
                 break;
             case SDL_EVENT_WINDOW_RESIZED:
             case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
+            case SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED:
             {
                 int renderW=0,renderH=0;
                 SDL_GetRenderOutputSize(m_renderer.GetSDLRenderer(),&renderW,&renderH);
@@ -330,9 +357,11 @@ void App::ProcessEvents()
                 sakura::effects::ShaderManager::GetInstance().OnResize(
                     renderW, renderH);
                 if(event.type==SDL_EVENT_WINDOW_RESIZED && !m_window.IsFullscreen()) {
-                    Config::GetInstance().Set(ConfigKeys::kWindowWidth,inputW);
-                    Config::GetInstance().Set(ConfigKeys::kWindowHeight,inputH);
-                    m_appliedWidth=inputW;m_appliedHeight=inputH;
+                    const int logicalW = m_window.GetLogicalWidth();
+                    const int logicalH = m_window.GetLogicalHeight();
+                    Config::GetInstance().Set(ConfigKeys::kWindowWidth,logicalW);
+                    Config::GetInstance().Set(ConfigKeys::kWindowHeight,logicalH);
+                    m_appliedWidth=logicalW;m_appliedHeight=logicalH;
                 }
                 break;
             }
@@ -345,18 +374,17 @@ void App::ProcessEvents()
 
 void App::Update(float dt)
 {
-    // 同步屏幕尺寸给输入系统（用于归一化鼠标坐标）
-    int inputW = 0, inputH = 0;
-    SDL_GetWindowSize(m_window.GetSDLWindow(), &inputW, &inputH);
-    Input::SetScreenSize(inputW, inputH);
-    const int vsync = Config::GetInstance().Get<bool>(ConfigKeys::kVSync, true) ? 1 : 0;
+    auto& config = Config::GetInstance();
+    // 同步高 DPI 度量给输入系统（按逻辑窗口坐标精准归一化鼠标位置与增量）
+    Input::SetDpiMetrics(m_window.GetDpiMetrics(
+        config.Get<float>(ConfigKeys::kUiScale, 1.0f)));
+    const int vsync = config.Get<bool>(ConfigKeys::kVSync, true) ? 1 : 0;
     if (vsync != m_appliedVSync)
     {
         SDL_SetRenderVSync(m_renderer.GetSDLRenderer(), vsync);
         m_appliedVSync = vsync;
     }
     auto& settings = Theme::GetInstance().Settings();
-    auto& config = Config::GetInstance();
     settings.particlesEnabled = config.Get<bool>(ConfigKeys::kParticles, true);
     settings.glowEnabled = config.Get<bool>("graphics.glow", true);
     settings.shakeEnabled = config.Get<bool>("graphics.shake", true) && !config.Get<bool>("graphics.reduced_motion", false);
@@ -365,20 +393,67 @@ void App::Update(float dt)
 
     const int width = config.Get<int>(ConfigKeys::kWindowWidth, 1600);
     const int height = config.Get<int>(ConfigKeys::kWindowHeight, 900);
-    if (width != m_appliedWidth || height != m_appliedHeight)
+
+    // 窗口模式 / 全屏配置同步：同时兼容 display.window_mode ("windowed"|"borderless"|"fullscreen") 与 display.fullscreen
     {
-        if (!m_window.IsFullscreen()) SDL_SetWindowSize(m_window.GetSDLWindow(), width, height);
-        m_appliedWidth = width; m_appliedHeight = height;
+        const WindowDisplayMode curMode = m_window.GetWindowDisplayMode();
+        const bool curFullscreen = m_window.IsFullscreen();
+        const bool cfgFullscreen = config.Get<bool>(ConfigKeys::kFullscreen, false);
+
+        WindowDisplayMode desiredMode = curMode;
+        if (config.Has(ConfigKeys::kWindowMode))
+        {
+            const std::string cfgModeStr = config.Get<std::string>(ConfigKeys::kWindowMode, "windowed");
+            const WindowDisplayMode parsedMode = ParseWindowDisplayMode(cfgModeStr, cfgFullscreen);
+            if (parsedMode != curMode)
+            {
+                desiredMode = parsedMode;
+            }
+            else if (cfgFullscreen != curFullscreen)
+            {
+                desiredMode = cfgFullscreen
+                    ? WindowDisplayMode::BorderlessDesktop
+                    : WindowDisplayMode::Windowed;
+            }
+        }
+        else if (cfgFullscreen != curFullscreen)
+        {
+            desiredMode = cfgFullscreen
+                ? WindowDisplayMode::BorderlessDesktop
+                : WindowDisplayMode::Windowed;
+        }
+
+        if (desiredMode != curMode)
+        {
+            m_window.SetWindowDisplayMode(desiredMode);
+            const bool nowFullscreen = m_window.IsFullscreen();
+            const std::string syncedModeStr(WindowDisplayModeToConfigString(m_window.GetWindowDisplayMode()));
+            if (config.Get<bool>(ConfigKeys::kFullscreen, false) != nowFullscreen)
+            {
+                config.Set(ConfigKeys::kFullscreen, nowFullscreen);
+            }
+            if (config.Get<std::string>(ConfigKeys::kWindowMode, "") != syncedModeStr)
+            {
+                config.Set(ConfigKeys::kWindowMode, syncedModeStr);
+            }
+            if (!nowFullscreen)
+            {
+                SDL_SetWindowSize(m_window.GetSDLWindow(), width, height);
+                m_appliedWidth = width;
+                m_appliedHeight = height;
+            }
+            Input::SetDpiMetrics(m_window.GetDpiMetrics(
+                config.Get<float>(ConfigKeys::kUiScale, 1.0f)));
+        }
     }
 
-    // 全屏配置同步：检测 Config 中设置是否与当前窗口状态一致
+    if (!m_window.IsFullscreen() && (width != m_appliedWidth || height != m_appliedHeight))
     {
-        bool cfgFullscreen = Config::GetInstance().Get<bool>(
-            std::string(ConfigKeys::kFullscreen), false);
-        if (cfgFullscreen != m_window.IsFullscreen()) {
-            m_window.SetFullscreen(cfgFullscreen);
-            if(!cfgFullscreen)SDL_SetWindowSize(m_window.GetSDLWindow(),width,height);
-        }
+        SDL_SetWindowSize(m_window.GetSDLWindow(), width, height);
+        m_appliedWidth = width;
+        m_appliedHeight = height;
+        Input::SetDpiMetrics(m_window.GetDpiMetrics(
+            config.Get<float>(ConfigKeys::kUiScale, 1.0f)));
     }
 
     // 主线程消费后台网络回调队列

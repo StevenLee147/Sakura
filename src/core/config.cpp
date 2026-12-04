@@ -24,6 +24,7 @@ void Config::ApplyDefaults()
     setDefault(ConfigKeys::kWindowWidth,  1600);
     setDefault(ConfigKeys::kWindowHeight, 900);
     setDefault(ConfigKeys::kFullscreen,   false);
+    setDefault(ConfigKeys::kWindowMode,   std::string("windowed"));
     setDefault(ConfigKeys::kVSync,        true);
     setDefault(ConfigKeys::kFpsLimit,     240);
 
@@ -58,6 +59,7 @@ void Config::ApplyDefaults()
     setDefault(ConfigKeys::kParticles,    true);
     setDefault(ConfigKeys::kBloom,        false);
     setDefault(ConfigKeys::kSkinPath,     std::string("moonlit_sakura"));
+    setDefault(ConfigKeys::kUiScale,      1.0f);
 
     // 教程
     setDefault(ConfigKeys::kTutorialCompleted,   false);
@@ -106,6 +108,10 @@ void Config::ApplyDefaults()
     setDefault(ConfigKeys::kTargetRivalName, std::string(""));
     setDefault(ConfigKeys::kPlayerBio, std::string(""));
     setDefault(ConfigKeys::kFeaturedTitle, std::string(""));
+    if (Get<std::string>(ConfigKeys::kWindowMode, "").empty())
+    {
+        Set(ConfigKeys::kWindowMode, std::string("windowed"));
+    }
     if (Get<std::string>(ConfigKeys::kSkinPath, "").empty())
     {
         Set(ConfigKeys::kSkinPath, std::string("moonlit_sakura"));
@@ -144,6 +150,7 @@ void Config::ApplyDefaults()
     boundFloat("visual.bg_dim", 0.65f, 0.20f, 0.90f);
     boundFloat("gameplay.lane_opacity", 0.9f, 0.2f, 1);
     boundFloat("graphics.effect_intensity", 0.7f, 0, 1);
+    boundFloat(ConfigKeys::kUiScale, 1.0f, 0.85f, 1.30f);
     // Scancodes outside SDL's table or duplicate lane bindings make charts unplayable.
     constexpr int defaults[] = {4, 22, 7, 9, 44, 41, 21};
     const std::string keys[] = {"input.key_lane_0", "input.key_lane_1", "input.key_lane_2",

@@ -19,6 +19,7 @@ namespace ConfigKeys
     inline constexpr std::string_view kWindowWidth    = "display.window_width";    // int
     inline constexpr std::string_view kWindowHeight   = "display.window_height";   // int
     inline constexpr std::string_view kFullscreen     = "display.fullscreen";       // bool
+    inline constexpr std::string_view kWindowMode     = "display.window_mode";      // windowed | borderless | fullscreen
     inline constexpr std::string_view kVSync          = "display.vsync";            // bool
     inline constexpr std::string_view kFpsLimit       = "display.fps_limit";        // int (0=无限制)
 
@@ -64,6 +65,7 @@ namespace ConfigKeys
     inline constexpr std::string_view kParticles      = "graphics.particles";      // bool
     inline constexpr std::string_view kBloom          = "graphics.bloom";           // bool
     inline constexpr std::string_view kSkinPath       = "graphics.skin_path";       // string
+    inline constexpr std::string_view kUiScale        = "graphics.ui_scale";        // float 0.85~1.30
 
     // ── 教程与社交 (v2.5.0) ──────────────────────────────────────────────────
     inline constexpr std::string_view kTutorialCompleted   = "tutorial.completed";    // bool

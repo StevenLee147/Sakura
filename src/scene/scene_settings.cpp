@@ -262,6 +262,17 @@ void ResetConfigToDefaultsPreservingAuth()
     Config::GetInstance().ResetToDefaults();
     PreserveActiveAuthEndpointInConfig();
 }
+
+std::string ResolveWindowModeString(const Config& cfg)
+{
+    if (cfg.Has(ConfigKeys::kWindowMode))
+    {
+        const std::string mode = cfg.Get<std::string>(ConfigKeys::kWindowMode, "");
+        if (mode == "windowed" || mode == "borderless" || mode == "fullscreen")
+            return mode;
+    }
+    return cfg.Get<bool>(ConfigKeys::kFullscreen, false) ? "borderless" : "windowed";
+}
 }
 
 void SceneSettings::OnEnter()
@@ -274,6 +285,7 @@ void SceneSettings::OnEnter()
     m_listening = -1;
     m_focusedVisibleIndex = -1;
     m_draggingSlider = nullptr;
+    m_windowModeDropdown = nullptr;
     m_previewTime = 0.0f;
     m_audioPreviewPulse = 0.0f;
     m_lastAudioPulseMs = 0;
@@ -530,23 +542,70 @@ void SceneSettings::RefreshAudioPipelineHint()
     }
 }
 
+void SceneSettings::SyncWindowModeControl()
+{
+    auto& cfg = Config::GetInstance();
+    std::string curMode = cfg.Get<std::string>(ConfigKeys::kWindowMode, "");
+    if (curMode != "windowed" && curMode != "borderless" && curMode != "fullscreen")
+    {
+        curMode = cfg.Get<bool>(ConfigKeys::kFullscreen, false) ? "borderless" : "windowed";
+    }
+    const bool curFs = cfg.Get<bool>(ConfigKeys::kFullscreen, curMode != "windowed");
+
+    if (curMode != m_lastObservedWindowMode)
+    {
+        const bool expectedFs = (curMode != "windowed");
+        if (curFs != expectedFs)
+            cfg.Set(ConfigKeys::kFullscreen, expectedFs);
+        m_lastObservedWindowMode = curMode;
+        m_lastObservedFullscreen = expectedFs;
+    }
+    else if (curFs != m_lastObservedFullscreen)
+    {
+        curMode = curFs ? "borderless" : "windowed";
+        cfg.Set(ConfigKeys::kWindowMode, curMode);
+        m_lastObservedWindowMode = curMode;
+        m_lastObservedFullscreen = curFs;
+    }
+
+    if (m_windowModeDropdown && !m_windowModeDropdown->IsOpen())
+    {
+        const int targetIdx = (curMode == "borderless") ? 1 : ((curMode == "fullscreen") ? 2 : 0);
+        m_windowModeDropdown->SetSelectedIndex(targetIdx);
+    }
+}
+
 void SceneSettings::AddSlider(int page, const std::string& title, const std::string& hint,
     const std::string& key, float low, float high, float step, bool integral, const std::string& keywords)
 {
     auto& cfg = Config::GetInstance();
+    const float defaultVal = (key == sakura::core::ConfigKeys::kUiScale) ? 1.00f : low;
+    const float initVal = std::clamp(cfg.Get<float>(key, defaultVal), low, high);
     auto slider = std::make_unique<Slider>(ControlBounds(m_pages[static_cast<std::size_t>(page)].size()), low, high,
-        cfg.Get<float>(key, low), step, m_font, 0.020f);
-    slider->SetValueFormatter([high, integral](float value)
+        initVal, step, m_font, 0.020f);
+    const bool isPercent = !integral && (high <= 1.0f || key == sakura::core::ConfigKeys::kUiScale);
+    slider->SetValueFormatter([isPercent, integral](float value)
     {
-        if (high <= 1.0f && !integral) return std::to_string(static_cast<int>(std::round(value * 100.0f))) + "%";
-        if (integral) return std::to_string(static_cast<int>(value));
+        if (isPercent) return std::to_string(static_cast<int>(std::lround(value * 100.0f))) + "%";
+        if (integral) return std::to_string(static_cast<int>(std::lround(value)));
         std::ostringstream text; text << std::fixed << std::setprecision(1) << value;
-        return text.str();
+        return text.str(); 
     });
     slider->SetOnChange([this, key, integral](float value)
     {
-        if (integral) Config::GetInstance().Set(key, static_cast<int>(std::round(value)));
-        else Config::GetInstance().Set(key, value);
+        if (integral)
+        {
+            Config::GetInstance().Set(key, static_cast<int>(std::lround(value)));
+        }
+        else if (key == sakura::core::ConfigKeys::kUiScale)
+        {
+            const float snapped = std::clamp(std::round(value * 100.0f) / 100.0f, 0.85f, 1.30f);
+            Config::GetInstance().Set(key, snapped);
+        }
+        else
+        {
+            Config::GetInstance().Set(key, value);
+        }
         m_dirty = true;
         if (key.starts_with("audio."))
         {
@@ -601,6 +660,10 @@ void SceneSettings::AddChoice(int page, const std::string& title, const std::str
             Config::GetInstance().Get<int>("display.window_height", 900)
         });
     }
+    else if (key == sakura::core::ConfigKeys::kWindowMode)
+    {
+        current = ResolveWindowModeString(Config::GetInstance());
+    }
     else if (key == "graphics.skin_path")
     {
         std::string curSkin = Config::GetInstance().Get<std::string>(key, "moonlit_sakura");
@@ -636,12 +699,15 @@ void SceneSettings::AddChoice(int page, const std::string& title, const std::str
         choiceValues.push_back(current);
         choiceLabels.push_back(std::to_string(current[0].get<int>()) + " × " + std::to_string(current[1].get<int>()));
     }
+    const float dropdownFontSize = (key == sakura::core::ConfigKeys::kWindowMode)
+        ? 0.0175f
+        : ((key == "display.resolution") ? 0.0185f : 0.022f);
     auto dropdown = std::make_unique<Dropdown>(
         ControlBounds(m_pages[static_cast<std::size_t>(page)].size()),
         choiceLabels,
         selected,
         m_font,
-        0.022f);
+        dropdownFontSize);
     dropdown->SetOnChange([this, key, optValues = std::move(choiceValues)](int index, const std::string&)
     {
         const auto& chosenVal = optValues[static_cast<std::size_t>(index)];
@@ -650,6 +716,15 @@ void SceneSettings::AddChoice(int page, const std::string& title, const std::str
         {
             Config::GetInstance().Set("display.window_width", chosenVal[0].get<int>());
             Config::GetInstance().Set("display.window_height", chosenVal[1].get<int>());
+        }
+        if (key == sakura::core::ConfigKeys::kWindowMode)
+        {
+            const std::string modeStr = chosenVal.get<std::string>();
+            const bool isFs = (modeStr != "windowed");
+            Config::GetInstance().Set(sakura::core::ConfigKeys::kWindowMode, modeStr);
+            Config::GetInstance().Set(sakura::core::ConfigKeys::kFullscreen, isFs);
+            m_lastObservedWindowMode = modeStr;
+            m_lastObservedFullscreen = isFs;
         }
         if (key == "audio.hitsound")
         {
@@ -696,6 +771,8 @@ void SceneSettings::AddChoice(int page, const std::string& title, const std::str
         }
         m_dirty = true;
     });
+    if (key == sakura::core::ConfigKeys::kWindowMode)
+        m_windowModeDropdown = dropdown.get();
     m_pages[static_cast<std::size_t>(page)].push_back({title, hint, keywords, std::move(dropdown)});
 }
 
@@ -713,6 +790,7 @@ void SceneSettings::AddAction(int page, const std::string& title, const std::str
 void SceneSettings::BuildPages()
 {
     m_draggingSlider = nullptr;
+    m_windowModeDropdown = nullptr;
     for (auto& page : m_pages) page.clear();
     auto& cfg = Config::GetInstance();
 
@@ -827,20 +905,44 @@ void SceneSettings::BuildPages()
     }, "reset default keys keybind asdf 默认键位 重置按键");
 
     // 3: 显示
-    AddToggle(3, "全屏显示", "F11 随时切换，设置会保持同步", "display.fullscreen",
-        "fullscreen window borderless f11 全屏 窗口 显示器");
+    m_lastObservedWindowMode = ResolveWindowModeString(cfg);
+    m_lastObservedFullscreen = cfg.Get<bool>(sakura::core::ConfigKeys::kFullscreen, m_lastObservedWindowMode != "windowed");
+    AddChoice(3, "窗口模式", "F11 随时切换；无边框桌面全屏原生适配 4K 与多显示器",
+        std::string(sakura::core::ConfigKeys::kWindowMode),
+        {"窗口化 (Windowed)", "无边框桌面 4K 全屏 (Borderless)", "独占全屏 (Exclusive Fullscreen)"},
+        {"windowed", "borderless", "fullscreen"},
+        "fullscreen window windowed borderless exclusive f11 4k uhd 全屏 窗口 窗口模式 无边框 独占 显示器");
+    AddChoice(3, "窗口分辨率", "全屏时自动适配显示器模式；支持 16:9 / 16:10 / 21:9 / 4K", "display.resolution",
+        {
+            "1280 × 720 (HD)",
+            "1600 × 900 (HD+)",
+            "1920 × 1080 (FHD)",
+            "2560 × 1440 (2K QHD)",
+            "2560 × 1600 (16:10 WQXGA)",
+            "3440 × 1440 (21:9 UWQHD)",
+            "3840 × 2160 (4K UHD)"
+        },
+        {
+            nlohmann::json::array({1280, 720}),
+            nlohmann::json::array({1600, 900}),
+            nlohmann::json::array({1920, 1080}),
+            nlohmann::json::array({2560, 1440}),
+            nlohmann::json::array({2560, 1600}),
+            nlohmann::json::array({3440, 1440}),
+            nlohmann::json::array({3840, 2160})
+        },
+        "resolution window size width height hd fhd qhd wqxga uwqhd uhd 720p 900p 1080p 1440p 1600p 2160p 2k 4k 16:10 21:9 分辨率 窗口大小");
+    AddSlider(3, "UI 字体清晰缩放", "针对 2K / 4K 高分屏微调界面字号与阅读比例 (85% ~ 130%)",
+        std::string(sakura::core::ConfigKeys::kUiScale), 0.85f, 1.30f, 0.01f, false,
+        "4k uhd hidpi dpi scale font zoom 高分屏 缩放 字号");
     AddToggle(3, "垂直同步", "减少撕裂；关闭可降低输入延迟", "display.vsync",
         "fps vsync tearing refresh hz 垂直同步 帧率 撕裂 刷新率");
-    AddToggle(3, "显示帧率", "在右上角显示实时 FPS", "graphics.show_fps",
-        "fps framerate overlay counter performance 帧率 帧数 性能显示");
-    AddChoice(3, "窗口分辨率", "全屏时使用显示器分辨率", "display.resolution",
-        {"1280 × 720", "1600 × 900", "1920 × 1080", "2560 × 1440"},
-        {nlohmann::json::array({1280,720}), nlohmann::json::array({1600,900}), nlohmann::json::array({1920,1080}), nlohmann::json::array({2560,1440})},
-        "resolution window size width height 720p 1080p 1440p 4k 分辨率 窗口大小");
     AddChoice(3, "帧率上限", "垂直同步启用时受显示器刷新率限制", "display.fps_limit",
         {"60 FPS", "120 FPS", "144 FPS", "165 FPS", "240 FPS", "360 FPS", "480 FPS", "不限制"},
         {60,120,144,165,240,360,480,0},
         "fps vsync framerate limit cap hz 60 120 144 165 240 360 480 帧率 帧率上限 刷新率");
+    AddToggle(3, "显示帧率", "在右上角显示实时 FPS", "graphics.show_fps",
+        "fps framerate overlay counter performance 帧率 帧数 性能显示");
 
     // 4: 视觉
     {
@@ -1247,11 +1349,7 @@ void SceneSettings::OnUpdate(float dt)
         m_tabs[static_cast<std::size_t>(i)]->Update(safeDt);
     }
 
-    if (!m_pages[3].empty())
-    {
-        if (auto* fsToggle = dynamic_cast<Toggle*>(m_pages[3][0].control.get()))
-            fsToggle->SetOn(Config::GetInstance().Get<bool>("display.fullscreen", false));
-    }
+    SyncWindowModeControl();
     for (int i = 0; i < 7 && static_cast<std::size_t>(i) < m_pages[2].size(); ++i)
     {
         if (auto* keyBtn = dynamic_cast<Button*>(m_pages[2][static_cast<std::size_t>(i)].control.get()))
@@ -1843,9 +1941,20 @@ void SceneSettings::RenderLivePreviewStrip(Renderer& renderer) const
                     << "% · 辉光 " << static_cast<int>(std::round(effectiveGlow * 100.0f)) << "%";
         if (previewPage == 3)
         {
+            const int winW = cfg.Get<int>(sakura::core::ConfigKeys::kWindowWidth, 1600);
+            const int winH = cfg.Get<int>(sakura::core::ConfigKeys::kWindowHeight, 900);
+            const std::string modeStr = ResolveWindowModeString(cfg);
+            const char* modeTag = (modeStr == "borderless") ? "无边框" : ((modeStr == "fullscreen") ? "独占全屏" : "窗口");
+            const int uiPct = static_cast<int>(std::lround(
+                std::clamp(cfg.Get<float>(sakura::core::ConfigKeys::kUiScale, 1.0f), 0.85f, 1.30f) * 100.0f));
             const bool vsync = cfg.Get<bool>("display.vsync", true);
             const int fpsCap = cfg.Get<int>("display.fps_limit", 240);
-            swatchLabel << " · " << (vsync ? "VSync" : (fpsCap <= 0 ? "MAX" : (std::to_string(fpsCap) + "FPS")));
+            swatchLabel.str("");
+            swatchLabel.clear();
+            swatchLabel << winW << "×" << winH
+                        << " · " << modeTag
+                        << " · UI " << uiPct << "%"
+                        << " · " << (vsync ? "VSync" : (fpsCap <= 0 ? "MAX" : (std::to_string(fpsCap) + "FPS")));
         }
         renderer.DrawText(
             m_font,
