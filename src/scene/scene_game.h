@@ -20,6 +20,7 @@
 #include "effects/glow.h"
 #include "effects/screen_shake.h"
 #include "effects/shader_manager.h"
+#include "effects/stage_vfx_profile.h"
 #include "effects/background.h"
 #include "effects/video_renderer.h"
 
@@ -167,6 +168,9 @@ private:
 
     // ── 视觉特效 ─────────────────────────────────────────────────────────────
     sakura::effects::ParticleSystem m_particles;  // 判定爆发 + 里程碑粒子
+    sakura::effects::StageVfxParams m_stageVfx{}; // v4.7.0 自适应 4K 舞台特效档位
+    int   m_lastRenderWidth  = 1920;
+    int   m_lastRenderHeight = 1080;
     float m_judgePulsePhase = 0.0f;               // 判定线脉冲相位
     float m_chromaTimer     = 0.0f;               // 色差计时（>0=激活）
     float m_comboPopTimer   = 0.0f;               // 连击数字弹跳计时
@@ -237,9 +241,11 @@ private:
     sakura::game::InputTelemetryState BuildCurrentInputTelemetry(int windowMs = 1200) const;
 
     // 渲染各部分
+    void RefreshStageVfxProfile(int renderWidth, int renderHeight);
     void RenderBackground(sakura::core::Renderer& renderer);
     void RenderTrack(sakura::core::Renderer& renderer);
     void RenderKeyboardNotes(sakura::core::Renderer& renderer);
+    void RenderSynergyLinkArcs(sakura::core::Renderer& renderer);
     void RenderMouseNotes(sakura::core::Renderer& renderer);
     void RenderHUD(sakura::core::Renderer& renderer);
     void RenderInputOverlay(sakura::core::Renderer& renderer);

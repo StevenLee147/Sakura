@@ -48,6 +48,7 @@ add_executable(SakuraTests
     test_v440_ui_editor_and_settings.cpp
     test_v450_ui_select_and_online_hub.cpp
     test_v460_navigation_tooltips_palette.cpp
+    test_v470_stage_4k_vfx_and_transitions.cpp
 )
 
 target_compile_definitions(SakuraTests PRIVATE

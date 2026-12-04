@@ -10,6 +10,7 @@
 #include "core/input.h"
 #include "core/config.h"
 #include "core/paths.h"
+#include "core/skin_manager.h"
 #include "core/theme.h"
 #include "audio/audio_manager.h"
 #include "audio/audio_visualizer.h"
@@ -27,6 +28,7 @@
 #include "utils/encoding.h"
 #include "utils/utf8_path.h"
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cmath>
 #include <concepts>
@@ -332,6 +334,126 @@ constexpr Color white{ 248, 242, 248, 255 };
 
 constexpr NormRect kModDrawerRect{ 0.18f, 0.20f, 0.64f, 0.56f };
 constexpr NormRect kModApRetryRowRect{ 0.620f, 0.556f, 0.168f, 0.058f };
+
+uint8_t SelectClampByte(float v) noexcept {
+    const long rounded = std::lround(std::clamp(v, 0.0f, 255.0f));
+    return static_cast<uint8_t>(std::clamp(rounded, 0L, 255L));
+}
+
+Color SelectSkinColor(const SkinColor& sc, float alphaScale = 1.0f) noexcept {
+    return Color{
+        sc.r, sc.g, sc.b,
+        SelectClampByte(static_cast<float>(sc.a) * std::clamp(alphaScale, 0.0f, 1.0f))
+    };
+}
+
+void RenderSelectSkinSpeedStrip(Renderer& r, FontHandle font, NormRect strip,
+                                float playbackRate, std::uint32_t modFlags) {
+    if (strip.width <= 0.02f || strip.height <= 0.01f) return;
+    const auto& cfg          = Config::GetInstance();
+    const auto& skin         = SkinManager::GetInstance().GetActiveSkin();
+    const bool reducedMotion = cfg.Get<bool>("graphics.reduced_motion", false);
+    const float noteSpeed    = std::clamp(cfg.Get<float>(ConfigKeys::kNoteSpeed, 5.0f), 0.5f, 15.0f);
+    const float effSpeed     = std::clamp(noteSpeed * std::clamp(playbackRate, 0.25f, 2.0f), 0.5f, 20.0f);
+    const int approachMs     = std::clamp(cfg.Get<int>("gameplay.mouse_approach_ms", 900), 400, 2000);
+    const Uint64 ticksMs     = SDL_GetTicks();
+    const float animSec      = reducedMotion ? 1.25f : static_cast<float>(ticksMs % 60000ULL) * 0.001f;
+    const bool hasMR         = HasMod(modFlags, ModFlags::Mirror);
+    const bool hasHD         = HasMod(modFlags, ModFlags::Hidden);
+    const bool hasFI         = HasMod(modFlags, ModFlags::FadeIn);
+
+    VisualStyle::DrawGlassCard(r, strip,
+        { 20, 25, 48, 218 }, { 12, 16, 32, 232 },
+        SelectSkinColor(skin.judgeLine, 0.62f), { 142, 152, 198, 52 }, 0.008f, 0.26f);
+
+    const bool compact  = (strip.width < 0.24f);
+    const float padX    = strip.width * (compact ? 0.035f : 0.018f);
+    const float padY    = strip.height * 0.12f;
+    const float stageW  = strip.width * (compact ? 0.60f : 0.45f);
+    const NormRect stageBox{ strip.x + padX, strip.y + padY, stageW, strip.height - 2.0f * padY };
+    const float midY    = stageBox.y + stageBox.height * 0.5f;
+
+    r.DrawRoundedRect(stageBox, 0.0045f, { 14, 18, 36, 234 }, true, 6);
+    PushRendererClip(r, stageBox);
+
+    const NormRect kbBox{ stageBox.x + 0.003f, stageBox.y + 0.002f, stageBox.width * 0.46f, stageBox.height - 0.004f };
+    r.DrawRoundedRect(kbBox, 0.003f, { 22, 28, 52, 224 }, true, 4);
+    const float laneW    = kbBox.width * 0.25f;
+    const float judgeY   = kbBox.y + kbBox.height - 0.004f;
+    const float fallRate = 0.46f + effSpeed * 0.13f;
+    const int holdLane   = hasMR ? 2 : 1;
+    const int tapLaneA   = hasMR ? 3 : 0;
+    const float holdP    = reducedMotion ? 0.48f : std::fmod(animSec * fallRate + 0.30f, 1.0f);
+    const float tapPA    = reducedMotion ? 0.74f : std::fmod(animSec * (fallRate * 1.06f), 1.0f);
+    float holdVis        = 1.0f;
+    if (hasFI && holdP < 0.32f) holdVis *= std::clamp(holdP / 0.32f, 0.08f, 1.0f);
+    if (hasHD && holdP > 0.66f) holdVis *= std::clamp((1.0f - holdP) / 0.34f, 0.08f, 1.0f);
+    float tapVis         = 1.0f;
+    if (hasFI && tapPA < 0.32f) tapVis *= std::clamp(tapPA / 0.32f, 0.08f, 1.0f);
+    if (hasHD && tapPA > 0.66f) tapVis *= std::clamp((1.0f - tapPA) / 0.34f, 0.08f, 1.0f);
+    const float holdHY   = (kbBox.y + 0.002f) + holdP * (judgeY - (kbBox.y + 0.0055f));
+    const float holdTY   = std::max(kbBox.y + 0.001f, holdHY - kbBox.height * 0.42f);
+    const float noteW    = std::max(0.004f, laneW - 0.003f);
+    r.DrawRoundedGradientRect(
+        { kbBox.x + laneW * static_cast<float>(holdLane) + 0.0015f, holdTY, noteW, std::max(0.0025f, holdHY - holdTY) },
+        0.002f, SelectSkinColor(skin.innerGemTop, 0.45f * holdVis), SelectSkinColor(skin.innerGemTop, 0.45f * holdVis),
+        SelectSkinColor(skin.innerGemBot, 0.85f * holdVis), SelectSkinColor(skin.innerGemBot, 0.85f * holdVis), 4, true);
+    r.DrawRoundedGradientRect(
+        { kbBox.x + laneW * static_cast<float>(tapLaneA) + 0.0015f, (kbBox.y + 0.002f) + tapPA * (judgeY - (kbBox.y + 0.0055f)), noteW, 0.0042f },
+        0.002f, SelectSkinColor(skin.outerGemTop, tapVis), SelectSkinColor(skin.outerGemTop, tapVis),
+        SelectSkinColor(skin.outerGemBot, tapVis), SelectSkinColor(skin.outerGemBot, tapVis), 4, true);
+    r.DrawLine(kbBox.x + 0.0015f, judgeY, kbBox.x + kbBox.width - 0.0015f, judgeY, SelectSkinColor(skin.judgeLine), 0.0018f);
+
+    const float msX = kbBox.x + kbBox.width + 0.005f;
+    const float msW = std::max(0.02f, (stageBox.x + stageBox.width - 0.003f) - msX);
+    const std::array<NormPoint, 4> sPts = {{
+        { msX + msW * 0.06f, midY + stageBox.height * 0.18f },
+        { msX + msW * 0.24f, midY - stageBox.height * 0.20f },
+        { msX + msW * 0.42f, midY + stageBox.height * 0.20f },
+        { msX + msW * 0.58f, midY - stageBox.height * 0.14f }
+    }};
+    r.DrawCatmullRomRibbon(sPts.data(), 4, 0.0044f, 0.0036f,
+        SelectSkinColor(skin.sliderCore, 0.92f), SelectSkinColor(skin.sliderCore, 0.76f),
+        SelectSkinColor(skin.sliderEdge, 0.52f), SelectSkinColor(skin.sliderEdge, 0.30f), 5, true);
+    const float sT      = reducedMotion ? 0.55f : (0.5f - 0.5f * std::cos(animSec * 3.1f));
+    const float sSegPos = std::clamp(sT, 0.0f, 0.999f) * 3.0f;
+    const std::size_t sIdx = std::min<std::size_t>(2U, static_cast<std::size_t>(sSegPos));
+    const float sFrac   = sSegPos - static_cast<float>(sIdx);
+    r.DrawCircleFilled(
+        sPts[sIdx].x + (sPts[sIdx + 1U].x - sPts[sIdx].x) * sFrac,
+        sPts[sIdx].y + (sPts[sIdx + 1U].y - sPts[sIdx].y) * sFrac,
+        std::min(0.0030f, stageBox.height * 0.13f), SelectSkinColor(skin.sliderCore), 18);
+    const float ringCX    = msX + msW * 0.80f;
+    const float appPeriod = std::clamp(static_cast<float>(approachMs) / 1000.0f, 0.40f, 2.00f);
+    const float ringPhase = reducedMotion ? 0.42f : std::fmod(animSec / appPeriod, 1.0f);
+    const float baseR     = std::min(0.0050f, stageBox.height * 0.20f);
+    const float appR      = baseR + (1.0f - ringPhase) * std::min(0.0052f, stageBox.height * 0.21f);
+    const Color ringCol{
+        SelectClampByte(static_cast<float>(skin.approachStart.r) + (static_cast<float>(skin.approachEnd.r) - static_cast<float>(skin.approachStart.r)) * ringPhase),
+        SelectClampByte(static_cast<float>(skin.approachStart.g) + (static_cast<float>(skin.approachEnd.g) - static_cast<float>(skin.approachStart.g)) * ringPhase),
+        SelectClampByte(static_cast<float>(skin.approachStart.b) + (static_cast<float>(skin.approachEnd.b) - static_cast<float>(skin.approachStart.b)) * ringPhase),
+        SelectClampByte(150.0f + 95.0f * ringPhase)
+    };
+    r.DrawCircleFilled(ringCX, midY, baseR, SelectSkinColor(skin.circleColor, 0.90f), 24);
+    r.DrawCircleOutline(ringCX, midY, appR, ringCol, 0.0013f, 28);
+    PopRendererClip(r);
+
+    const Color perfCol = SelectSkinColor(skin.judgeColors[0]);
+    if (compact) {
+        VisualStyle::DrawTextFit(r, font, "流速 " + Number(effSpeed, 1),
+            stageBox.x + stageBox.width + strip.width * 0.03f, strip.y + strip.height * 0.24f,
+            0.0118f, strip.width * 0.31f, perfCol);
+    } else {
+        const NormRect spdPill{ stageBox.x + stageBox.width + strip.width * 0.018f, strip.y + strip.height * 0.16f,
+                                strip.width * 0.195f, strip.height * 0.68f };
+        VisualStyle::DrawBadgePill(r, spdPill, "流速 " + Number(effSpeed, 1), font, 0.0118f,
+                                   { 34, 28, 54, 226 }, perfCol, perfCol);
+        const std::string skinLabel = skin.name.empty() ? skin.id : skin.name;
+        VisualStyle::DrawTextEllipsis(r, font, skinLabel,
+            strip.x + strip.width - padX, strip.y + strip.height * 0.25f,
+            0.0124f, strip.width * 0.28f, SelectSkinColor(skin.outerGemTop), TextAlign::Right);
+    }
+}
 
 std::uint32_t NextModEntropyHint(std::uint32_t salt) noexcept {
     const std::uint64_t ns = SDL_GetTicksNS();
@@ -1071,6 +1193,7 @@ void SceneSelect::OnEnter() {
     });
 
     auto& cfg = Config::GetInstance();
+    SkinManager::GetInstance().LoadActiveFromConfig();
     const auto favorites = cfg.Get<std::vector<std::string>>("library.favorites", {});
     m_favorites     = { favorites.begin(), favorites.end() };
     m_collections   = CollectionManager::LoadFromConfig();
@@ -2776,7 +2899,11 @@ void SceneSelect::OnRender(Renderer& r) {
             const float minQY  = tc.y + tc.height * 0.485f;
             const float maxQY  = std::max(minQY, tc.y + tc.height * 0.625f - quickH);
             const float quickY = std::clamp(0.615f - quickH * 0.5f, minQY, maxQY);
-            const float npsY   = quickY + quickH + tc.height * 0.028f;
+            const float skinStripY = quickY + quickH + tc.height * 0.016f;
+            const float skinStripH = tc.height * 0.086f;
+            const float effPreviewRate = (m_options.mode == PlayMode::Standard) ? 1.0f : m_options.rate;
+            RenderSelectSkinSpeedStrip(r, m_font, { tc.x, skinStripY, tc.width, skinStripH }, effPreviewRate, m_options.modFlags);
+            const float npsY   = skinStripY + skinStripH + tc.height * 0.014f;
             const float npsH   = std::max(0.055f, (tc.y + tc.height * 0.992f) - npsY);
             drawNpsCurve({ tc.x, npsY, tc.width, npsH }, false);
         } else if (m_rightTab == 1) {
@@ -3115,25 +3242,28 @@ void SceneSelect::RenderModDrawer(Renderer& r) {
     const NormRect visPreview{ 0.416f, 0.556f, 0.168f, 0.092f };
     r.DrawRoundedRect(visPreview, 0.008f, { 14, 18, 34, 212 }, true, 6);
     r.DrawRoundedRectOutlineGradient(visPreview, 0.008f, { 142, 232, 255, 110 }, { 140, 150, 196, 42 }, 0.0010f, 6);
-    const float barX  = visPreview.x + 0.012f;
-    const float barW  = visPreview.width - 0.024f;
-    const float barY  = visPreview.y + 0.048f;
+    const float barX  = visPreview.x + 0.010f;
+    const float barW  = visPreview.width - 0.020f;
+    const float barY  = visPreview.y + 0.033f;
     const float visX0 = hasFI ? (barX + barW * 0.30f) : barX;
     const float visX1 = hasHD ? (barX + barW * 0.68f) : (barX + barW);
-    r.DrawRoundedRect({ barX, barY, barW, 0.016f }, 0.004f, { 26, 32, 56, 220 }, true, 4);
+    r.DrawRoundedRect({ barX, barY, barW, 0.009f }, 0.003f, { 26, 32, 56, 220 }, true, 4);
     if (visX1 > visX0 + 0.004f) {
         r.DrawRoundedGradientRect(
-            { visX0, barY, visX1 - visX0, 0.016f },
-            0.004f, cyan, gold, cyan, pink, 4, true);
+            { visX0, barY, visX1 - visX0, 0.009f },
+            0.003f, cyan, gold, cyan, pink, 4, true);
     }
+    RenderSelectSkinSpeedStrip(
+        r, m_font, { visPreview.x + 0.006f, visPreview.y + 0.047f, visPreview.width - 0.012f, 0.039f },
+        effRate, m_options.modFlags);
     float visLblX = barX;
     float visLblW = barW;
     if (narrowWindow) {
         const float invAspect = static_cast<float>(std::max(1, r.GetScreenHeight())) /
                                 static_cast<float>(std::max(1, r.GetScreenWidth()));
-        const float iconH = 0.0145f;
+        const float iconH = 0.0135f;
         const float iconW = iconH * invAspect;
-        UIIcon::Draw(r, IconId::Sparkle, { barX, visPreview.y + 0.0135f, iconW, iconH }, gold);
+        UIIcon::Draw(r, IconId::Sparkle, { barX, visPreview.y + 0.009f, iconW, iconH }, gold);
         const float adv = iconW + 0.0035f;
         visLblX += adv;
         visLblW = std::max(0.03f, barW - adv);
@@ -3141,7 +3271,7 @@ void SceneSelect::RenderModDrawer(Renderer& r) {
     VisualStyle::DrawTextFit(
         r, m_font,
         narrowWindow ? "中段窄窗读谱已激活" : (hasHD ? "视野：上半程可见 → 下隐" : (hasFI ? "视野：上隐 → 下半程可见" : "视野：全轨道完整可见")),
-        visLblX, visPreview.y + 0.014f, 0.0122f, visLblW, narrowWindow ? gold : white);
+        visLblX, visPreview.y + 0.0095f, 0.0118f, visLblW, narrowWindow ? gold : white);
 
     // Column 3 labels
     r.DrawText(m_font, "严苛试炼", col3.x + 0.012f, 0.299f, 0.0185f, pink);

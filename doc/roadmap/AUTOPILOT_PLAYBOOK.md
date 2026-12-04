@@ -53,7 +53,7 @@
 | 31 | `v4.4.0` | `stable` (`clear`) | `minor` | `V4_4_UI_REFINEMENT_EDITOR_AND_SETTINGS.md` | ✅ 已完成（双产物 + SHA256 + `:233`） |
 | 32 | `v4.5.0` | `stable` (`clear`) | `minor` | `V4_5_UI_REFINEMENT_SELECT_AND_ONLINE_HUB.md` | ✅ 已完成（双产物 + SHA256 + `:233`） |
 | 33 | `v4.6.0` | `stable` (`clear`) | `minor` | `V4_6_UX_NAVIGATION_TOOLTIPS_AND_PALETTE.md` | ✅ 已完成（双产物 + SHA256 + `:233`） |
-| 34 | `v4.7.0` | `stable` (`clear`) | `minor` | `V4_7_STAGE_4K_VFX_AND_TRANSITIONS.md` | 📋 待推进（双产物 + SHA256 + `:233`） |
+| 34 | `v4.7.0` | `stable` (`clear`) | `minor` | `V4_7_STAGE_4K_VFX_AND_TRANSITIONS.md` | ✅ 已完成（双产物 + SHA256 + `:233`） |
 | 35 | `v4.8.0` | `stable` (`clear`) | `minor` | `V4_8_ATELIER_TEMPO_AI_AND_IMPORTER_PRO.md` | 📋 待推进（双产物 + SHA256 + `:233`） |
 | 36 | `v4.9.0` | `stable` (`clear`) | `minor` | `V4_9_VISUAL_QA_GATE_AND_4K_PERFORMANCE.md` | 📋 待推进（双产物 + SHA256 + `:233`） |
 | 37 | `v5.0.0` | `stable` (`clear`) | `major` | `V5_0_ULTIMATE_4K_POLISH_AND_RELEASE.md` | 📋 待推进（双产物 + SHA256 + `:233`） |

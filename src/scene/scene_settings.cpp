@@ -1044,6 +1044,7 @@ void SceneSettings::BuildPages()
     {
         auto& skinMgr = SkinManager::GetInstance();
         skinMgr.ScanSkins();
+        skinMgr.LoadActiveFromConfig();
         std::vector<std::string> skinLabels;
         std::vector<nlohmann::json> skinValues;
         for (const auto& skin : skinMgr.GetAvailableSkins())
@@ -1819,28 +1820,26 @@ void SceneSettings::RenderLivePreviewStrip(Renderer& renderer) const
     const bool reducedMotion = cfg.Get<bool>("graphics.reduced_motion", false);
 
     int previewPage = m_page;
-    if (m_isSearching && m_focusedVisibleIndex >= 0 &&
-        m_focusedVisibleIndex < static_cast<int>(m_visibleRows.size()))
+    if (m_isSearching && !m_visibleRows.empty())
     {
-        previewPage = m_visibleRows[static_cast<std::size_t>(m_focusedVisibleIndex)].pageIndex;
+        const int focusIdx = (m_focusedVisibleIndex >= 0 &&
+                              m_focusedVisibleIndex < static_cast<int>(m_visibleRows.size()))
+            ? m_focusedVisibleIndex
+            : 0;
+        previewPage = m_visibleRows[static_cast<std::size_t>(focusIdx)].pageIndex;
     }
 
-    renderer.DrawRoundedGradientRect(
+    const auto& activeSkin = SkinManager::GetInstance().GetActiveSkin();
+    const bool isSkinStageSection = (previewPage == 3 || previewPage == 4);
+    VisualStyle::DrawGlassCard(
+        renderer,
         kPreviewStripRect,
-        0.008f,
-        Color{ 14, 18, 34, 210 },
-        Color{ 20, 24, 44, 210 },
-        Color{ 10, 14, 26, 224 },
-        Color{ 16, 20, 38, 224 },
-        10,
-        true);
-    renderer.DrawRoundedRectOutlineGradient(
-        kPreviewStripRect,
-        0.008f,
-        Color{ 216, 196, 232, 92 },
-        Color{ 126, 138, 182, 46 },
-        0.0010f,
-        10);
+        isSkinStageSection ? Color{ 20, 24, 46, 222 } : Color{ 16, 20, 38, 214 },
+        Color{ 11, 15, 29, 232 },
+        isSkinStageSection ? SkinToColor(activeSkin.judgeLine, 0.58f) : Color{ 216, 196, 232, 96 },
+        Color{ 126, 138, 182, 52 },
+        0.009f,
+        0.28f);
 
     const float stripMidY = kPreviewStripRect.y + kPreviewStripRect.height * 0.5f;
 
@@ -1923,16 +1922,13 @@ void SceneSettings::RenderLivePreviewStrip(Renderer& renderer) const
         return;
     }
 
-    if (previewPage == 0 || previewPage == 3 || previewPage == 4)
+    if (previewPage == 0)
     {
-        // Gameplay / Display / Visual: falling mini-note + pulsing mouse approach ring + dim/lane/glow swatch
+        // Gameplay: falling mini-note + pulsing mouse approach ring + HUD anchor schematic
         const auto& skin = SkinManager::GetInstance().GetActiveSkin();
         const float noteSpeed     = std::clamp(cfg.Get<float>("gameplay.note_speed", 5.0f), 0.5f, 15.0f);
         const int   approachMs    = std::clamp(cfg.Get<int>("gameplay.mouse_approach_ms", 900), 400, 2000);
-        const float bgDim         = std::clamp(
-            previewPage == 4 ? cfg.Get<float>("visual.bg_dim", 0.55f) : cfg.Get<float>("gameplay.background_dim", 0.65f),
-            0.0f,
-            1.0f);
+        const float bgDim         = std::clamp(cfg.Get<float>("gameplay.background_dim", 0.65f), 0.0f, 1.0f);
         const float laneOpacity   = std::clamp(cfg.Get<float>("gameplay.lane_opacity", 0.85f), 0.2f, 1.0f);
         const bool  glowOn        = cfg.Get<bool>("graphics.glow", true);
         const float fxIntensity   = std::clamp(cfg.Get<float>("graphics.effect_intensity", 1.0f), 0.0f, 1.0f);
@@ -2011,7 +2007,6 @@ void SceneSettings::RenderLivePreviewStrip(Renderer& renderer) const
             0.0145f,
             palette.text);
 
-        if (previewPage == 0)
         {
             // 3. Mini Dual-Zone Stage HUD Anchor Live Preview Schematic
             const auto anchorPreset = sakura::game::ParseHudAnchorPreset(
@@ -2074,24 +2069,120 @@ void SceneSettings::RenderLivePreviewStrip(Renderer& renderer) const
                 TextAlign::Right);
             return;
         }
+    }
 
-        // 3. Background dim / lane opacity / glow intensity swatch & readout
-        const NormRect swatchRect{ kPreviewStripRect.x + 0.388f, kPreviewStripRect.y + 0.006f, 0.068f, 0.026f };
+    if (previewPage == 3 || previewPage == 4)
+    {
+        const auto& skin = activeSkin;
+        const float noteSpeed     = std::clamp(cfg.Get<float>("gameplay.note_speed", 5.0f), 0.5f, 15.0f);
+        const int   approachMs    = std::clamp(cfg.Get<int>("gameplay.mouse_approach_ms", 900), 400, 2000);
+        const float bgDim         = std::clamp(
+            previewPage == 4 ? cfg.Get<float>("visual.bg_dim", 0.55f) : cfg.Get<float>("gameplay.background_dim", 0.65f),
+            0.0f, 1.0f);
+        const float laneOpacity   = std::clamp(cfg.Get<float>("gameplay.lane_opacity", 0.85f), 0.2f, 1.0f);
+        const float effectiveGlow = cfg.Get<bool>("graphics.glow", true)
+            ? std::clamp(cfg.Get<float>("graphics.effect_intensity", 1.0f), 0.0f, 1.0f)
+            : 0.0f;
+        const Uint64 ticksMs = SDL_GetTicks();
+        const float animSec  = reducedMotion ? 1.35f : static_cast<float>(ticksMs % 60000ULL) * 0.001f;
+
+        const NormRect stageBox{ kPreviewStripRect.x + 0.007f, kPreviewStripRect.y + 0.004f, 0.286f, 0.030f };
+        const uint8_t stageLit = ClampByte((1.0f - bgDim) * 88.0f + 14.0f);
+        renderer.DrawRoundedRect(stageBox, 0.0055f,
+            Color{ stageLit, ClampByte(stageLit * 0.78f), ClampByte(stageLit * 1.26f), 238 }, true, 6);
+        renderer.DrawRoundedRectOutlineGradient(stageBox, 0.0055f,
+            SkinToColor(skin.judgeLine, 0.54f), palette.surfaceBorder, 0.0010f, 6);
+        renderer.PushClipRect(stageBox);
+
+        // Left Zone: 4K falling tap/hold notes + gilded judgement beam
+        const NormRect kbBox{ stageBox.x + 0.004f, stageBox.y + 0.002f, 0.108f, 0.026f };
+        renderer.DrawRoundedRect(kbBox, 0.0035f, Color{ 18, 24, 46, ClampByte(laneOpacity * 232.0f) }, true, 4);
+        const float laneW  = kbBox.width * 0.25f;
+        const float judgeY = kbBox.y + kbBox.height - 0.0045f;
+        for (int l = 1; l < 4; ++l)
+        {
+            const float lx = kbBox.x + laneW * static_cast<float>(l);
+            renderer.DrawLine(lx, kbBox.y + 0.002f, lx, judgeY, Color{ 168, 176, 214, 52 }, 0.0009f);
+        }
+        const float fallRate   = 0.48f + noteSpeed * 0.13f;
+        const float holdPhase  = reducedMotion ? 0.52f : std::fmod(animSec * fallRate + 0.34f, 1.0f);
+        const float holdHeadY  = (kbBox.y + 0.003f) + holdPhase * (judgeY - (kbBox.y + 0.0065f));
+        const float holdTailY  = std::max(kbBox.y + 0.001f, holdHeadY - 0.0115f);
+        const float noteW      = laneW - 0.005f;
         renderer.DrawRoundedGradientRect(
-            swatchRect,
-            0.005f,
-            Color{ ClampByte((1.0f - bgDim) * 196.0f + 22.0f), ClampByte((1.0f - bgDim) * 132.0f + 22.0f), ClampByte((1.0f - bgDim) * 172.0f + 38.0f), 235 },
-            Color{ 28, 34, 58, ClampByte(laneOpacity * 235.0f) },
-            Color{ 18, 22, 38, 235 },
-            Color{ 246, 178, 206, ClampByte(45.0f + effectiveGlow * 195.0f) },
-            6,
-            true);
-        renderer.DrawRoundedRectOutlineGradient(swatchRect, 0.005f, palette.gildedHairline, palette.surfaceBorder, 0.0010f, 6);
+            { kbBox.x + laneW + 0.0025f, holdTailY, noteW, std::max(0.003f, holdHeadY - holdTailY) }, 0.002f,
+            SkinToColor(skin.innerGemTop, 0.42f), SkinToColor(skin.innerGemTop, 0.42f),
+            SkinToColor(skin.innerGemBot, 0.78f), SkinToColor(skin.innerGemBot, 0.78f), 4, true);
+        renderer.DrawRoundedGradientRect(
+            { kbBox.x + laneW + 0.0020f, holdHeadY - 0.0022f, noteW + 0.001f, 0.0046f }, 0.002f,
+            SkinToColor(skin.innerGemTop), SkinToColor(skin.innerGemTop),
+            SkinToColor(skin.innerGemBot), SkinToColor(skin.innerGemBot), 4, true);
+
+        const float tapPhase0 = reducedMotion ? 0.74f : std::fmod(animSec * (fallRate * 1.08f), 1.0f);
+        const float tapPhase3 = reducedMotion ? 0.26f : std::fmod(animSec * (fallRate * 1.08f) + 0.54f, 1.0f);
+        const float tapY0     = (kbBox.y + 0.0025f) + tapPhase0 * (judgeY - (kbBox.y + 0.006f));
+        const float tapY3     = (kbBox.y + 0.0025f) + tapPhase3 * (judgeY - (kbBox.y + 0.006f));
+        renderer.DrawRoundedGradientRect({ kbBox.x + 0.0025f, tapY0, noteW, 0.0046f }, 0.002f,
+            SkinToColor(skin.outerGemTop), SkinToColor(skin.outerGemTop),
+            SkinToColor(skin.outerGemBot), SkinToColor(skin.outerGemBot), 4, true);
+        renderer.DrawRoundedGradientRect({ kbBox.x + laneW * 3.0f + 0.0025f, tapY3, noteW, 0.0046f }, 0.002f,
+            SkinToColor(skin.outerGemTop), SkinToColor(skin.outerGemTop),
+            SkinToColor(skin.outerGemBot), SkinToColor(skin.outerGemBot), 4, true);
+        if (effectiveGlow > 0.02f)
+        {
+            renderer.SetBlendMode(BlendMode::Additive);
+            renderer.DrawRadialGradient(kbBox.x + kbBox.width * 0.5f, judgeY,
+                kbBox.width * 0.52f, 0.006f * (0.6f + 0.6f * effectiveGlow),
+                SkinToColor(skin.judgeLine, 0.42f * effectiveGlow),
+                Color{ skin.judgeLine.r, skin.judgeLine.g, skin.judgeLine.b, 0 }, 20);
+            renderer.SetBlendMode(BlendMode::Alpha);
+        }
+        renderer.DrawLine(kbBox.x + 0.002f, judgeY, kbBox.x + kbBox.width - 0.002f, judgeY, SkinToColor(skin.judgeLine), 0.0020f);
+        renderer.DrawLine(kbBox.x + laneW * 0.8f, judgeY, kbBox.x + laneW * 3.2f, judgeY, SkinToColor(skin.thumbGemTop, 0.90f), 0.0012f);
+
+        // Right Zone: mini silk slider curve + mouse circle & shrinking approach ring
+        const float divX = kbBox.x + kbBox.width + 0.005f;
+        renderer.DrawLine(divX, stageBox.y + 0.004f, divX, stageBox.y + stageBox.height - 0.004f, palette.gildedHairline, 0.0010f);
+        const NormRect msBox{ divX + 0.005f, stageBox.y + 0.002f, 0.160f, 0.026f };
+        const std::array<NormPoint, 4> sliderPts = {{
+            { msBox.x + 0.007f, stripMidY + 0.0052f },
+            { msBox.x + 0.033f, stripMidY - 0.0058f },
+            { msBox.x + 0.061f, stripMidY + 0.0058f },
+            { msBox.x + 0.087f, stripMidY - 0.0046f }
+        }};
+        renderer.DrawCatmullRomRibbon(sliderPts.data(), 4, 0.0052f, 0.0042f,
+            SkinToColor(skin.sliderCore, 0.94f), SkinToColor(skin.sliderCore, 0.80f),
+            SkinToColor(skin.sliderEdge, 0.56f), SkinToColor(skin.sliderEdge, 0.34f), 6, true);
+        const float sliderT   = reducedMotion ? 0.55f : (0.5f - 0.5f * std::cos(animSec * 3.1f));
+        const float segPos    = std::clamp(sliderT, 0.0f, 0.999f) * 3.0f;
+        const std::size_t sId = std::min<std::size_t>(2U, static_cast<std::size_t>(segPos));
+        const float segF      = segPos - static_cast<float>(sId);
+        renderer.DrawCircleFilled(
+            sliderPts[sId].x + (sliderPts[sId + 1U].x - sliderPts[sId].x) * segF,
+            sliderPts[sId].y + (sliderPts[sId + 1U].y - sliderPts[sId].y) * segF,
+            0.0034f, SkinToColor(skin.sliderCore), 20);
+
+        const float ringCX     = msBox.x + 0.130f;
+        const float appPeriod  = std::clamp(static_cast<float>(approachMs) / 1000.0f, 0.40f, 2.00f);
+        const float ringPhase  = reducedMotion ? 0.42f : std::fmod(animSec / appPeriod, 1.0f);
+        const float approachR  = 0.0056f + (1.0f - ringPhase) * 0.0058f;
+        const Color ringCol{
+            ClampByte(static_cast<float>(skin.approachStart.r) + (static_cast<float>(skin.approachEnd.r) - static_cast<float>(skin.approachStart.r)) * ringPhase),
+            ClampByte(static_cast<float>(skin.approachStart.g) + (static_cast<float>(skin.approachEnd.g) - static_cast<float>(skin.approachStart.g)) * ringPhase),
+            ClampByte(static_cast<float>(skin.approachStart.b) + (static_cast<float>(skin.approachEnd.b) - static_cast<float>(skin.approachStart.b)) * ringPhase),
+            ClampByte(155.0f + 95.0f * ringPhase)
+        };
+        renderer.DrawCircleFilled(ringCX, stripMidY, 0.0056f, SkinToColor(skin.circleColor, 0.90f), 28);
+        renderer.DrawCircleOutline(ringCX, stripMidY, 0.0056f, Color{ 255, 248, 252, 215 }, 0.0010f, 28);
+        renderer.DrawCircleOutline(ringCX, stripMidY, approachR, ringCol, 0.0014f, 32);
+        renderer.PopClipRect();
+
+        const Color perfCol = SkinToColor(skin.judgeColors[0]);
+        VisualStyle::DrawBadgePill(renderer,
+            { stageBox.x + stageBox.width + 0.009f, kPreviewStripRect.y + 0.006f, 0.082f, 0.026f },
+            "PERFECT", m_font, 0.0124f, Color{ 36, 28, 54, 228 }, perfCol, perfCol);
 
         std::ostringstream swatchLabel;
-        swatchLabel << "压暗 " << static_cast<int>(std::round(bgDim * 100.0f))
-                    << "% · 轨道 " << static_cast<int>(std::round(laneOpacity * 100.0f))
-                    << "% · 辉光 " << static_cast<int>(std::round(effectiveGlow * 100.0f)) << "%";
         if (previewPage == 3)
         {
             const int winW = cfg.Get<int>(sakura::core::ConfigKeys::kWindowWidth, 1600);
@@ -2102,21 +2193,18 @@ void SceneSettings::RenderLivePreviewStrip(Renderer& renderer) const
                 std::clamp(cfg.Get<float>(sakura::core::ConfigKeys::kUiScale, 1.0f), 0.85f, 1.30f) * 100.0f));
             const bool vsync = cfg.Get<bool>("display.vsync", true);
             const int fpsCap = cfg.Get<int>("display.fps_limit", 240);
-            swatchLabel.str("");
-            swatchLabel.clear();
-            swatchLabel << winW << "×" << winH
-                        << " · " << modeTag
-                        << " · UI " << uiPct << "%"
-                        << " · " << (vsync ? "VSync" : (fpsCap <= 0 ? "MAX" : (std::to_string(fpsCap) + "FPS")));
+            swatchLabel << winW << "×" << winH << " · " << modeTag << " · UI " << uiPct << "% · "
+                        << (vsync ? "VSync" : (fpsCap <= 0 ? "MAX" : (std::to_string(fpsCap) + "FPS")));
         }
-        renderer.DrawText(
-            m_font,
-            swatchLabel.str(),
-            kPreviewStripRect.x + kPreviewStripRect.width - 0.012f,
-            stripMidY - 0.0085f,
-            0.0142f,
-            palette.accent,
-            TextAlign::Right);
+        else
+        {
+            swatchLabel << (skin.name.empty() ? skin.id : skin.name)
+                        << " · 流速 " << std::fixed << std::setprecision(1) << noteSpeed
+                        << " · 辉光 " << static_cast<int>(std::round(effectiveGlow * 100.0f)) << "%";
+        }
+        VisualStyle::DrawTextEllipsis(renderer, m_font, swatchLabel.str(),
+            kPreviewStripRect.x + kPreviewStripRect.width - 0.012f, stripMidY - 0.0085f,
+            0.0136f, 0.316f, palette.accent, TextAlign::Right);
         return;
     }
 

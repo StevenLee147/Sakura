@@ -119,6 +119,119 @@ std::string FormatClockMmSs(int timeMs, bool showTenths)
     return std::string(buf);
 }
 
+sakura::core::Color LerpCoreColor(const sakura::core::Color& a,
+                                  const sakura::core::Color& b,
+                                  float t)
+{
+    const float clamped = std::clamp(t, 0.0f, 1.0f);
+    const auto ch = [clamped](uint8_t c0, uint8_t c1) -> uint8_t {
+        return static_cast<uint8_t>(std::clamp(
+            std::round(static_cast<float>(c0) + (static_cast<float>(c1) - static_cast<float>(c0)) * clamped),
+            0.0f, 255.0f));
+    };
+    return { ch(a.r, b.r), ch(a.g, b.g), ch(a.b, b.b), ch(a.a, b.a) };
+}
+
+void SampleCatmullRomPolyline(const sakura::core::NormPoint* ctrlPts,
+                              int count,
+                              int subdivisionsPerSegment,
+                              std::vector<sakura::core::NormPoint>& outSamples)
+{
+    outSamples.clear();
+    if (!ctrlPts || count < 2) return;
+    if (count == 2)
+    {
+        outSamples.push_back(ctrlPts[0]);
+        outSamples.push_back(ctrlPts[1]);
+        return;
+    }
+    const int subs = std::clamp(subdivisionsPerSegment, 2, 24);
+    outSamples.reserve(static_cast<std::size_t>((count - 1) * subs + 1));
+    const auto catmull = [](float p0, float p1, float p2, float p3, float u) noexcept -> float {
+        const float u2 = u * u;
+        const float u3 = u2 * u;
+        return 0.5f * ((2.0f * p1)
+                     + (-p0 + p2) * u
+                     + (2.0f * p0 - 5.0f * p1 + 4.0f * p2 - p3) * u2
+                     + (-p0 + 3.0f * p1 - 3.0f * p2 + p3) * u3);
+    };
+    for (int seg = 0; seg < count - 1; ++seg)
+    {
+        const sakura::core::NormPoint p1 = ctrlPts[seg];
+        const sakura::core::NormPoint p2 = ctrlPts[seg + 1];
+        const sakura::core::NormPoint p0 = (seg > 0)
+            ? ctrlPts[seg - 1]
+            : sakura::core::NormPoint{ p1.x * 2.0f - p2.x, p1.y * 2.0f - p2.y };
+        const sakura::core::NormPoint p3 = (seg + 2 < count)
+            ? ctrlPts[seg + 2]
+            : sakura::core::NormPoint{ p2.x * 2.0f - p1.x, p2.y * 2.0f - p1.y };
+        const int limit = (seg == count - 2) ? subs : (subs - 1);
+        for (int s = 0; s <= limit; ++s)
+        {
+            const float localU = static_cast<float>(s) / static_cast<float>(subs);
+            outSamples.push_back({
+                catmull(p0.x, p1.x, p2.x, p3.x, localU),
+                catmull(p0.y, p1.y, p2.y, p3.y, localU)
+            });
+        }
+    }
+}
+
+void DrawWarmSegmentedRing(sakura::core::Renderer& renderer,
+                           float cx,
+                           float cy,
+                           float normRadius,
+                           float normThickness,
+                           const sakura::game::WarmApproachRingStyle& style,
+                           bool drawHalo,
+                           float glowScale)
+{
+    const int sw = renderer.GetScreenWidth();
+    const int sh = renderer.GetScreenHeight();
+    if (sw <= 0 || sh <= 0 || normRadius <= 0.0005f) return;
+    const float fsw = static_cast<float>(sw);
+    const float fsh = static_cast<float>(sh);
+    const float minDim = static_cast<float>(std::min(sw, sh));
+    const float sxAspect = minDim / fsw;
+    const float syAspect = minDim / fsh;
+    const float pxThick = std::max(1.25f, normThickness * style.thicknessMult * minDim);
+    const float halfT = (pxThick * 0.5f) / minDim;
+    const float rIn = std::max(0.0f, normRadius - halfT);
+    const float rOut = normRadius + halfT;
+    const int segs = std::clamp(style.segmentCount, 24, 128);
+
+    if (drawHalo && style.haloColor.a > 2)
+    {
+        const float haloSpan = (0.0038f + 0.0032f * style.warmth01) * std::max(0.5f, glowScale);
+        const sakura::core::Color haloCore = ToCoreColor(style.haloColor);
+        renderer.SetBlendMode(sakura::core::BlendMode::Additive);
+        renderer.DrawRingGradient(cx, cy, rOut, rOut + haloSpan, haloCore, haloCore.WithAlpha(0), segs);
+        if (rIn > haloSpan)
+            renderer.DrawRingGradient(cx, cy, rIn - haloSpan * 0.75f, rIn, haloCore.WithAlpha(0), haloCore, segs);
+        renderer.SetBlendMode(sakura::core::BlendMode::Alpha);
+    }
+
+    constexpr float kTwoPi = 6.2831853071795864769f;
+    constexpr float kTopRad = -1.5707963267948966192f;
+    for (int seg = 0; seg < segs; ++seg)
+    {
+        const float u0 = static_cast<float>(seg) / static_cast<float>(segs);
+        const float u1 = static_cast<float>(seg + 1) / static_cast<float>(segs);
+        const float a0 = kTopRad + u0 * kTwoPi;
+        const float a1 = kTopRad + u1 * kTwoPi;
+        const float c0 = std::cos(a0), s0 = std::sin(a0);
+        const float c1 = std::cos(a1), s1 = std::sin(a1);
+        const sakura::core::Color col0 = ToCoreColor(sakura::game::SampleWarmApproachRingColor(style, u0));
+        const sakura::core::Color col1 = ToCoreColor(sakura::game::SampleWarmApproachRingColor(style, u1));
+        renderer.DrawQuad(
+            { cx + c0 * rOut * sxAspect, cy + s0 * rOut * syAspect },
+            { cx + c1 * rOut * sxAspect, cy + s1 * rOut * syAspect },
+            { cx + c1 * rIn  * sxAspect, cy + s1 * rIn  * syAspect },
+            { cx + c0 * rIn  * sxAspect, cy + s0 * rIn  * syAspect },
+            col0, col1, col1, col0);
+    }
+}
+
 }
 
 std::vector<sakura::net::ArenaPlayerState> SceneGame::BuildLiveArenaStandings() const
@@ -401,6 +514,7 @@ void SceneGame::OnEnter()
     m_wasSliderTracking    = false;
     m_lanePulse.fill(0.0f);
     m_lanePressed.fill(false);
+    RefreshStageVfxProfile(viewW, viewH);
 
     if (m_options.isArenaMatch && !m_options.arenaRoomCode.empty())
     {
@@ -441,6 +555,22 @@ void SceneGame::OnExit()
     m_bgRenderer.UnloadImage();
     sakura::audio::AudioClockSync::PublishGlobalDiagnostics(0.0, sakura::audio::ClockSyncMode::Idle);
     sakura::audio::AudioManager::GetInstance().SetPlaybackSpeed(1.0f);
+}
+
+void SceneGame::RefreshStageVfxProfile(int renderWidth, int renderHeight)
+{
+    const auto& cfg = sakura::core::Config::GetInstance();
+    m_lastRenderWidth  = std::max(1, renderWidth);
+    m_lastRenderHeight = std::max(1, renderHeight);
+
+    sakura::effects::StageVfxInputs vfxInputs{};
+    vfxInputs.renderWidth    = m_lastRenderWidth;
+    vfxInputs.renderHeight   = m_lastRenderHeight;
+    vfxInputs.combo          = m_session.Score().GetCombo();
+    vfxInputs.feverActive    = m_session.Score().IsFeverActive();
+    vfxInputs.reducedMotion  = cfg.Get<bool>("graphics.reduced_motion", false);
+    vfxInputs.lowDistraction = cfg.Get<bool>("gameplay.low_distraction", false);
+    m_stageVfx               = sakura::effects::ComputeStageVfxProfile(vfxInputs);
 }
 
 // ── CalcNoteRenderY ───────────────────────────────────────────────────────────
@@ -546,13 +676,18 @@ void SceneGame::AddJudgeFlash(sakura::game::JudgeResult r, bool isKb,
         emitY = py;
     }
 
+    const int particleBudget = std::max(0, m_stageVfx.maxActiveParticles - m_particles.GetActiveCount());
+    const float shakeScale = std::max(0.0f, m_stageVfx.cameraShakeScale);
     if (r == sakura::game::JudgeResult::Miss)
     {
-        // Miss: 触发轻微屏幕震动
-        sakura::effects::ScreenShake::GetInstance().Trigger(0.003f, 0.15f, 8.0f);
-        // 少量红色火花
-        m_particles.Emit(emitX, emitY, 6,
-            sakura::effects::ParticlePresets::JudgeSpark({ 229, 115, 115, 200 }));
+        if (shakeScale > 0.001f)
+            sakura::effects::ScreenShake::GetInstance().Trigger(0.003f * shakeScale, 0.15f, 8.0f);
+        const int missSparks = std::min(6, particleBudget);
+        if (missSparks > 0)
+        {
+            m_particles.Emit(emitX, emitY, missSparks,
+                sakura::effects::ParticlePresets::JudgeSpark({ 229, 115, 115, 200 }));
+        }
     }
     else
     {
@@ -562,18 +697,34 @@ void SceneGame::AddJudgeFlash(sakura::game::JudgeResult r, bool isKb,
         const sakura::core::Color burstCol = isSynergy
             ? sakura::core::Color{ 255, 224, 156, 255 }
             : judgeColor;
-        m_particles.Emit(emitX, emitY, isSynergy ? 36 : 24,
-            sakura::effects::ParticlePresets::HitBurst(burstCol));
-        m_particles.Emit(emitX, emitY, 1,
-            sakura::effects::ParticlePresets::ShockwaveRipple(burstCol, isKb ? 0.022f : 0.028f, isSynergy ? 3.8f : 2.9f));
+        int remaining = particleBudget;
+        const int burstCnt = std::min(isSynergy ? 36 : 24, remaining);
+        if (burstCnt > 0)
+        {
+            m_particles.Emit(emitX, emitY, burstCnt,
+                sakura::effects::ParticlePresets::HitBurst(burstCol));
+            remaining -= burstCnt;
+        }
+        if (remaining > 0)
+        {
+            m_particles.Emit(emitX, emitY, 1,
+                sakura::effects::ParticlePresets::ShockwaveRipple(
+                    burstCol, isKb ? 0.022f : 0.028f, (isSynergy ? 3.8f : 2.9f) * m_stageVfx.glowRadiusScale));
+            --remaining;
+        }
         if (r == sakura::game::JudgeResult::Perfect || isSynergy)
         {
-            m_particles.Emit(emitX, emitY, isSynergy ? 10 : 6,
-                sakura::effects::ParticlePresets::ClickSpark());
-            if (!sakura::core::Config::GetInstance().Get<bool>("graphics.reduced_motion", false))
+            const int sparkCnt = std::min(isSynergy ? 10 : 6, remaining);
+            if (sparkCnt > 0)
+            {
+                m_particles.Emit(emitX, emitY, sparkCnt,
+                    sakura::effects::ParticlePresets::ClickSpark());
+            }
+            if (shakeScale > 0.001f &&
+                !sakura::core::Config::GetInstance().Get<bool>("graphics.reduced_motion", false))
             {
                 sakura::effects::ScreenShake::GetInstance().Trigger(
-                    isSynergy ? 0.0022f : 0.0011f, 0.055f, 18.0f);
+                    (isSynergy ? 0.0022f : 0.0011f) * shakeScale, 0.055f, 18.0f);
             }
         }
         m_hitShockwaves.push_back({ emitX, emitY, 0.22f, 0.22f, burstCol, isKb, lane, isSynergy });
@@ -1091,6 +1242,8 @@ void SceneGame::OnUpdate(float dt)
             ++it;
     }
 
+    RefreshStageVfxProfile(m_lastRenderWidth, m_lastRenderHeight);
+
     // ── 背景视频 + 粒子 + 特效更新 ────────────────────────────────────────────
     if (m_gameState.IsPlaying() && !theaterFrozen)
     {
@@ -1099,11 +1252,13 @@ void SceneGame::OnUpdate(float dt)
             now,
             sakura::core::Config::GetInstance().Get<bool>("graphics.reduced_motion", false));
         if (stageVis.petalRateMult > 1.05f &&
-            sakura::core::Config::GetInstance().Get<bool>("graphics.particles", true))
+            sakura::core::Config::GetInstance().Get<bool>("graphics.particles", true) &&
+            !sakura::core::Config::GetInstance().Get<bool>("gameplay.low_distraction", false))
         {
             m_stagePetalAccum += dt * (stageVis.petalRateMult - 1.0f) * 6.0f;
             int spawned = 0;
-            while (m_stagePetalAccum >= 1.0f && spawned < 12)
+            while (m_stagePetalAccum >= 1.0f && spawned < 12 &&
+                   m_particles.GetActiveCount() < m_stageVfx.maxActiveParticles)
             {
                 m_stagePetalAccum -= 1.0f;
                 ++spawned;
@@ -1759,12 +1914,15 @@ void SceneGame::RenderBackground(sakura::core::Renderer& renderer)
 {
     const auto& cfg = sakura::core::Config::GetInstance();
     const bool reducedMotion = cfg.Get<bool>("graphics.reduced_motion", false);
+    const bool lowDistraction = cfg.Get<bool>("gameplay.low_distraction", false);
     const float gameplayDim = std::clamp(cfg.Get<float>("gameplay.background_dim", 0.75f), 0.0f, 1.0f);
     const float visualStageDim = std::clamp(cfg.Get<float>("visual.bg_dim", 0.65f), 0.20f, 0.90f);
-    const float dimRatio = std::clamp((gameplayDim + visualStageDim) * 0.5f, 0.20f, 0.92f);
+    const float dimRatio = std::clamp(
+        (gameplayDim + visualStageDim) * 0.5f + (lowDistraction ? 0.12f : 0.0f), 0.20f, 0.94f);
 
     sakura::ui::VisualStyle::DrawSceneBackground(renderer);
-    if (!m_videoRenderer.Render(renderer, visualStageDim))
+    const bool bgaRendered = m_videoRenderer.Render(renderer, visualStageDim);
+    if (!bgaRendered)
     {
         if (!m_useDefaultBg)
         {
@@ -1777,28 +1935,30 @@ void SceneGame::RenderBackground(sakura::core::Renderer& renderer)
             sakura::ui::VisualStyle::DrawSakuraLandscape(renderer, m_judgePulsePhase * 0.42f, 0.34f);
         }
 
-        const uint8_t scrimA = static_cast<uint8_t>(dimRatio * 210.0f);
-        const uint8_t scrimBot = static_cast<uint8_t>(std::min(246.0f, dimRatio * 210.0f + 22.0f));
+        const uint8_t scrimA = static_cast<uint8_t>(dimRatio * 212.0f);
+        const uint8_t scrimBot = static_cast<uint8_t>(std::min(248.0f, dimRatio * 212.0f + 24.0f));
         renderer.DrawGradientRect(
             { 0.0f, 0.0f, 1.0f, 1.0f },
             { 6, 9, 20, scrimA },
             { 10, 14, 28, static_cast<uint8_t>(scrimA * 0.92f) },
-            { 6, 8, 18, scrimBot },
+            { 5, 7, 16, scrimBot },
             { 8, 11, 24, scrimBot });
     }
 
+    float chartVignetteBoost = 0.0f;
     if (m_gameState.GetPhase() != sakura::game::GamePhase::Idle)
     {
         const auto stageVis = sakura::game::EvaluateStageVisuals(
             m_gameState.GetChartData(), m_gameState.GetCurrentTime(), reducedMotion);
-        if (stageVis.tintStrength > 0.01f)
+        chartVignetteBoost = std::clamp(stageVis.vignetteBoost, 0.0f, 1.0f);
+        if (stageVis.tintStrength > 0.01f && !lowDistraction)
         {
             const uint8_t tr = static_cast<uint8_t>(std::clamp(stageVis.tintR, 0, 255));
             const uint8_t tg = static_cast<uint8_t>(std::clamp(stageVis.tintG, 0, 255));
             const uint8_t tb = static_cast<uint8_t>(std::clamp(stageVis.tintB, 0, 255));
             const float strength = std::clamp(stageVis.tintStrength, 0.0f, 1.0f);
-            const uint8_t washA = static_cast<uint8_t>(std::min(58.0f, std::round(44.0f * strength)));
-            const uint8_t radialA = static_cast<uint8_t>(std::min(58.0f, std::round(56.0f * strength)));
+            const uint8_t washA = static_cast<uint8_t>(std::min(54.0f, std::round(40.0f * strength)));
+            const uint8_t radialA = static_cast<uint8_t>(std::min(52.0f, std::round(50.0f * strength)));
 
             renderer.DrawGradientRect(
                 { 0.0f, 0.0f, 1.0f, 1.0f },
@@ -1812,23 +1972,34 @@ void SceneGame::RenderBackground(sakura::core::Renderer& renderer)
                 { tr, tg, tb, radialA }, { tr, tg, tb, 0 }, 48);
             renderer.SetBlendMode(sakura::core::BlendMode::Alpha);
         }
-        if (stageVis.vignetteBoost > 0.01f)
-        {
-            const float vBoost = std::clamp(stageVis.vignetteBoost, 0.0f, 1.0f);
-            const uint8_t edgeA = static_cast<uint8_t>(std::clamp(std::round(136.0f * vBoost), 0.0f, 176.0f));
-            const sakura::core::Color darkEdge{ 4, 6, 16, edgeA };
-            const sakura::core::Color darkZero{ 4, 6, 16, 0 };
-            renderer.DrawGradientRect({ 0.0f, 0.0f, 1.0f, 0.18f }, darkEdge, darkEdge, darkZero, darkZero);
-            renderer.DrawGradientRect({ 0.0f, 0.82f, 1.0f, 0.18f }, darkZero, darkZero, darkEdge, darkEdge);
-            renderer.DrawGradientRect({ 0.0f, 0.0f, 0.12f, 1.0f }, darkEdge, darkZero, darkEdge, darkZero);
-            renderer.DrawGradientRect({ 0.88f, 0.0f, 0.12f, 1.0f }, darkZero, darkEdge, darkZero, darkEdge);
-        }
     }
 
-    if (!reducedMotion)
+    // ── 平滑 BGA 边缘渐晕暗化（保护双区音符对比度）──────────────────────────
+    const float baseEdgeVig = std::max(m_stageVfx.edgeVignetteIntensity, (bgaRendered ? 0.34f : 0.20f) * dimRatio);
+    const float totalEdgeVig = std::clamp(baseEdgeVig + chartVignetteBoost * 0.52f, 0.0f, 1.0f);
+    if (totalEdgeVig > 0.01f)
+    {
+        renderer.Flush();
+        sakura::effects::ShaderManager::GetInstance().DrawVignette(
+            std::clamp(totalEdgeVig * (bgaRendered ? 0.72f : 0.48f), 0.0f, 0.85f));
+
+        const uint8_t outerA = static_cast<uint8_t>(std::clamp(std::round(156.0f * totalEdgeVig), 0.0f, 198.0f));
+        const uint8_t midA   = static_cast<uint8_t>(std::round(static_cast<float>(outerA) * 0.36f));
+        const sakura::core::Color edgeOuter{ 4, 6, 15, outerA };
+        const sakura::core::Color edgeMid  { 5, 8, 18, midA };
+        const sakura::core::Color edgeZero { 5, 8, 18, 0 };
+        renderer.DrawGradientRect({ 0.0f, 0.0f,  1.0f, 0.11f }, edgeOuter, edgeOuter, edgeMid,   edgeMid);
+        renderer.DrawGradientRect({ 0.0f, 0.11f, 1.0f, 0.13f }, edgeMid,   edgeMid,   edgeZero,  edgeZero);
+        renderer.DrawGradientRect({ 0.0f, 0.76f, 1.0f, 0.13f }, edgeZero,  edgeZero,  edgeMid,   edgeMid);
+        renderer.DrawGradientRect({ 0.0f, 0.89f, 1.0f, 0.11f }, edgeMid,   edgeMid,   edgeOuter, edgeOuter);
+        renderer.DrawGradientRect({ 0.0f, 0.0f,  0.14f, 1.0f }, edgeOuter, edgeZero,  edgeOuter, edgeZero);
+        renderer.DrawGradientRect({ 0.86f, 0.0f, 0.14f, 1.0f }, edgeZero,  edgeOuter, edgeZero,  edgeOuter);
+    }
+
+    if (!reducedMotion && !lowDistraction)
     {
         sakura::audio::AudioVisualizer::GetInstance().RenderWave(
-            renderer, { 0.0f, 0.805f, 1.0f, 0.105f }, { 246, 178, 206, 42 }, 0.42f);
+            renderer, { 0.0f, 0.805f, 1.0f, 0.105f }, { 246, 178, 206, 38 }, 0.42f);
     }
 }
 
@@ -1840,36 +2011,76 @@ void SceneGame::RenderTrack(sakura::core::Renderer& renderer)
     const float opacity = std::clamp(cfg.Get<float>("gameplay.lane_opacity", 0.9f), 0.1f, 1.0f);
     const bool glowOn = cfg.Get<bool>("graphics.glow", true);
     const bool reducedMotion = cfg.Get<bool>("graphics.reduced_motion", false);
-    const float pulse = reducedMotion ? 0.5f : (0.5f + 0.5f * std::sin(m_judgePulsePhase * 5.2f));
+    const bool lowDistraction = cfg.Get<bool>("gameplay.low_distraction", false);
+    const float pulse = reducedMotion ? 0.45f : (0.5f + 0.5f * std::sin(m_judgePulsePhase * 5.2f));
     const sakura::game::StageVisualState stageVis =
         (m_gameState.GetPhase() != sakura::game::GamePhase::Idle)
             ? sakura::game::EvaluateStageVisuals(m_gameState.GetChartData(), m_gameState.GetCurrentTime(), reducedMotion)
             : sakura::game::StageVisualState{};
 
-    // ── 4K 烟熏琉璃轨道主体 ──────────────────────────────────────────────────
+    float bpmPulse = 0.25f;
+    if (!reducedMotion)
+    {
+        if (m_gameState.GetPhase() != sakura::game::GamePhase::Idle)
+        {
+            const int nowMs = m_gameState.GetCurrentTime();
+            const float curBpm = std::clamp(m_gameState.GetCurrentBPM(nowMs), 30.0f, 400.0f);
+            const float beatPeriod = 60000.0f / curBpm;
+            float beatFrac = std::fmod(static_cast<float>(nowMs - m_chartInfo.offset), beatPeriod) / beatPeriod;
+            if (beatFrac < 0.0f) beatFrac += 1.0f;
+            const float beatEnv = 1.0f - beatFrac;
+            bpmPulse = beatEnv * beatEnv * (lowDistraction ? 0.42f : 1.0f);
+        }
+        else
+        {
+            bpmPulse = (0.5f + 0.5f * std::sin(m_judgePulsePhase * 4.0f)) * 0.45f;
+        }
+    }
+
+    // ── 4K 黑曜石半透琉璃轨道底座与 BPM 微脉冲分轨线 ────────────────────────
     const sakura::core::NormRect trackCard{ TRACK_X - 0.006f, 0.112f, TRACK_W + 0.012f, 0.812f };
-    renderer.DrawSoftShadow(trackCard, 0.014f, 0.018f, { 2, 4, 12, static_cast<uint8_t>(175 * opacity) }, 0.006f, 10);
+    renderer.DrawSoftShadow(trackCard, 0.014f, 0.020f, { 2, 3, 10, static_cast<uint8_t>(192 * opacity) }, 0.006f, 12);
     renderer.DrawRoundedGradientRect(
         trackCard, 0.014f,
-        { 16, 20, 40, static_cast<uint8_t>(228 * opacity) },
-        { 18, 22, 44, static_cast<uint8_t>(228 * opacity) },
-        { 10, 13, 28, static_cast<uint8_t>(244 * opacity) },
-        { 12, 15, 32, static_cast<uint8_t>(244 * opacity) }, 10, true);
+        { 11, 14, 28, static_cast<uint8_t>(232 * opacity) },
+        { 14, 18, 34, static_cast<uint8_t>(232 * opacity) },
+        { 6,  8,  18, static_cast<uint8_t>(248 * opacity) },
+        { 8,  11, 22, static_cast<uint8_t>(248 * opacity) }, 12, true);
+    renderer.DrawGradientRect(
+        { TRACK_X - 0.003f, 0.115f, TRACK_W + 0.006f, 0.055f },
+        { 196, 206, 240, static_cast<uint8_t>(26 * opacity) },
+        { 250, 220, 176, static_cast<uint8_t>(22 * opacity) },
+        { 14, 18, 36, 0 }, { 14, 18, 36, 0 });
 
     for (int i = 0; i < LANE_COUNT; ++i)
     {
         const float x = GetLaneX(i);
         const bool outerLane = (i == 0 || i == LANE_COUNT - 1);
         const sakura::core::Color topTint = outerLane
-            ? sakura::core::Color{ 44, 34, 62, static_cast<uint8_t>(52 * opacity) }
-            : sakura::core::Color{ 30, 40, 66, static_cast<uint8_t>(46 * opacity) };
+            ? sakura::core::Color{ 34, 26, 52, static_cast<uint8_t>(42 * opacity) }
+            : sakura::core::Color{ 22, 30, 54, static_cast<uint8_t>(36 * opacity) };
         const sakura::core::Color botTint = outerLane
-            ? sakura::core::Color{ 76, 46, 74, static_cast<uint8_t>(96 * opacity) }
-            : sakura::core::Color{ 46, 56, 86, static_cast<uint8_t>(84 * opacity) };
-        renderer.DrawGradientRect({ x, 0.118f, LANE_W, JUDGE_LINE_Y - 0.118f }, topTint, topTint, botTint, botTint);
+            ? sakura::core::Color{ 64, 38, 66, static_cast<uint8_t>(82 * opacity) }
+            : sakura::core::Color{ 36, 46, 76, static_cast<uint8_t>(72 * opacity) };
+        renderer.DrawGradientRect({ x + 0.0012f, 0.118f, LANE_W - 0.0024f, JUDGE_LINE_Y - 0.118f }, topTint, topTint, botTint, botTint);
         if (i > 0)
         {
-            renderer.DrawLine(x, 0.122f, x, 0.916f, { 196, 184, 222, static_cast<uint8_t>(44 * opacity) }, 0.0010f);
+            const uint8_t divCoreA = static_cast<uint8_t>(std::clamp(
+                std::round((38.0f + 46.0f * bpmPulse) * opacity), 0.0f, 255.0f));
+            const sakura::core::Color divCol = LerpCoreColor(
+                { 176, 184, 222, divCoreA }, ToCoreColor(skin.judgeLine, divCoreA), 0.25f + 0.55f * bpmPulse);
+            if (glowOn && bpmPulse > 0.05f)
+            {
+                const float glowHalfW = 0.0024f * m_stageVfx.glowRadiusScale;
+                const uint8_t glowBotA = static_cast<uint8_t>(std::round(34.0f * bpmPulse * opacity));
+                renderer.SetBlendMode(sakura::core::BlendMode::Additive);
+                renderer.DrawGradientRect(
+                    { x - glowHalfW, 0.22f, glowHalfW * 2.0f, JUDGE_LINE_Y - 0.22f },
+                    divCol.WithAlpha(0), divCol.WithAlpha(0),
+                    divCol.WithAlpha(glowBotA), divCol.WithAlpha(glowBotA));
+                renderer.SetBlendMode(sakura::core::BlendMode::Alpha);
+            }
+            renderer.DrawLine(x, 0.120f, x, 0.916f, divCol, 0.00095f + 0.00030f * bpmPulse);
         }
     }
 
@@ -1889,19 +2100,20 @@ void SceneGame::RenderTrack(sakura::core::Renderer& renderer)
             const bool isBar = (b % 4 == 0);
             renderer.DrawLine(
                 TRACK_X + 0.003f, by, TRACK_X + TRACK_W - 0.003f, by,
-                isBar ? sakura::core::Color{ 250, 216, 157, static_cast<uint8_t>(68 * opacity) }
-                      : sakura::core::Color{ 176, 186, 218, static_cast<uint8_t>(26 * opacity) },
-                isBar ? 0.0015f : 0.0009f);
+                isBar ? sakura::core::Color{ 250, 216, 157, static_cast<uint8_t>(64 * opacity) }
+                      : sakura::core::Color{ 176, 186, 218, static_cast<uint8_t>(22 * opacity) },
+                isBar ? 0.0014f : 0.00085f);
         }
     }
 
-    // ── 轨道外框鎏金边轨 ─────────────────────────────────────────────────────
+    // ── 轨道外框黑曜石鎏金边轨 ───────────────────────────────────────────────
     renderer.DrawRoundedRectOutlineGradient(
         trackCard, 0.014f,
-        ToCoreColor(skin.judgeLine, static_cast<uint8_t>(165 * opacity)),
-        ToCoreColor(skin.outerGemTop, static_cast<uint8_t>(95 * opacity)), 0.0018f, 10);
+        ToCoreColor(skin.judgeLine, static_cast<uint8_t>(172 * opacity)),
+        ToCoreColor(skin.outerGemTop, static_cast<uint8_t>(98 * opacity)), 0.0018f, 12);
 
-    // ── 按键丝绸光柱（Additive）与键帽底座 ──────────────────────────────────
+    // ── 向上收束柔和按键光柱（Keybeams）与键帽底座 ───────────────────────────
+    const float beamH = std::clamp(m_stageVfx.keybeamHeightNorm, 0.06f, 0.52f);
     for (int i = 0; i < LANE_COUNT; ++i)
     {
         const float x = GetLaneX(i);
@@ -1910,21 +2122,33 @@ void SceneGame::RenderTrack(sakura::core::Renderer& renderer)
         const sakura::core::Color accent = outerLane
             ? ToCoreColor(skin.outerGemTop, 255)
             : ToCoreColor(skin.innerGemTop, 255);
-        const float energy = std::max(m_lanePressed[i] ? 0.88f : 0.0f, m_lanePulse[i]);
+        const bool heldDown = m_session.Lanes()[static_cast<std::size_t>(i)] || m_lanePressed[static_cast<std::size_t>(i)];
+        const float energy = std::max(heldDown ? 0.90f : 0.0f, m_lanePulse[static_cast<std::size_t>(i)]);
 
         if (energy > 0.02f)
         {
+            const float topY = std::max(0.122f, JUDGE_LINE_Y - beamH);
+            const float coreTopY = std::max(0.126f, JUDGE_LINE_Y - beamH * 0.84f);
+            const uint8_t outerA = static_cast<uint8_t>(std::clamp(std::round(energy * 96.0f * opacity), 0.0f, 255.0f));
+            const uint8_t coreA  = static_cast<uint8_t>(std::clamp(std::round(energy * 138.0f * opacity), 0.0f, 255.0f));
             renderer.SetBlendMode(sakura::core::BlendMode::Additive);
-            const uint8_t bAlpha = static_cast<uint8_t>(energy * 115.0f * opacity);
             renderer.DrawQuad(
-                { x + 0.008f, 0.34f }, { x + LANE_W - 0.008f, 0.34f },
-                { x + LANE_W - 0.001f, JUDGE_LINE_Y }, { x + 0.001f, JUDGE_LINE_Y },
+                { cx - LANE_W * 0.21f, topY }, { cx + LANE_W * 0.21f, topY },
+                { x + LANE_W - 0.002f, JUDGE_LINE_Y }, { x + 0.002f, JUDGE_LINE_Y },
                 accent.WithAlpha(0), accent.WithAlpha(0),
-                accent.WithAlpha(bAlpha), accent.WithAlpha(bAlpha));
+                accent.WithAlpha(outerA), accent.WithAlpha(outerA));
+            renderer.DrawQuad(
+                { cx - LANE_W * 0.065f, coreTopY }, { cx + LANE_W * 0.065f, coreTopY },
+                { cx + LANE_W * 0.25f,  JUDGE_LINE_Y }, { cx - LANE_W * 0.25f,  JUDGE_LINE_Y },
+                { 255, 248, 234, 0 }, { 255, 248, 234, 0 },
+                { 255, 246, 224, coreA }, { 255, 246, 224, coreA });
             if (glowOn)
             {
-                renderer.DrawRadialGradient(cx, JUDGE_LINE_Y, LANE_W * 0.62f, 0.036f,
-                    ToCoreColor(skin.judgeLine, static_cast<uint8_t>(energy * 140.0f)), accent.WithAlpha(0), 32);
+                renderer.DrawRadialGradient(
+                    cx, JUDGE_LINE_Y,
+                    LANE_W * 0.62f * m_stageVfx.glowRadiusScale,
+                    0.036f * m_stageVfx.glowRadiusScale,
+                    ToCoreColor(skin.judgeLine, static_cast<uint8_t>(energy * 142.0f)), accent.WithAlpha(0), 32);
             }
             renderer.SetBlendMode(sakura::core::BlendMode::Alpha);
         }
@@ -1957,21 +2181,30 @@ void SceneGame::RenderTrack(sakura::core::Renderer& renderer)
             sakura::core::TextAlign::Center);
     }
 
-    // ── 第 5 键：底部全宽鎏金樱枝横梁底座 ───────────────────────────────────
+    // ── 第 5 键：底部全宽鎏金樱枝横梁底座与上束柔光柱 ────────────────────────
     {
-        const bool thumbDown = m_lanePressed[sakura::game::kThumbLaneIndex];
+        const bool thumbDown = m_session.Lanes()[sakura::game::kThumbLaneIndex] || m_lanePressed[sakura::game::kThumbLaneIndex];
         const float thumbEnergy = std::max(thumbDown ? 0.90f : 0.0f, m_lanePulse[sakura::game::kThumbLaneIndex]);
         const sakura::core::Color thumbTop = ToCoreColor(skin.thumbGemTop, 255);
         const sakura::core::Color thumbBot = ToCoreColor(skin.thumbGemBot, 255);
         if (thumbEnergy > 0.02f)
         {
+            const float thumbBeamTopY = std::max(0.14f, JUDGE_LINE_Y - beamH * 0.78f);
+            const uint8_t thumbOuterA = static_cast<uint8_t>(std::clamp(std::round(thumbEnergy * 76.0f * opacity), 0.0f, 255.0f));
+            const uint8_t thumbCoreA  = static_cast<uint8_t>(std::clamp(std::round(thumbEnergy * 104.0f * opacity), 0.0f, 255.0f));
             renderer.SetBlendMode(sakura::core::BlendMode::Additive);
             renderer.DrawQuad(
-                { TRACK_X + 0.010f, 0.56f }, { TRACK_X + TRACK_W - 0.010f, 0.56f },
+                { TRACK_X + TRACK_W * 0.16f, thumbBeamTopY }, { TRACK_X + TRACK_W * 0.84f, thumbBeamTopY },
                 { TRACK_X + TRACK_W - 0.002f, JUDGE_LINE_Y }, { TRACK_X + 0.002f, JUDGE_LINE_Y },
                 thumbTop.WithAlpha(0), thumbTop.WithAlpha(0),
-                thumbTop.WithAlpha(static_cast<uint8_t>(thumbEnergy * 88.0f * opacity)),
-                thumbBot.WithAlpha(static_cast<uint8_t>(thumbEnergy * 88.0f * opacity)));
+                thumbTop.WithAlpha(thumbOuterA), thumbBot.WithAlpha(thumbOuterA));
+            renderer.DrawQuad(
+                { TRACK_X + TRACK_W * 0.30f, std::min(JUDGE_LINE_Y, thumbBeamTopY + beamH * 0.16f) },
+                { TRACK_X + TRACK_W * 0.70f, std::min(JUDGE_LINE_Y, thumbBeamTopY + beamH * 0.16f) },
+                { TRACK_X + TRACK_W * 0.88f, JUDGE_LINE_Y },
+                { TRACK_X + TRACK_W * 0.12f, JUDGE_LINE_Y },
+                { 255, 248, 232, 0 }, { 255, 248, 232, 0 },
+                { 255, 242, 210, thumbCoreA }, { 255, 242, 210, thumbCoreA });
             renderer.SetBlendMode(sakura::core::BlendMode::Alpha);
         }
         const sakura::core::Color thumbPressDark{
@@ -1994,26 +2227,59 @@ void SceneGame::RenderTrack(sakura::core::Renderer& renderer)
             sakura::core::TextAlign::Center);
     }
 
-    // ── 鎏金樱华判定线与菱形端饰 ────────────────────────────────────────────
+    // ── 双层鎏金棱镜判定光梁（外层棱镜玻璃光带 + 内层高光金核）─────────────
     const bool feverOn = m_session.Score().IsFeverActive();
     const sakura::core::Color judgeLineCol = ToCoreColor(skin.judgeLine);
+    const float waveBoost = std::clamp(m_stageVfx.comboMilestoneWaveAlpha, 0.0f, 1.0f);
     if (glowOn)
     {
+        const uint8_t glowBarA = static_cast<uint8_t>(std::clamp(
+            std::round((feverOn ? 182.0f : 140.0f) + pulse * 52.0f + waveBoost * 45.0f), 0.0f, 255.0f));
         sakura::effects::GlowEffect::DrawGlowBar(
-            renderer, TRACK_X, JUDGE_LINE_Y - 0.003f, TRACK_W, 0.006f,
-            feverOn ? sakura::core::Color{ 255, 226, 152, static_cast<uint8_t>(175 + pulse * 65.0f) }
-                    : judgeLineCol.WithAlpha(static_cast<uint8_t>(135 + pulse * 55.0f)), 0.010f, 4);
+            renderer, TRACK_X, JUDGE_LINE_Y - 0.0032f, TRACK_W, 0.0064f,
+            feverOn ? sakura::core::Color{ 255, 228, 156, glowBarA }
+                    : judgeLineCol.WithAlpha(glowBarA),
+            0.010f * m_stageVfx.glowRadiusScale, 4);
     }
-    renderer.DrawLine(TRACK_X - 0.004f, JUDGE_LINE_Y, TRACK_X + TRACK_W + 0.004f, JUDGE_LINE_Y,
-                      judgeLineCol, 0.0028f);
-    const float dHalf = 0.0065f;
-    for (float endX : { TRACK_X - 0.006f, TRACK_X + TRACK_W + 0.006f })
+    const float beamL = TRACK_X - 0.005f;
+    const float beamR = TRACK_X + TRACK_W + 0.005f;
+    const uint8_t prismEdgeA = static_cast<uint8_t>(std::clamp(std::round((118.0f + 40.0f * bpmPulse) * opacity), 0.0f, 255.0f));
+    const uint8_t prismMidA  = static_cast<uint8_t>(std::clamp(std::round((208.0f + 32.0f * pulse) * opacity), 0.0f, 255.0f));
+    const sakura::core::Color prismPink = ToCoreColor(skin.outerGemTop, prismEdgeA);
+    const sakura::core::Color prismCyan = ToCoreColor(skin.innerGemTop, prismEdgeA);
+    const sakura::core::Color prismGold = feverOn
+        ? sakura::core::Color{ 255, 236, 168, prismMidA }
+        : judgeLineCol.WithAlpha(prismMidA);
+    // 第一层：上下斜切折射棱镜玻璃带
+    renderer.DrawQuad(
+        { beamL + 0.003f, JUDGE_LINE_Y - 0.0046f }, { beamR - 0.003f, JUDGE_LINE_Y - 0.0046f },
+        { beamR,          JUDGE_LINE_Y           }, { beamL,          JUDGE_LINE_Y           },
+        prismPink.WithAlpha(static_cast<uint8_t>(prismEdgeA * 0.35f)),
+        prismCyan.WithAlpha(static_cast<uint8_t>(prismEdgeA * 0.35f)),
+        prismGold, prismGold);
+    renderer.DrawQuad(
+        { beamL,          JUDGE_LINE_Y           }, { beamR,          JUDGE_LINE_Y           },
+        { beamR - 0.003f, JUDGE_LINE_Y + 0.0046f }, { beamL + 0.003f, JUDGE_LINE_Y + 0.0046f },
+        prismGold, prismGold,
+        prismPink.WithAlpha(static_cast<uint8_t>(prismEdgeA * 0.42f)),
+        prismCyan.WithAlpha(static_cast<uint8_t>(prismEdgeA * 0.42f)));
+    // 第二层：锐利象牙鎏金高光核与双层菱形端饰
+    renderer.DrawLine(beamL, JUDGE_LINE_Y, beamR, JUDGE_LINE_Y,
+                      { 255, 250, 236, static_cast<uint8_t>(248 * opacity) }, 0.0021f);
+    const float dHalf = 0.0072f;
+    for (float endX : { TRACK_X - 0.0065f, TRACK_X + TRACK_W + 0.0065f })
     {
         renderer.DrawQuad(
-            { endX, JUDGE_LINE_Y - dHalf }, { endX + dHalf * 0.65f, JUDGE_LINE_Y },
-            { endX, JUDGE_LINE_Y + dHalf }, { endX - dHalf * 0.65f, JUDGE_LINE_Y },
-            judgeLineCol, ToCoreColor(skin.outerGemTop, 235),
-            judgeLineCol, ToCoreColor(skin.outerGemTop, 235));
+            { endX, JUDGE_LINE_Y - dHalf }, { endX + dHalf * 0.68f, JUDGE_LINE_Y },
+            { endX, JUDGE_LINE_Y + dHalf }, { endX - dHalf * 0.68f, JUDGE_LINE_Y },
+            prismGold, ToCoreColor(skin.outerGemTop, 235),
+            prismGold, ToCoreColor(skin.innerGemTop, 235));
+        const float dInner = dHalf * 0.46f;
+        renderer.DrawQuad(
+            { endX, JUDGE_LINE_Y - dInner }, { endX + dInner * 0.68f, JUDGE_LINE_Y },
+            { endX, JUDGE_LINE_Y + dInner }, { endX - dInner * 0.68f, JUDGE_LINE_Y },
+            { 255, 252, 242, 250 }, { 255, 244, 212, 245 },
+            { 255, 252, 242, 250 }, { 255, 244, 212, 245 });
     }
 
     // ── 右侧鼠标旋律琉璃舞台框 ───────────────────────────────────────────────
@@ -2226,6 +2492,13 @@ void SceneGame::RenderKeyboardNotes(sakura::core::Renderer& renderer)
             rimGold = { 156, 92, 102, static_cast<uint8_t>(168 * alpha) };
         }
 
+        const float kbSw = std::max(1.0f, static_cast<float>(renderer.GetScreenWidth()));
+        const float kbSh = std::max(1.0f, static_cast<float>(renderer.GetScreenHeight()));
+        const float kbShort = std::min(kbSw, kbSh);
+        const float kbSxAspect = kbShort / kbSw;
+        const float kbSyAspect = kbShort / kbSh;
+        const float kbGlowScale = m_stageVfx.glowRadiusScale;
+
         switch (note.type)
         {
         case sakura::game::NoteType::Tap:
@@ -2240,18 +2513,28 @@ void SceneGame::RenderKeyboardNotes(sakura::core::Renderer& renderer)
 
             if (judgedHit)
             {
+                const float flareGrow = 1.0f + (1.0f - alpha) * 1.45f;
+                const float dR = (isThumb ? 0.026f : 0.021f) * flareGrow;
+                const sakura::core::Color flareCore{ 255, 252, 238, static_cast<uint8_t>(242 * alpha) };
+                const sakura::core::Color flareRim  = rimGold.WithAlpha(static_cast<uint8_t>(205 * alpha));
                 renderer.SetBlendMode(sakura::core::BlendMode::Additive);
-                renderer.DrawRadialGradient(centerX, JUDGE_LINE_Y, tapW * 0.74f, NOTE_H * 2.15f,
-                    { 255, 250, 228, static_cast<uint8_t>(215 * alpha) },
-                    { 252, 214, 144, 0 }, 28);
-                renderer.DrawLine(centerX - tapW * 0.62f, JUDGE_LINE_Y, centerX + tapW * 0.62f, JUDGE_LINE_Y,
-                    { 255, 252, 240, static_cast<uint8_t>(230 * alpha) }, 0.0028f);
+                renderer.DrawRadialGradient(centerX, JUDGE_LINE_Y,
+                    tapW * 0.76f * kbGlowScale, NOTE_H * 2.25f * kbGlowScale,
+                    { 255, 250, 228, static_cast<uint8_t>(215 * alpha) }, { 252, 214, 144, 0 }, 28);
+                renderer.DrawQuad(
+                    { centerX, JUDGE_LINE_Y - dR * kbSyAspect },
+                    { centerX + dR * kbSxAspect, JUDGE_LINE_Y },
+                    { centerX, JUDGE_LINE_Y + dR * kbSyAspect },
+                    { centerX - dR * kbSxAspect, JUDGE_LINE_Y },
+                    flareCore, flareRim, flareCore, flareRim);
+                renderer.DrawLine(centerX - tapW * 0.66f, JUDGE_LINE_Y, centerX + tapW * 0.66f, JUDGE_LINE_Y,
+                    { 255, 252, 240, static_cast<uint8_t>(232 * alpha) }, 0.0026f);
                 renderer.SetBlendMode(sakura::core::BlendMode::Alpha);
             }
             else if (glowOn && !judgedMiss)
             {
                 renderer.SetBlendMode(sakura::core::BlendMode::Additive);
-                renderer.DrawRadialGradient(centerX, ry, nw * 0.55f, NOTE_H * 1.45f,
+                renderer.DrawRadialGradient(centerX, ry, nw * 0.55f * kbGlowScale, NOTE_H * 1.45f * kbGlowScale,
                     gemTop.WithAlpha(static_cast<uint8_t>(82 * alpha)), gemTop.WithAlpha(0), 24);
                 renderer.SetBlendMode(sakura::core::BlendMode::Alpha);
             }
@@ -2287,11 +2570,11 @@ void SceneGame::RenderKeyboardNotes(sakura::core::Renderer& renderer)
         }
         case sakura::game::NoteType::Hold:
         {
-            bool isHolding = note.isJudged && (note.result == sakura::game::JudgeResult::None);
-            float headY = judgedHit ? std::min(ry, JUDGE_LINE_Y) : ry;
-            float topY = std::min(headY, tailY);
-            float botY = std::max(headY, tailY);
-            float bodyH = std::max(0.004f, botY - topY);
+            const bool isHolding = note.isJudged && (note.result == sakura::game::JudgeResult::None);
+            const float headY = judgedHit ? std::min(ry, JUDGE_LINE_Y) : ry;
+            const float topY = std::min(headY, tailY);
+            const float botY = std::max(headY, tailY);
+            const float bodyH = std::max(0.004f, botY - topY);
 
             const float headModA = (hasVisualMod && !judgedMiss) ? calcKbModAlpha(headY) : 1.0f;
             const float tailModA = (hasVisualMod && !judgedMiss) ? calcKbModAlpha(tailY) : 1.0f;
@@ -2302,37 +2585,50 @@ void SceneGame::RenderKeyboardNotes(sakura::core::Renderer& renderer)
             const float tailAlpha = alpha * tailModA;
             const float bodyAlpha = alpha * bodyModA;
 
-            const uint8_t bodyA = static_cast<uint8_t>((isHolding ? 205.0f : 158.0f) * bodyAlpha);
-            const float padA = isThumb ? 0.022f : 0.011f;
-            const float padC = isThumb ? 0.048f : 0.020f;
-            const sakura::core::NormRect auraRect{ lx + padA, topY, nw - padA * 2.0f, bodyH };
-            const sakura::core::NormRect coreRect{ lx + padC, topY, nw - padC * 2.0f, bodyH };
+            // ── 3 层 Hold 长条：1. 半透琉璃护套 + 2. 高亮内芯 + 3. 尾端封帽 ─────
+            const uint8_t sheathA = static_cast<uint8_t>((isHolding ? 156.0f : 118.0f) * bodyAlpha);
+            const uint8_t coreA   = static_cast<uint8_t>((isHolding ? 242.0f : 204.0f) * bodyAlpha);
+            const float padSheath = isThumb ? 0.020f : 0.0095f;
+            const float padCore   = isThumb ? 0.056f : 0.0245f;
+            const sakura::core::NormRect sheathRect{ lx + padSheath, topY, nw - padSheath * 2.0f, bodyH };
+            const sakura::core::NormRect coreRect  { lx + padCore,   topY, nw - padCore   * 2.0f, bodyH };
 
-            if (bodyA > 1)
+            if (sheathA > 1)
             {
-                renderer.DrawRoundedGradientRect(
-                    auraRect, 0.006f,
-                    gemBot.WithAlpha(static_cast<uint8_t>(bodyA * 0.68f)),
-                    gemBot.WithAlpha(static_cast<uint8_t>(bodyA * 0.68f)),
-                    gemTop.WithAlpha(bodyA),
-                    gemTop.WithAlpha(bodyA), 6, true);
-                renderer.DrawRoundedGradientRect(
-                    coreRect, 0.004f,
-                    { 255, 246, 236, static_cast<uint8_t>(bodyA * 0.55f) },
-                    { 255, 246, 236, static_cast<uint8_t>(bodyA * 0.55f) },
-                    rimGold.WithAlpha(static_cast<uint8_t>(bodyA * 0.92f)),
-                    rimGold.WithAlpha(static_cast<uint8_t>(bodyA * 0.92f)), 6, true);
+                const sakura::core::Color sheathTop = LerpCoreColor({ 18, 24, 46, sheathA }, gemBot.WithAlpha(sheathA), 0.45f);
+                const sakura::core::Color sheathBot = LerpCoreColor({ 24, 30, 56, sheathA }, gemTop.WithAlpha(sheathA), 0.62f);
+                renderer.DrawRoundedGradientRect(sheathRect, 0.0065f, sheathTop, sheathTop, sheathBot, sheathBot, 6, true);
                 renderer.DrawRoundedRectOutlineGradient(
-                    auraRect, 0.006f,
-                    rimGold.WithAlpha(static_cast<uint8_t>(165 * bodyAlpha)),
-                    gemTop.WithAlpha(static_cast<uint8_t>(120 * bodyAlpha)), 0.0012f, 6);
+                    sheathRect, 0.0065f,
+                    rimGold.WithAlpha(static_cast<uint8_t>(178 * bodyAlpha)),
+                    gemTop.WithAlpha(static_cast<uint8_t>(132 * bodyAlpha)), 0.0012f, 6);
+                renderer.DrawRoundedGradientRect(
+                    coreRect, 0.0040f,
+                    { 255, 250, 238, static_cast<uint8_t>(coreA * 0.86f) },
+                    { 255, 250, 238, static_cast<uint8_t>(coreA * 0.86f) },
+                    rimGold.WithAlpha(coreA),
+                    rimGold.WithAlpha(coreA), 6, true);
+                renderer.DrawLine(
+                    lx + nw * 0.5f, topY + 0.002f, lx + nw * 0.5f, botY - 0.002f,
+                    { 255, 253, 246, static_cast<uint8_t>(coreA * 0.92f) }, 0.0013f);
             }
 
-            // 尾部封口胶囊
+            // 第三层：棱镜封口尾帽
             if (tailAlpha > 0.005f)
             {
-                const sakura::core::NormRect tailCap{ lx + 0.008f, tailY - NOTE_H * 0.34f, nw - 0.016f, NOTE_H * 0.68f };
-                renderer.DrawRoundedRect(tailCap, 0.005f, rimGold.WithAlpha(static_cast<uint8_t>(205 * tailAlpha)), true, 6);
+                const float capX = lx + (isThumb ? 0.016f : 0.0075f);
+                const float capW = nw - (isThumb ? 0.032f : 0.0150f);
+                const sakura::core::NormRect tailCap{ capX, tailY - NOTE_H * 0.36f, capW, NOTE_H * 0.72f };
+                renderer.DrawRoundedGradientRect(
+                    tailCap, 0.005f,
+                    { 255, 248, 232, static_cast<uint8_t>(228 * tailAlpha) },
+                    { 255, 248, 232, static_cast<uint8_t>(228 * tailAlpha) },
+                    rimGold.WithAlpha(static_cast<uint8_t>(212 * tailAlpha)),
+                    gemTop.WithAlpha(static_cast<uint8_t>(205 * tailAlpha)), 6, true);
+                renderer.DrawRoundedRectOutlineGradient(
+                    tailCap, 0.005f,
+                    { 255, 252, 244, static_cast<uint8_t>(242 * tailAlpha) },
+                    rimGold.WithAlpha(static_cast<uint8_t>(185 * tailAlpha)), 0.0013f, 6);
             }
 
             // 头部琉璃晶石
@@ -2361,9 +2657,17 @@ void SceneGame::RenderKeyboardNotes(sakura::core::Renderer& renderer)
             {
                 const float cx = lx + nw * 0.5f;
                 const float spin = m_judgePulsePhase * 220.0f;
+                const float holdDiamondR = 0.014f * (0.90f + 0.15f * std::sin(m_judgePulsePhase * 12.0f));
                 renderer.SetBlendMode(sakura::core::BlendMode::Additive);
-                renderer.DrawRadialGradient(cx, JUDGE_LINE_Y, nw * 0.55f, 0.045f,
-                    { 252, 224, 166, 125 }, { 246, 178, 206, 0 }, 32);
+                renderer.DrawRadialGradient(cx, JUDGE_LINE_Y, nw * 0.56f * kbGlowScale, 0.045f * kbGlowScale,
+                    { 252, 224, 166, 132 }, { 246, 178, 206, 0 }, 32);
+                renderer.DrawQuad(
+                    { cx, JUDGE_LINE_Y - holdDiamondR * kbSyAspect },
+                    { cx + holdDiamondR * kbSxAspect, JUDGE_LINE_Y },
+                    { cx, JUDGE_LINE_Y + holdDiamondR * kbSyAspect },
+                    { cx - holdDiamondR * kbSxAspect, JUDGE_LINE_Y },
+                    { 255, 252, 238, 215 }, { 252, 220, 158, 185 },
+                    { 255, 252, 238, 215 }, { 246, 178, 206, 185 });
                 renderer.SetBlendMode(sakura::core::BlendMode::Alpha);
                 renderer.DrawArc(cx, JUDGE_LINE_Y, 0.024f, spin, spin + 140.0f, { 252, 228, 172, 230 }, 0.0020f, 24);
                 renderer.DrawArc(cx, JUDGE_LINE_Y, 0.024f, spin + 180.0f, spin + 320.0f, { 246, 178, 206, 220 }, 0.0020f, 24);
@@ -2376,13 +2680,153 @@ void SceneGame::RenderKeyboardNotes(sakura::core::Renderer& renderer)
     }
 }
 
+// ── RenderSynergyLinkArcs ─────────────────────────────────────────────────────
+void SceneGame::RenderSynergyLinkArcs(sakura::core::Renderer& renderer)
+{
+    if (m_gameState.GetPhase() == sakura::game::GamePhase::Idle) return;
+
+    const auto& cfg = sakura::core::Config::GetInstance();
+    const bool glowOn = cfg.Get<bool>("graphics.glow", true);
+    const bool reducedMotion = cfg.Get<bool>("graphics.reduced_motion", false);
+    const bool lowDistraction = cfg.Get<bool>("gameplay.low_distraction", false);
+    const int now = m_gameState.GetCurrentTime();
+    const float curSv = m_gameState.GetCurrentSVSpeed(now);
+    const auto activeKb = m_gameState.GetActiveKeyboardNotes();
+    const auto activeMs = m_gameState.GetActiveMouseNotes();
+    if (activeKb.empty() || activeMs.empty()) return;
+
+    const bool hasVisualMod =
+        (m_options.modFlags & (sakura::game::ModBit(sakura::game::ModFlags::Hidden) |
+                               sakura::game::ModBit(sakura::game::ModFlags::FadeIn))) != 0;
+    const float sw = std::max(1.0f, static_cast<float>(renderer.GetScreenWidth()));
+    const float sh = std::max(1.0f, static_cast<float>(renderer.GetScreenHeight()));
+    const float minDim = std::min(sw, sh);
+    const float sxAspect = minDim / sw;
+    const float syAspect = minDim / sh;
+    const float edge = std::min(sw * MOUSE_W, sh * MOUSE_H);
+
+    std::vector<sakura::core::RibbonNode> auraNodes;
+    std::vector<sakura::core::RibbonNode> coreNodes;
+
+    for (const auto& mn : activeMs)
+    {
+        if (mn.isJudged || mn.linkId <= 0) continue;
+        if (mn.time - now > m_approachMs) continue;
+        float msAlpha = mn.alpha;
+        if (hasVisualMod)
+        {
+            const float msProg = std::clamp(
+                1.0f - static_cast<float>(mn.time - now) / static_cast<float>(std::max(1, m_approachMs)), 0.0f, 1.0f);
+            msAlpha *= std::clamp(sakura::game::ComputeModNoteAlpha(m_options.modFlags, msProg), 0.0f, 1.0f);
+        }
+        if (msAlpha <= 0.02f) continue;
+
+        const float mx = MOUSE_X + mn.x * MOUSE_W;
+        const float my = MOUSE_Y + mn.y * MOUSE_H;
+        const float msRadius = sakura::game::Judge::GetMouseHitTolerance(mn) * edge / minDim;
+
+        for (const auto& kb : activeKb)
+        {
+            if (kb.isJudged || kb.linkId != mn.linkId) continue;
+            const float ky = CalcNoteRenderY(kb.time, now, curSv);
+            if (ky < 0.115f || ky > JUDGE_LINE_Y + 0.020f) continue;
+            float kbAlpha = kb.alpha;
+            if (hasVisualMod)
+            {
+                const float kbProg = std::clamp((ky - 0.118f) / (JUDGE_LINE_Y - 0.118f), 0.0f, 1.0f);
+                kbAlpha *= std::clamp(sakura::game::ComputeModNoteAlpha(m_options.modFlags, kbProg), 0.0f, 1.0f);
+            }
+            const float pairVis = std::clamp(std::min(msAlpha, kbAlpha), 0.0f, 1.0f);
+            if (pairVis <= 0.02f) continue;
+
+            const float kx = (kb.lane == sakura::game::kThumbLaneIndex)
+                ? (TRACK_X + TRACK_W * 0.5f)
+                : (GetLaneX(kb.lane) + LANE_W * 0.5f);
+            const float arcPhase = reducedMotion ? 0.0f : (m_judgePulsePhase * 2.8f);
+            const auto sampled = sakura::effects::SampleSynergyLinkArc(
+                sakura::effects::StagePoint{ kx, ky },
+                sakura::effects::StagePoint{ mx, my },
+                std::max(4, m_stageVfx.linkArcSamples),
+                m_stageVfx.linkArcSagNorm,
+                arcPhase);
+            if (sampled.size() < 2) continue;
+
+            const int nPts = static_cast<int>(sampled.size());
+            auraNodes.clear();
+            coreNodes.clear();
+            auraNodes.reserve(sampled.size());
+            coreNodes.reserve(sampled.size());
+            constexpr float kPiVal = 3.14159265358979323846f;
+            const float pulsePos = reducedMotion ? 0.5f : std::fmod(m_judgePulsePhase * 1.45f, 1.0f);
+
+            for (int i = 0; i < nPts; ++i)
+            {
+                const float u = static_cast<float>(i) / static_cast<float>(std::max(1, nPts - 1));
+                const float midBell = std::sin(u * kPiVal);
+                const float pulseBoost = (!reducedMotion && !lowDistraction)
+                    ? std::exp(-18.0f * (u - pulsePos) * (u - pulsePos))
+                    : 0.0f;
+                const sakura::core::Color goldGlow  { 255, 224, 144, static_cast<uint8_t>(std::round(138.0f * pairVis)) };
+                const sakura::core::Color pinkGlow  { 248, 168, 210, static_cast<uint8_t>(std::round(138.0f * pairVis)) };
+                const sakura::core::Color auraCol   = LerpCoreColor(goldGlow, pinkGlow, u);
+                const sakura::core::Color goldCore  { 255, 244, 192, static_cast<uint8_t>(std::round(236.0f * pairVis)) };
+                const sakura::core::Color pinkCore  { 252, 188, 218, static_cast<uint8_t>(std::round(236.0f * pairVis)) };
+                const sakura::core::Color strCore   = LerpCoreColor(
+                    LerpCoreColor(goldCore, pinkCore, u),
+                    { 255, 252, 244, static_cast<uint8_t>(std::round(252.0f * pairVis)) },
+                    0.35f * pulseBoost);
+                const sakura::core::Color strEdge   = auraCol.WithAlpha(static_cast<uint8_t>(std::round(108.0f * pairVis)));
+
+                auraNodes.push_back({
+                    sampled[static_cast<std::size_t>(i)].x,
+                    sampled[static_cast<std::size_t>(i)].y,
+                    (0.0082f + 0.0046f * midBell) * m_stageVfx.glowRadiusScale,
+                    auraCol,
+                    auraCol.WithAlpha(0)
+                });
+                coreNodes.push_back({
+                    sampled[static_cast<std::size_t>(i)].x,
+                    sampled[static_cast<std::size_t>(i)].y,
+                    0.0028f + 0.0012f * midBell + 0.0010f * pulseBoost,
+                    strCore,
+                    strEdge
+                });
+            }
+
+            if (glowOn)
+            {
+                renderer.SetBlendMode(sakura::core::BlendMode::Additive);
+                renderer.DrawRibbonStrip(auraNodes.data(), nPts, true);
+                renderer.SetBlendMode(sakura::core::BlendMode::Alpha);
+            }
+            renderer.DrawRibbonStrip(coreNodes.data(), nPts, true);
+
+            const float anchorD = 0.0085f;
+            const uint8_t anchorA = static_cast<uint8_t>(std::round(220.0f * pairVis));
+            renderer.DrawQuad(
+                { kx, ky - anchorD * syAspect }, { kx + anchorD * sxAspect, ky },
+                { kx, ky + anchorD * syAspect }, { kx - anchorD * sxAspect, ky },
+                { 255, 248, 224, anchorA }, { 255, 222, 152, anchorA },
+                { 255, 248, 224, anchorA }, { 248, 176, 210, anchorA });
+            renderer.DrawCircleOutline(mx, my, msRadius * 1.15f,
+                { 255, 232, 168, static_cast<uint8_t>(std::round(218.0f * pairVis)) }, 0.0019f, 52);
+            renderer.DrawCircleOutline(mx, my, msRadius * 1.25f,
+                { 250, 182, 214, static_cast<uint8_t>(std::round(162.0f * pairVis)) }, 0.0013f, 52);
+        }
+    }
+}
+
 // ── RenderMouseNotes ──────────────────────────────────────────────────────────
 void SceneGame::RenderMouseNotes(sakura::core::Renderer& renderer)
 {
     if (m_gameState.GetPhase() == sakura::game::GamePhase::Idle) return;
 
+    const auto& cfg = sakura::core::Config::GetInstance();
     const auto& skin = sakura::core::SkinManager::GetInstance().GetActiveSkin();
-    const bool glowOn = sakura::core::Config::GetInstance().Get<bool>("graphics.glow", true);
+    const bool glowOn = cfg.Get<bool>("graphics.glow", true);
+    const bool msReducedMotion = cfg.Get<bool>("graphics.reduced_motion", false);
+    const bool msLowDistraction = cfg.Get<bool>("gameplay.low_distraction", false);
+    const bool feverActive = m_session.Score().IsFeverActive();
     int now = m_gameState.GetCurrentTime();
     auto activeNotes = m_gameState.GetActiveMouseNotes();
     const bool hasVisualMod =
@@ -2397,41 +2841,37 @@ void SceneGame::RenderMouseNotes(sakura::core::Renderer& renderer)
         return std::clamp(sakura::game::ComputeModNoteAlpha(m_options.modFlags, normalizedProgress), 0.0f, 1.0f);
     };
 
+    const float msSw = std::max(1.0f, static_cast<float>(renderer.GetScreenWidth()));
+    const float msSh = std::max(1.0f, static_cast<float>(renderer.GetScreenHeight()));
+    const float msMinDim = std::min(msSw, msSh);
+    const float msSxAspect = msMinDim / msSw;
+    const float msSyAspect = msMinDim / msSh;
+    const float msGlowScale = m_stageVfx.glowRadiusScale;
+    const int   ringSegs = std::clamp(m_stageVfx.approachRingSegments, 28, 128);
+    const float baseApproachStroke = std::clamp(m_stageVfx.approachStrokeNorm, 0.0012f, 0.0060f);
+    std::vector<sakura::core::NormPoint> sliderCurveSamples;
+    std::vector<float> sliderCumLengths;
+
     auto drawGradientApproachRing = [&](float sx,
                                         float sy,
-                                        float radius,
-                                        float thickness,
+                                        float ringRadius,
                                         const sakura::core::Color& noteColor,
                                         const sakura::game::GuidanceColor& startAccent,
                                         const sakura::game::GuidanceColor& endAccent,
                                         uint8_t ringAlpha,
                                         int noteTimeMs)
     {
-        auto gradient = sakura::game::BuildApproachGradient(
+        const auto warmStyle = sakura::game::BuildWarmApproachRingStyle(
             noteTimeMs,
             now,
             m_approachMs,
             { noteColor.r, noteColor.g, noteColor.b, ringAlpha },
             startAccent,
-            endAccent);
-        constexpr int kRingSegments = 56;
-        for (int seg = 0; seg < kRingSegments; ++seg)
-        {
-            float t0 = static_cast<float>(seg) / static_cast<float>(kRingSegments);
-            float t1 = static_cast<float>(seg + 1) / static_cast<float>(kRingSegments);
-            float midT = (t0 + t1) * 0.5f;
-            auto segColor = ToCoreColor(
-                sakura::game::LerpGuidanceColor(gradient.startColor, gradient.endColor, midT));
-            renderer.DrawArc(
-                sx,
-                sy,
-                radius,
-                -90.0f + t0 * 360.0f,
-                -90.0f + t1 * 360.0f,
-                segColor,
-                thickness,
-                2);
-        }
+            endAccent,
+            ringSegs,
+            feverActive,
+            msLowDistraction);
+        DrawWarmSegmentedRing(renderer, sx, sy, ringRadius, baseApproachStroke, warmStyle, glowOn, msGlowScale);
     };
 
     const auto activeKbNotes = m_gameState.GetActiveKeyboardNotes();
@@ -2510,38 +2950,32 @@ void SceneGame::RenderMouseNotes(sakura::core::Renderer& renderer)
         float scale = CalcApproachScale(note.time, now);
         uint8_t alpha = static_cast<uint8_t>(effAlpha * 235.0f);
         if (alpha == 0 && note.type == sakura::game::NoteType::Slider) continue;
-        const float edge = std::min(renderer.GetScreenWidth() * MOUSE_W, renderer.GetScreenHeight() * MOUSE_H);
-        const float radius = sakura::game::Judge::GetMouseHitTolerance(note) * edge / std::min(renderer.GetScreenWidth(), renderer.GetScreenHeight());
+        const float edge = std::min(msSw * MOUSE_W, msSh * MOUSE_H);
+        const float radius = sakura::game::Judge::GetMouseHitTolerance(note) * edge / msMinDim;
         const float noteSX = MOUSE_X + note.x * MOUSE_W;
         const float noteSY = MOUSE_Y + note.y * MOUSE_H;
 
-        if (!note.isJudged)
+        if (!note.isJudged && note.linkId <= 0 && !msLowDistraction)
         {
             for (const auto& sp : syncPairs)
             {
                 if (sp.msIndex != mi || sp.kbIndex >= activeKbNotes.size()) continue;
                 const auto& kb = activeKbNotes[sp.kbIndex];
-                if (kb.isJudged) continue;
-
+                if (kb.isJudged || kb.linkId > 0) continue;
                 const float kx = (kb.lane == sakura::game::kThumbLaneIndex)
                     ? (TRACK_X + TRACK_W * 0.5f)
                     : (GetLaneX(kb.lane) + LANE_W * 0.5f);
                 const float ky = std::clamp(CalcNoteRenderY(kb.time, now, curSv), 0.12f, JUDGE_LINE_Y);
                 const std::array<sakura::core::NormPoint, 3> tether = {
                     sakura::core::NormPoint{ kx, ky },
-                    sakura::core::NormPoint{ (kx + noteSX) * 0.5f, std::min(ky, noteSY) - 0.035f },
+                    sakura::core::NormPoint{ (kx + noteSX) * 0.5f, std::min(ky, noteSY) - 0.028f },
                     sakura::core::NormPoint{ noteSX, noteSY }
                 };
-                renderer.DrawCatmullRomRibbon(tether.data(), 3, 0.0040f, 0.0040f,
-                    { 255, 232, 168, static_cast<uint8_t>(alpha * 0.85f) },
-                    { 250, 206, 148, static_cast<uint8_t>(alpha * 0.82f) },
-                    { 255, 224, 152, static_cast<uint8_t>(alpha * 0.28f) },
-                    { 246, 178, 206, static_cast<uint8_t>(alpha * 0.26f) }, 6, true);
-
-                renderer.DrawCircleOutline(noteSX, noteSY, radius * 1.14f,
-                    { 255, 234, 168, static_cast<uint8_t>(alpha * 0.92f) }, 0.0020f, 52);
-                renderer.DrawCircleOutline(noteSX, noteSY, radius * 1.24f,
-                    { 250, 208, 142, static_cast<uint8_t>(alpha * 0.64f) }, 0.0013f, 52);
+                renderer.DrawCatmullRomRibbon(tether.data(), 3, 0.0026f, 0.0026f,
+                    { 255, 232, 168, static_cast<uint8_t>(alpha * 0.52f) },
+                    { 250, 206, 148, static_cast<uint8_t>(alpha * 0.48f) },
+                    { 255, 224, 152, static_cast<uint8_t>(alpha * 0.16f) },
+                    { 246, 178, 206, 0 }, 5, true);
                 break;
             }
         }
@@ -2563,62 +2997,82 @@ void SceneGame::RenderMouseNotes(sakura::core::Renderer& renderer)
         {
         case sakura::game::NoteType::Circle:
         {
-            float sx = noteSX;
-            float sy = noteSY;
-            sakura::core::Color noteColor = ToCoreColor(skin.circleColor, alpha);
+            const float sx = noteSX;
+            const float sy = noteSY;
+            const sakura::core::Color noteColor = judgedMiss
+                ? sakura::core::Color{ 148, 82, 96, alpha }
+                : ToCoreColor(skin.circleColor, alpha);
+            const sakura::core::Color outerRingCol = judgedMiss
+                ? sakura::core::Color{ 176, 102, 114, alpha }
+                : ToCoreColor(skin.chordColor, alpha);
             const sakura::core::Color circleBright{
-                static_cast<uint8_t>(std::min(255, static_cast<int>(skin.circleColor.r) + 18)),
-                static_cast<uint8_t>(std::min(255, static_cast<int>(skin.circleColor.g) + 28)),
-                static_cast<uint8_t>(std::min(255, static_cast<int>(skin.circleColor.b) + 22)),
+                static_cast<uint8_t>(std::min(255, static_cast<int>(noteColor.r) + 22)),
+                static_cast<uint8_t>(std::min(255, static_cast<int>(noteColor.g) + 32)),
+                static_cast<uint8_t>(std::min(255, static_cast<int>(noteColor.b) + 26)),
                 alpha };
 
-            if (glowOn)
+            if (glowOn && !judgedMiss)
             {
                 renderer.SetBlendMode(sakura::core::BlendMode::Additive);
-                renderer.DrawRadialGradient(sx, sy, radius * 1.48f, radius * 1.48f,
-                    noteColor.WithAlpha(static_cast<uint8_t>(alpha * 0.34f)), noteColor.WithAlpha(0), 40);
+                renderer.DrawRadialGradient(sx, sy, radius * 1.48f * msGlowScale, radius * 1.48f * msGlowScale,
+                    noteColor.WithAlpha(static_cast<uint8_t>(alpha * 0.36f)), noteColor.WithAlpha(0), ringSegs);
                 renderer.SetBlendMode(sakura::core::BlendMode::Alpha);
             }
 
+            // 同心双环琉璃圆圈：烟熏琉璃底盘 + 外层鎏金环 + 内层晶石同心环 + 中心星芒核
             renderer.DrawRadialGradient(sx, sy, radius, radius,
-                circleBright.WithAlpha(static_cast<uint8_t>(alpha * 0.42f)),
-                { 48, 34, 68, static_cast<uint8_t>(alpha * 0.30f) }, 48);
-            renderer.DrawRingGradient(sx, sy, radius * 0.76f, radius,
-                ToCoreColor(skin.chordColor, static_cast<uint8_t>(alpha * 0.22f)),
-                noteColor.WithAlpha(static_cast<uint8_t>(alpha * 0.52f)), 48);
-            renderer.DrawCircleOutline(sx, sy, radius,
-                ToCoreColor(skin.chordColor, alpha), 0.0024f, 56);
-            renderer.DrawCircleOutline(sx, sy, radius * 0.72f,
-                circleBright.WithAlpha(static_cast<uint8_t>(alpha * 0.68f)), 0.0012f, 48);
+                { 28, 24, 48, static_cast<uint8_t>(alpha * 0.56f) },
+                noteColor.WithAlpha(static_cast<uint8_t>(alpha * 0.34f)), ringSegs);
+            renderer.DrawRingGradient(sx, sy, radius * 0.80f, radius,
+                outerRingCol.WithAlpha(static_cast<uint8_t>(alpha * 0.18f)),
+                noteColor.WithAlpha(static_cast<uint8_t>(alpha * 0.56f)), ringSegs);
+            renderer.DrawRingGradient(sx, sy, radius * 0.46f, radius * 0.58f,
+                circleBright.WithAlpha(static_cast<uint8_t>(alpha * 0.14f)),
+                circleBright.WithAlpha(static_cast<uint8_t>(alpha * 0.44f)), ringSegs);
+            if (!judgedMiss)
+            {
+                renderer.DrawArc(sx, sy, radius * 0.86f, 205.0f, 325.0f,
+                    { 255, 252, 246, static_cast<uint8_t>(alpha * 0.52f) }, 0.0014f, ringSegs);
+            }
+            renderer.DrawCircleOutline(sx, sy, radius, outerRingCol, 0.0024f, ringSegs);
+            renderer.DrawCircleOutline(sx, sy, radius * 0.58f,
+                circleBright.WithAlpha(static_cast<uint8_t>(alpha * 0.86f)), 0.0015f, ringSegs);
 
-            const float d = radius * 0.22f;
+            const float d = radius * 0.20f;
             renderer.DrawQuad(
-                { sx, sy - d }, { sx + d, sy }, { sx, sy + d }, { sx - d, sy },
-                { 255, 244, 224, alpha }, circleBright,
-                { 255, 244, 224, alpha }, circleBright);
+                { sx, sy - d * msSyAspect }, { sx + d * msSxAspect, sy },
+                { sx, sy + d * msSyAspect }, { sx - d * msSxAspect, sy },
+                { 255, 248, 232, alpha }, circleBright,
+                { 255, 248, 232, alpha }, circleBright);
 
-            drawGradientApproachRing(
-                sx, sy, radius * scale, 0.0026f, noteColor,
-                { skin.approachStart.r, skin.approachStart.g, skin.approachStart.b, static_cast<uint8_t>(alpha * 0.85f) },
-                { skin.approachEnd.r, skin.approachEnd.g, skin.approachEnd.b, static_cast<uint8_t>(alpha * 0.90f) },
-                static_cast<uint8_t>(alpha * 0.85f), note.time);
+            if (!note.isJudged)
+            {
+                drawGradientApproachRing(
+                    sx, sy, radius * scale, noteColor,
+                    { skin.approachStart.r, skin.approachStart.g, skin.approachStart.b, static_cast<uint8_t>(alpha * 0.86f) },
+                    { skin.approachEnd.r, skin.approachEnd.g, skin.approachEnd.b, static_cast<uint8_t>(alpha * 0.92f) },
+                    static_cast<uint8_t>(alpha * 0.88f), note.time);
+            }
             break;
         }
         case sakura::game::NoteType::Slider:
         {
-            float sx = MOUSE_X + note.x * MOUSE_W;
-            float sy = MOUSE_Y + note.y * MOUSE_H;
+            const float sx = MOUSE_X + note.x * MOUSE_W;
+            const float sy = MOUSE_Y + note.y * MOUSE_H;
 
             auto& msNotes = m_gameState.GetMouseNotes();
-            int noteIndex = static_cast<int>(&note - msNotes.data());
+            const int noteIndex = static_cast<int>(&note - msNotes.data());
             const sakura::game::SliderState* ssPtr = nullptr;
             for (const auto& s : m_session.Sliders())
             {
                 if (s.noteIndex == noteIndex) { ssPtr = &s; break; }
             }
-            bool isActive = (ssPtr != nullptr && ssPtr->headJudged);
+            const bool isActive = (ssPtr != nullptr && ssPtr->headJudged);
+            const float sliderProgT = isActive
+                ? std::clamp(static_cast<float>(now - note.time) / static_cast<float>(std::max(1, note.sliderDuration)), 0.0f, 1.0f)
+                : 0.0f;
+            const int sliderSubs = std::clamp(m_stageVfx.sliderSubdivisions, 2, 24);
 
-            // 丝绸样条轨道（起点 → 所有拐点）
             std::vector<sakura::core::NormPoint> pts;
             pts.reserve(note.sliderPath.size() + 1);
             pts.push_back({ sx, sy });
@@ -2627,23 +3081,102 @@ void SceneGame::RenderMouseNotes(sakura::core::Renderer& renderer)
 
             if (pts.size() >= 2)
             {
-                const uint8_t ribCoreA = static_cast<uint8_t>(alpha * (isActive ? 0.88f : 0.68f));
-                const uint8_t ribAuraA = static_cast<uint8_t>(alpha * (isActive ? 0.42f : 0.28f));
-                std::vector<sakura::core::RibbonNode> nodes;
-                nodes.reserve(pts.size());
                 const int nPts = static_cast<int>(pts.size());
-                for (int pi = 0; pi < nPts; ++pi)
+                // 第 1 层：外层丝绸柔光晕（Additive Catmull-Rom）
+                if (glowOn)
                 {
-                    const float u = static_cast<float>(pi) / static_cast<float>(std::max(1, nPts - 1));
-                    const float w = radius * (0.82f - 0.14f * u);
-                    const sakura::core::Color cCore = LerpSkinColor(skin.sliderCore, skin.sliderEdge, u, ribCoreA);
-                    const sakura::core::Color cEdge = LerpSkinColor(
-                        skin.sliderCore, skin.sliderEdge,
-                        std::clamp(u * 0.65f + 0.35f, 0.0f, 1.0f),
-                        static_cast<uint8_t>(ribAuraA * (1.0f - 0.5f * u)));
-                    nodes.push_back({ pts[pi].x, pts[pi].y, w, cCore, cEdge });
+                    const uint8_t outerGlowA = static_cast<uint8_t>(alpha * (isActive ? 0.44f : 0.28f));
+                    const sakura::core::Color glowStart = ToCoreColor(skin.sliderCore, outerGlowA);
+                    const sakura::core::Color glowEnd   = ToCoreColor(skin.sliderEdge, static_cast<uint8_t>(outerGlowA * 0.82f));
+                    renderer.SetBlendMode(sakura::core::BlendMode::Additive);
+                    renderer.DrawCatmullRomRibbon(
+                        pts.data(), nPts,
+                        radius * (isActive ? 1.46f : 1.24f) * msGlowScale,
+                        radius * (isActive ? 1.24f : 1.04f) * msGlowScale,
+                        glowStart, glowEnd, glowStart.WithAlpha(0), glowEnd.WithAlpha(0),
+                        sliderSubs, true);
+                    renderer.SetBlendMode(sakura::core::BlendMode::Alpha);
                 }
-                renderer.DrawRibbonStrip(nodes.data(), static_cast<int>(nodes.size()), true);
+                // 第 2 层：黑曜石深色轨道槽与金青琉璃边沿
+                const uint8_t borderA = static_cast<uint8_t>(alpha * (isActive ? 0.78f : 0.62f));
+                renderer.DrawCatmullRomRibbon(
+                    pts.data(), nPts, radius * 0.90f, radius * 0.78f,
+                    ToCoreColor(skin.sliderCore, borderA), ToCoreColor(skin.sliderEdge, static_cast<uint8_t>(borderA * 0.85f)),
+                    ToCoreColor(skin.sliderCore, static_cast<uint8_t>(borderA * 0.45f)), ToCoreColor(skin.sliderEdge, 0),
+                    sliderSubs, true);
+                const uint8_t darkTrackA = static_cast<uint8_t>(alpha * (isActive ? 0.86f : 0.76f));
+                renderer.DrawCatmullRomRibbon(
+                    pts.data(), nPts, radius * 0.76f, radius * 0.64f,
+                    { 12, 16, 34, darkTrackA }, { 16, 20, 40, darkTrackA },
+                    { 22, 28, 52, static_cast<uint8_t>(darkTrackA * 0.90f) },
+                    { 24, 32, 56, static_cast<uint8_t>(darkTrackA * 0.86f) },
+                    sliderSubs, true);
+                // 第 3 层：高亮丝绸流光中芯
+                const uint8_t silkCoreA = static_cast<uint8_t>(alpha * (isActive ? 0.96f : 0.80f));
+                const uint8_t silkAuraA = static_cast<uint8_t>(alpha * (isActive ? 0.56f : 0.38f));
+                const sakura::core::Color silkStart = LerpCoreColor(ToCoreColor(skin.sliderCore, silkCoreA), { 255, 250, 236, silkCoreA }, 0.45f);
+                const sakura::core::Color silkEnd   = LerpCoreColor(ToCoreColor(skin.sliderEdge, silkCoreA), { 248, 186, 216, silkCoreA }, 0.35f);
+                renderer.DrawCatmullRomRibbon(
+                    pts.data(), nPts,
+                    radius * (isActive ? 0.34f : 0.25f),
+                    radius * (isActive ? 0.22f : 0.16f),
+                    silkStart, silkEnd,
+                    ToCoreColor(skin.sliderCore, silkAuraA), ToCoreColor(skin.sliderEdge, static_cast<uint8_t>(silkAuraA * 0.75f)),
+                    sliderSubs, true);
+
+                // 第 4 层：沿路径流动的导向折纹箭头（Chevrons）
+                SampleCatmullRomPolyline(pts.data(), nPts, sliderSubs, sliderCurveSamples);
+                if (sliderCurveSamples.size() >= 2)
+                {
+                    sliderCumLengths.assign(sliderCurveSamples.size(), 0.0f);
+                    float totalArc = 0.0f;
+                    for (std::size_t si = 1; si < sliderCurveSamples.size(); ++si)
+                    {
+                        const float sdx = (sliderCurveSamples[si].x - sliderCurveSamples[si - 1].x) / msSxAspect;
+                        const float sdy = (sliderCurveSamples[si].y - sliderCurveSamples[si - 1].y) / msSyAspect;
+                        totalArc += std::hypot(sdx, sdy);
+                        sliderCumLengths[si] = totalArc;
+                    }
+                    const float chevSpacing = std::max(0.036f, radius * 1.05f);
+                    const float flowShift = msReducedMotion ? 0.35f : std::fmod(m_judgePulsePhase * (isActive ? 1.65f : 0.95f), 1.0f);
+                    const int maxChevrons = std::min(28, static_cast<int>(totalArc / chevSpacing) + 1);
+                    for (int ci = 0; ci < maxChevrons; ++ci)
+                    {
+                        const float targetDist = (static_cast<float>(ci) + flowShift) * chevSpacing;
+                        if (targetDist <= radius * 0.42f || targetDist >= totalArc - radius * 0.32f) continue;
+                        const float chevU = targetDist / std::max(0.0001f, totalArc);
+                        if (isActive && chevU < sliderProgT - 0.02f) continue;
+                        const auto upperIt = std::lower_bound(sliderCumLengths.begin(), sliderCumLengths.end(), targetDist);
+                        const std::size_t idx1 = std::min<std::size_t>(
+                            sliderCurveSamples.size() - 1,
+                            std::max<std::size_t>(1, static_cast<std::size_t>(std::distance(sliderCumLengths.begin(), upperIt))));
+                        const std::size_t idx0 = idx1 - 1;
+                        const float segSpan = std::max(1.0e-5f, sliderCumLengths[idx1] - sliderCumLengths[idx0]);
+                        const float localF = std::clamp((targetDist - sliderCumLengths[idx0]) / segSpan, 0.0f, 1.0f);
+                        const float cxPt = sliderCurveSamples[idx0].x + (sliderCurveSamples[idx1].x - sliderCurveSamples[idx0].x) * localF;
+                        const float cyPt = sliderCurveSamples[idx0].y + (sliderCurveSamples[idx1].y - sliderCurveSamples[idx0].y) * localF;
+                        const float tx = (sliderCurveSamples[idx1].x - sliderCurveSamples[idx0].x) / msSxAspect;
+                        const float ty = (sliderCurveSamples[idx1].y - sliderCurveSamples[idx0].y) / msSyAspect;
+                        const float tLen = std::hypot(tx, ty);
+                        if (tLen <= 1.0e-5f) continue;
+                        const float dirX = tx / tLen, dirY = ty / tLen;
+                        const float nrmX = -dirY,     nrmY = dirX;
+                        const float chevLen  = radius * 0.24f;
+                        const float chevWing = radius * 0.26f;
+                        const uint8_t chevA = static_cast<uint8_t>(std::clamp(std::round(
+                            static_cast<float>(alpha) * (isActive ? 0.86f : 0.66f)), 0.0f, 255.0f));
+                        const sakura::core::Color chevCol = LerpCoreColor(
+                            { 255, 248, 224, chevA }, ToCoreColor(skin.sliderEdge, chevA), chevU * 0.65f);
+                        const float tipX = cxPt + dirX * chevLen * msSxAspect;
+                        const float tipY = cyPt + dirY * chevLen * msSyAspect;
+                        const float armBaseX = cxPt - dirX * chevLen * 0.55f * msSxAspect;
+                        const float armBaseY = cyPt - dirY * chevLen * 0.55f * msSyAspect;
+                        renderer.DrawLine(armBaseX + nrmX * chevWing * msSxAspect, armBaseY + nrmY * chevWing * msSyAspect,
+                                          tipX, tipY, chevCol, 0.0017f);
+                        renderer.DrawLine(armBaseX - nrmX * chevWing * msSxAspect, armBaseY - nrmY * chevWing * msSyAspect,
+                                          tipX, tipY, chevCol, 0.0017f);
+                    }
+                }
             }
 
             // 拐点与终点星芒锚点
@@ -2669,47 +3202,83 @@ void SceneGame::RenderMouseNotes(sakura::core::Renderer& renderer)
 
             if (!isActive)
             {
-                sakura::core::Color noteColor = ToCoreColor(skin.circleColor, alpha);
+                const sakura::core::Color noteColor = ToCoreColor(skin.sliderCore, alpha);
                 renderer.DrawRadialGradient(sx, sy, radius, radius,
-                    ToCoreColor(skin.sliderCore, static_cast<uint8_t>(alpha * 0.45f)),
-                    { 42, 54, 76, static_cast<uint8_t>(alpha * 0.30f) }, 48);
-                renderer.DrawCircleOutline(sx, sy, radius, ToCoreColor(skin.sliderCore, alpha), 0.0024f, 56);
-                drawGradientApproachRing(
-                    sx, sy, radius * scale, 0.0026f, noteColor,
-                    { skin.approachStart.r, skin.approachStart.g, skin.approachStart.b, static_cast<uint8_t>(alpha * 0.84f) },
-                    { skin.approachEnd.r, skin.approachEnd.g, skin.approachEnd.b, static_cast<uint8_t>(alpha * 0.88f) },
-                    static_cast<uint8_t>(alpha * 0.84f), note.time);
+                    { 24, 30, 52, static_cast<uint8_t>(alpha * 0.56f) },
+                    ToCoreColor(skin.sliderCore, static_cast<uint8_t>(alpha * 0.42f)), ringSegs);
+                renderer.DrawCircleOutline(sx, sy, radius, noteColor, 0.0024f, ringSegs);
+                renderer.DrawCircleOutline(sx, sy, radius * 0.58f,
+                    ToCoreColor(skin.sliderEdge, static_cast<uint8_t>(alpha * 0.84f)), 0.0014f, ringSegs);
+                if (!note.isJudged)
+                {
+                    drawGradientApproachRing(
+                        sx, sy, radius * scale, ToCoreColor(skin.circleColor, alpha),
+                        { skin.approachStart.r, skin.approachStart.g, skin.approachStart.b, static_cast<uint8_t>(alpha * 0.84f) },
+                        { skin.approachEnd.r, skin.approachEnd.g, skin.approachEnd.b, static_cast<uint8_t>(alpha * 0.90f) },
+                        static_cast<uint8_t>(alpha * 0.86f), note.time);
+                }
             }
             else
             {
-                float t = static_cast<float>(now - note.time)
-                        / static_cast<float>(std::max(1, note.sliderDuration));
-                t = std::max(0.0f, std::min(1.0f, t));
-                auto [hx, hy] = sakura::game::Judge::GetSliderPosition(note, t);
-                float shx = MOUSE_X + hx * MOUSE_W;
-                float shy = MOUSE_Y + hy * MOUSE_H;
+                auto [hx, hy] = sakura::game::Judge::GetSliderPosition(note, sliderProgT);
+                const float shx = MOUSE_X + hx * MOUSE_W;
+                const float shy = MOUSE_Y + hy * MOUSE_H;
+
+                const float cmx = MOUSE_X + m_session.MouseX() * MOUSE_W;
+                const float cmy = MOUSE_Y + m_session.MouseY() * MOUSE_H;
+                const float cursorSX = std::clamp(cmx, MOUSE_X, MOUSE_X + MOUSE_W);
+                const float cursorSY = std::clamp(cmy, MOUSE_Y, MOUSE_Y + MOUSE_H);
+
+                // 跟随球张力环（Follow-ball Tension Ring）：随偏移距离收紧并升温预警
+                const bool isAutoPlay = (m_options.mode == sakura::game::PlayMode::AutoPlay);
+                const bool isHeldNow = isAutoPlay ||
+                    (ssPtr->lastDownTimeMs >= 0 &&
+                     (now - ssPtr->lastDownTimeMs) <= sakura::game::SliderState::INPUT_GAP_TOLERANCE_MS);
+                const float distNorm = isAutoPlay
+                    ? 0.0f
+                    : std::hypot((cursorSX - shx) / msSxAspect, (cursorSY - shy) / msSyAspect);
+                const float maxTensionRange = std::max(0.012f, radius * 1.55f);
+                const float tension01 = std::clamp(distNorm / maxTensionRange, 0.0f, 1.0f);
+                const float tensionRingR = radius * ((isHeldNow ? 1.48f : 1.18f) - 0.16f * tension01);
+                const sakura::core::Color calmRingCol{ 152, 238, 228, static_cast<uint8_t>(alpha * 0.88f) };
+                const sakura::core::Color tautRingCol{ 255, 172, 146, static_cast<uint8_t>(alpha * 0.96f) };
+                const sakura::core::Color tensionCol = LerpCoreColor(calmRingCol, tautRingCol, tension01);
 
                 if (glowOn)
                 {
                     renderer.SetBlendMode(sakura::core::BlendMode::Additive);
-                    renderer.DrawRadialGradient(shx, shy, radius * 1.45f, radius * 1.45f,
-                        { 252, 226, 170, static_cast<uint8_t>(alpha * 0.62f) }, { 138, 228, 236, 0 }, 36);
+                    renderer.DrawRadialGradient(shx, shy, radius * 1.48f * msGlowScale, radius * 1.48f * msGlowScale,
+                        { 252, 226, 170, static_cast<uint8_t>(alpha * 0.58f) }, { 138, 228, 236, 0 }, 36);
                     renderer.SetBlendMode(sakura::core::BlendMode::Alpha);
                 }
-                renderer.DrawRadialGradient(shx, shy, 0.019f, 0.019f,
-                    { 255, 250, 236, alpha }, { 250, 214, 154, static_cast<uint8_t>(alpha * 0.72f) }, 32);
-                renderer.DrawCircleOutline(shx, shy, radius * 0.92f,
-                    { 252, 226, 172, static_cast<uint8_t>(alpha * 0.85f) }, 0.0020f, 44);
+                renderer.DrawRingGradient(shx, shy, tensionRingR * 0.84f, tensionRingR,
+                    tensionCol.WithAlpha(static_cast<uint8_t>(alpha * 0.12f)),
+                    tensionCol.WithAlpha(static_cast<uint8_t>(alpha * 0.52f)), ringSegs);
+                renderer.DrawCircleOutline(shx, shy, tensionRingR,
+                    tensionCol, 0.0018f + 0.0010f * tension01, ringSegs);
+                if (!msReducedMotion)
+                {
+                    const float spinDeg = m_judgePulsePhase * (180.0f + 140.0f * tension01);
+                    renderer.DrawArc(shx, shy, tensionRingR * 1.06f, spinDeg, spinDeg + 108.0f,
+                        { 255, 240, 192, static_cast<uint8_t>(alpha * 0.82f) }, 0.0016f, 24);
+                    renderer.DrawArc(shx, shy, tensionRingR * 1.06f, spinDeg + 180.0f, spinDeg + 288.0f,
+                        tensionCol, 0.0016f, 24);
+                }
+                if (!isAutoPlay && distNorm > 0.004f)
+                {
+                    renderer.DrawLine(shx, shy, cursorSX, cursorSY,
+                        tensionCol.WithAlpha(static_cast<uint8_t>(alpha * (0.35f + 0.45f * tension01))), 0.0015f);
+                }
 
-                const float cmx = MOUSE_X + m_session.MouseX() * MOUSE_W;
-                const float cmy = MOUSE_Y + m_session.MouseY() * MOUSE_H;
-                float cursorSX = std::clamp(cmx, MOUSE_X, MOUSE_X + MOUSE_W);
-                float cursorSY = std::clamp(cmy, MOUSE_Y, MOUSE_Y + MOUSE_H);
+                renderer.DrawRadialGradient(shx, shy, radius * 0.52f, radius * 0.52f,
+                    { 255, 250, 236, alpha }, { 250, 214, 154, static_cast<uint8_t>(alpha * 0.76f) }, 32);
+                renderer.DrawCircleOutline(shx, shy, radius * 0.88f,
+                    { 252, 226, 172, static_cast<uint8_t>(alpha * 0.88f) }, 0.0020f, 44);
 
-                renderer.DrawRingGradient(cursorSX, cursorSY, 0.016f, 0.026f,
-                    { 152, 238, 228, static_cast<uint8_t>(alpha * 0.80f) }, { 246, 178, 206, 0 }, 36);
-                renderer.DrawCircleOutline(cursorSX, cursorSY, 0.022f,
-                    { 255, 250, 244, alpha }, 0.0020f, 36);
+                renderer.DrawRingGradient(cursorSX, cursorSY, 0.015f, 0.025f,
+                    tensionCol.WithAlpha(static_cast<uint8_t>(alpha * 0.74f)), { 246, 178, 206, 0 }, 36);
+                renderer.DrawCircleOutline(cursorSX, cursorSY, 0.021f,
+                    { 255, 250, 244, alpha }, 0.0019f, 36);
             }
             break;
         }
@@ -3832,36 +4401,59 @@ void SceneGame::RenderJudgeFlashes(sakura::core::Renderer& renderer)
             if (w.isKeyboard)
             {
                 const float rOuter = (0.016f + 0.048f * easeOut3) * synScale;
-                const float rInner = (0.009f + 0.030f * easeOut2) * synScale;
                 renderer.DrawRingGradient(w.x, JUDGE_LINE_Y, rOuter * 0.72f, rOuter,
-                    w.color.WithAlpha(static_cast<uint8_t>(185.0f * fade)),
+                    w.color.WithAlpha(static_cast<uint8_t>(175.0f * fade)),
                     w.color.WithAlpha(0), 40);
-                renderer.DrawCircleOutline(w.x, JUDGE_LINE_Y, rOuter,
-                    { 255, 248, 228, static_cast<uint8_t>(220.0f * fade) }, 0.0020f, 40);
-                renderer.DrawCircleOutline(w.x, JUDGE_LINE_Y, rInner,
-                    w.color.WithAlpha(static_cast<uint8_t>(195.0f * fadeSq)), 0.0015f, 36);
+
+                // 4K 轨道菱形命中闪耀（Diamond Hit Flare）+ 十字棱镜流光
+                const float dOuter = (0.014f + 0.036f * easeOut3) * synScale;
+                const float dInner = (0.007f + 0.016f * easeOut2) * fade * synScale;
+                const float rayLen = (0.030f + 0.034f * easeOut3) * (0.45f + 0.55f * fade) * synScale;
+                const float rayWaist = 0.0046f * fade * synScale;
+                const sakura::core::Color dCore{ 255, 252, 240, static_cast<uint8_t>(240.0f * fadeSq) };
+                const sakura::core::Color dMid  = w.color.WithAlpha(static_cast<uint8_t>(198.0f * fade));
+                const sakura::core::Color dTip  = w.color.WithAlpha(0);
+
+                renderer.DrawQuad(
+                    { w.x - rayLen * sxAspect, JUDGE_LINE_Y },
+                    { w.x, JUDGE_LINE_Y - rayWaist * syAspect },
+                    { w.x + rayLen * sxAspect, JUDGE_LINE_Y },
+                    { w.x, JUDGE_LINE_Y + rayWaist * syAspect },
+                    dTip, dCore, dTip, dCore);
+                renderer.DrawQuad(
+                    { w.x, JUDGE_LINE_Y - dOuter * syAspect },
+                    { w.x + dOuter * sxAspect, JUDGE_LINE_Y },
+                    { w.x, JUDGE_LINE_Y + dOuter * syAspect },
+                    { w.x - dOuter * sxAspect, JUDGE_LINE_Y },
+                    dMid, dTip, dMid, dTip);
+                renderer.DrawQuad(
+                    { w.x, JUDGE_LINE_Y - dInner * syAspect },
+                    { w.x + dInner * sxAspect, JUDGE_LINE_Y },
+                    { w.x, JUDGE_LINE_Y + dInner * syAspect },
+                    { w.x - dInner * sxAspect, JUDGE_LINE_Y },
+                    dCore, dMid, dCore, dMid);
 
                 const float baseHalfW = ((w.lane == sakura::game::kThumbLaneIndex)
                     ? (TRACK_W * 0.42f)
                     : (LANE_W * 0.36f)) * (0.55f + 0.45f * fade);
-                const float pillarH = 0.24f * (0.72f + 0.28f * easeOut3);
+                const float pillarH = std::clamp(m_stageVfx.keybeamHeightNorm, 0.08f, 0.42f) * (0.72f + 0.28f * easeOut3);
                 const float topY = std::max(0.0f, JUDGE_LINE_Y - pillarH);
-                const sakura::core::Color baseAura = w.color.WithAlpha(static_cast<uint8_t>(165.0f * fadeSq));
+                const sakura::core::Color baseAura = w.color.WithAlpha(static_cast<uint8_t>(152.0f * fadeSq));
                 const sakura::core::Color topZero  = w.color.WithAlpha(0);
                 renderer.DrawQuad(
-                    { w.x - baseHalfW * 0.65f, topY },
-                    { w.x + baseHalfW * 0.65f, topY },
+                    { w.x - baseHalfW * 0.34f, topY },
+                    { w.x + baseHalfW * 0.34f, topY },
                     { w.x + baseHalfW, JUDGE_LINE_Y },
                     { w.x - baseHalfW, JUDGE_LINE_Y },
                     topZero, topZero, baseAura, baseAura);
 
-                const float coreHalfW = std::max(0.0035f, baseHalfW * 0.28f);
-                const float coreTopY = std::max(0.0f, JUDGE_LINE_Y - pillarH * 0.90f);
-                const sakura::core::Color coreBase{ 255, 250, 236, static_cast<uint8_t>(215.0f * fadeSq) };
+                const float coreHalfW = std::max(0.0035f, baseHalfW * 0.26f);
+                const float coreTopY = std::max(0.0f, JUDGE_LINE_Y - pillarH * 0.88f);
+                const sakura::core::Color coreBase{ 255, 250, 236, static_cast<uint8_t>(212.0f * fadeSq) };
                 const sakura::core::Color coreZero{ 255, 250, 236, 0 };
                 renderer.DrawQuad(
-                    { w.x - coreHalfW * 0.40f, coreTopY },
-                    { w.x + coreHalfW * 0.40f, coreTopY },
+                    { w.x - coreHalfW * 0.30f, coreTopY },
+                    { w.x + coreHalfW * 0.30f, coreTopY },
                     { w.x + coreHalfW, JUDGE_LINE_Y },
                     { w.x - coreHalfW, JUDGE_LINE_Y },
                     coreZero, coreZero, coreBase, coreBase);
@@ -3995,6 +4587,8 @@ void SceneGame::RenderJudgeFlashes(sakura::core::Renderer& renderer)
 // ── OnRender ─────────────────────────────────────────────────────────────────
 void SceneGame::OnRender(sakura::core::Renderer& renderer)
 {
+    RefreshStageVfxProfile(renderer.GetScreenWidth(), renderer.GetScreenHeight());
+
     const auto& cfg = sakura::core::Config::GetInstance();
     auto& shader = sakura::effects::ShaderManager::GetInstance();
     const bool glowOn = cfg.Get<bool>("graphics.glow", true);
@@ -4009,7 +4603,19 @@ void SceneGame::OnRender(sakura::core::Renderer& renderer)
     if (m_gameState.GetPhase() != sakura::game::GamePhase::Idle)
     {
         RenderKeyboardNotes(renderer);
+        RenderSynergyLinkArcs(renderer);
         RenderMouseNotes(renderer);
+    }
+    if (glowOn && !reduced && m_stageVfx.comboMilestoneWaveAlpha > 0.01f)
+    {
+        const uint8_t waveA = static_cast<uint8_t>(std::clamp(
+            std::round(96.0f * m_stageVfx.comboMilestoneWaveAlpha * effectIntensity), 0.0f, 180.0f));
+        renderer.SetBlendMode(sakura::core::BlendMode::Additive);
+        renderer.DrawRadialGradient(
+            TRACK_X + TRACK_W * 0.5f, JUDGE_LINE_Y,
+            TRACK_W * 0.72f * m_stageVfx.glowRadiusScale, 0.068f * m_stageVfx.glowRadiusScale,
+            { 255, 228, 162, waveA }, { 246, 178, 206, 0 }, 36);
+        renderer.SetBlendMode(sakura::core::BlendMode::Alpha);
     }
     RenderJudgeFlashes(renderer);
     m_particles.Render(renderer);
@@ -4049,7 +4655,7 @@ void SceneGame::OnRender(sakura::core::Renderer& renderer)
     if (cfg.Get<bool>("graphics.vignette", true))
     {
         renderer.Flush();
-        shader.DrawVignette(0.28f);
+        shader.DrawVignette(std::clamp(0.24f + m_stageVfx.edgeVignetteIntensity * 0.30f, 0.16f, 0.65f));
     }
 
     RenderInputOverlay(renderer);

@@ -32,4 +32,30 @@ ApproachGradient BuildApproachGradient(int noteTimeMs,
                                        const GuidanceColor& startAccent,
                                        const GuidanceColor& endAccent);
 
+struct WarmApproachRingStyle
+{
+    GuidanceColor startColor;
+    GuidanceColor warmMidColor;
+    GuidanceColor endColor;
+    GuidanceColor haloColor;
+    float         warmth01      = 0.0f;
+    float         thicknessMult = 1.0f;
+    int           segmentCount  = 44;
+};
+
+float ComputeApproachWarmth(int absDiffMs, int approachRangeMs) noexcept;
+
+WarmApproachRingStyle BuildWarmApproachRingStyle(int noteTimeMs,
+                                                 int currentTimeMs,
+                                                 int approachRangeMs,
+                                                 const GuidanceColor& noteColor,
+                                                 const GuidanceColor& startAccent,
+                                                 const GuidanceColor& endAccent,
+                                                 int requestedSegments = 44,
+                                                 bool feverActive = false,
+                                                 bool lowDistraction = false);
+
+GuidanceColor SampleWarmApproachRingColor(const WarmApproachRingStyle& style,
+                                          float ringProgress01);
+
 } // namespace sakura::game

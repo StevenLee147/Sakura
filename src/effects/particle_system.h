@@ -20,7 +20,9 @@ enum class ParticleShape : uint8_t
     Starburst,
     Bokeh,
     Streak,
-    ShockwaveRing
+    ShockwaveRing,
+    CrossStarburst,
+    AuroraWave
 };
 
 // ============================================================================
@@ -110,8 +112,15 @@ namespace ParticlePresets
     // 命中扩散光环涟漪
     ParticleConfig ShockwaveRipple(sakura::core::Color color, float startRadius = 0.028f, float endMult = 3.2f);
 
-    // 连击里程碑（向上喷射金色星芒）
+    // Perfect 中心金色十字星芒与扩散涟漪环
+    ParticleConfig PerfectStarburst(sakura::core::Color color = { 255, 226, 148, 255 });
+    ParticleConfig PerfectRipple(sakura::core::Color color = { 255, 226, 148, 255 },
+                                 float startRadius = 0.026f,
+                                 float endMult = 3.35f);
+
+    // 连击里程碑（向上喷射金色星芒 / 舞台中心极光波纹）
     ParticleConfig ComboMilestone();
+    ParticleConfig MilestoneAuroraWave(int combo = 100);
 
     // 背景散景微粒（极慢柔焦光斑）
     ParticleConfig BackgroundFloat();
@@ -148,6 +157,12 @@ public:
 
     // 立即在 (x, y) 发射 count 个粒子
     void Emit(float x, float y, int count, const ParticleConfig& cfg);
+
+    // Perfect 判定爆发：金色十字星芒 + 扩散涟漪环
+    void EmitPerfectBurst(float x, float y, bool isSynergy = false);
+
+    // 连击里程碑极光波纹（50 / 100 / 200+，low_distraction 或 reduced_motion 开启时静默抑制）
+    void EmitComboMilestoneWave(int combo);
 
     // 注册持续发射器，返回 emitter id（-1=失败）
     int  EmitContinuous(float x, float y, float rate, const ParticleConfig& cfg);

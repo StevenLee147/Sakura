@@ -22,12 +22,15 @@ enum class TransitionType
     CircleWipe,     // 圆形遮罩展开
     SilkShutter,    // 斜向鎏金丝绸百叶过渡
     SakuraSweep,    // 落樱霞光流光横扫过渡
+    SakuraCurtain,  // 月影琉璃夜樱百叶光幕过渡
 };
 
 // SceneManager — 管理场景栈与切换动画
 class SceneManager
 {
 public:
+    static constexpr float DEFAULT_TRANSITION_DURATION = 0.26f;
+
     SceneManager();
     ~SceneManager();
 
@@ -36,16 +39,16 @@ public:
     // 替换当前场景（如指定了过渡类型，播放切换动画）
     void SwitchScene(std::unique_ptr<Scene> newScene,
                      TransitionType transition = TransitionType::Fade,
-                     float durationSec = 0.5f);
+                     float durationSec = DEFAULT_TRANSITION_DURATION);
 
     // 压入场景（保留当前场景，新场景在栈顶）
     void PushScene(std::unique_ptr<Scene> newScene,
                    TransitionType transition = TransitionType::Fade,
-                   float durationSec = 0.4f);
+                   float durationSec = DEFAULT_TRANSITION_DURATION);
 
     // 弹出当前栈顶场景，回到下层场景
     void PopScene(TransitionType transition = TransitionType::Fade,
-                  float durationSec = 0.4f);
+                  float durationSec = DEFAULT_TRANSITION_DURATION);
 
     // ── 主循环委托 ────────────────────────────────────────────────────────────
 
@@ -83,7 +86,7 @@ private:
     bool           m_isTransitioning = false;
     TransitionType m_transitionType  = TransitionType::None;
     float          m_transitionTimer    = 0.0f;
-    float          m_transitionDuration = 0.5f;
+    float          m_transitionDuration = DEFAULT_TRANSITION_DURATION;
 
     // 过渡用的离屏纹理（当前、下一场景）
     SDL_Texture*   m_texFrom = nullptr;  // 源场景快照
