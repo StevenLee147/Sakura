@@ -59,6 +59,10 @@ public:
     static void DrawGildedDivider(sakura::core::Renderer& renderer,
                                   float x1, float x2, float y,
                                   float alpha = 0.75f);
+    static void DrawFocusRing(sakura::core::Renderer& renderer,
+                              sakura::core::NormRect targetRect,
+                              float cornerRadius = 0.010f,
+                              float pulseTimeSec = 0.0f);
     static void DrawScrim(sakura::core::Renderer& renderer, float opacity = 0.58f);
     static sakura::core::TextureHandle GetSakuraCrestTexture();
     static sakura::core::TextureHandle GetRankEmblemTexture(std::string_view grade);

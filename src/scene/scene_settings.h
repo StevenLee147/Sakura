@@ -6,6 +6,7 @@
 #include "net/api_client.h"
 #include "ui/button.h"
 #include "ui/dropdown.h"
+#include "ui/focus_navigator.h"
 #include "ui/icon_catalog.h"
 #include "ui/scroll_panel.h"
 #include "ui/slider.h"
@@ -76,6 +77,7 @@ private:
     bool m_isSearching = false;
     int m_page = 0;
     int m_focusedVisibleIndex = -1;
+    sakura::ui::FocusNavigator m_focusNav;
     int m_listening = -1;
     float m_listenTime = 0;
     float m_previewTime = 0.0f;
@@ -101,6 +103,7 @@ private:
     void AddAction(int page, const std::string& title, const std::string& hint, const std::string& label,
                    std::function<void()> action, const std::string& keywords = {});
     void SwitchToTab(int pageIndex);
+    void SyncCategoryFocusNodes();
     void ApplySearchQuery(const std::string& query);
     void ClearSearch();
     void RebuildVisibleRows();

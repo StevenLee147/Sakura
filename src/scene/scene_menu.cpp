@@ -24,6 +24,8 @@
 #include "utils/easing.h"
 #include "effects/particle_system.h"
 #include "effects/glow.h"
+#include "ui/command_palette.h"
+#include "ui/tooltip.h"
 #include "ui/ui_icon.h"
 #include "ui/visual_style.h"
 
@@ -74,6 +76,25 @@ constexpr sakura::core::NormRect ToNormRect(const sakura::ui::LayoutRect& r) noe
 {
     return { r.x, r.y, r.width, r.height };
 }
+
+constexpr sakura::ui::LayoutRect ToLayoutRect(const sakura::core::NormRect& r) noexcept
+{
+    return { r.x, r.y, r.width, r.height };
+}
+
+constexpr sakura::core::NormRect kMenuTopTitleHintRect  { 0.012f, 0.004f, 0.280f, 0.030f };
+constexpr sakura::core::NormRect kMenuTopPendingPillRect{ 0.584f, 0.004f, 0.090f, 0.030f };
+constexpr sakura::core::NormRect kMenuTopPingPillRect   { 0.680f, 0.004f, 0.094f, 0.030f };
+constexpr sakura::core::NormRect kMenuTopAccountPillRect{ 0.780f, 0.004f, 0.208f, 0.030f };
+
+constexpr int kFocusHubSeason  = 10;
+constexpr int kFocusHubDaily   = 11;
+constexpr int kFocusHubMarket  = 12;
+constexpr int kFocusHubDojo    = 13;
+constexpr int kFocusHubB30     = 14;
+constexpr int kFocusTopPending = 20;
+constexpr int kFocusTopPing    = 21;
+constexpr int kFocusTopAccount = 22;
 
 std::string FormatEditorNumber(float value, int precision = 0)
 {
@@ -306,6 +327,8 @@ void SceneMenu::OnEnter()
     SetupLiveHubButtons();
     RefreshLiveHubData();
     ApplyHubLayout();
+    m_keyboardFocus = 0;
+    m_focusNav.SetFocusedId(0, false);
 }
 
 // ── SetupButtons ──────────────────────────────────────────────────────────────
@@ -917,6 +940,90 @@ void SceneMenu::ApplyHubLayout()
         m_btnHubB30->SetBounds(box.primaryBtn);
         m_btnHubB30->SetFontSize(box.btnFontSize);
     }
+
+    SyncFocusNodes();
+}
+
+void SceneMenu::SyncFocusNodes()
+{
+    std::vector<sakura::ui::FocusableNode> nodes;
+    nodes.reserve(static_cast<std::size_t>(BUTTON_COUNT) + 8U);
+
+    for (int i = 0; i < BUTTON_COUNT; ++i)
+    {
+        const auto idx = static_cast<std::size_t>(i);
+        if (!m_buttons[idx]) continue;
+        nodes.push_back({ i, ToLayoutRect(m_buttons[idx]->GetBounds()), 0, m_buttons[idx]->IsEnabled() });
+    }
+
+    if (m_btnHubSeason && !m_layout.seasonCard.IsEmpty())
+        nodes.push_back({ kFocusHubSeason, ToLayoutRect(m_btnHubSeason->GetBounds()), 1, m_btnHubSeason->IsEnabled() });
+    if (m_btnHubDaily && !m_layout.dailyCard.IsEmpty())
+        nodes.push_back({ kFocusHubDaily, ToLayoutRect(m_btnHubDaily->GetBounds()), 1, m_btnHubDaily->IsEnabled() });
+    if (m_btnHubMarket && !m_layout.marketCard.IsEmpty())
+        nodes.push_back({ kFocusHubMarket, ToLayoutRect(m_btnHubMarket->GetBounds()), 1, m_btnHubMarket->IsEnabled() });
+    if (m_btnHubDojo && !m_layout.marketCard.IsEmpty())
+        nodes.push_back({ kFocusHubDojo, ToLayoutRect(m_btnHubDojo->GetBounds()), 1, m_btnHubDojo->IsEnabled() });
+    if (m_btnHubB30 && !m_layout.b30Card.IsEmpty())
+        nodes.push_back({ kFocusHubB30, ToLayoutRect(m_btnHubB30->GetBounds()), 1, m_btnHubB30->IsEnabled() });
+
+    const bool hasPending = (sakura::net::APIClient::GetInstance().GetPendingScoreCount() > 0);
+    nodes.push_back({ kFocusTopPending, ToLayoutRect(kMenuTopPendingPillRect), 2, hasPending });
+    nodes.push_back({ kFocusTopPing,    ToLayoutRect(kMenuTopPingPillRect),    2, m_topBar != nullptr });
+    nodes.push_back({ kFocusTopAccount, ToLayoutRect(kMenuTopAccountPillRect), 2, m_topBar != nullptr });
+
+    const int  prevId  = m_focusNav.GetFocusedId();
+    const bool prevVis = m_focusNav.IsKeyboardFocusVisible();
+    m_focusNav.SetNodes(nodes);
+    if (prevId >= 0 && m_focusNav.FindNode(prevId) != nullptr && m_focusNav.FindNode(prevId)->enabled)
+        m_focusNav.SetFocusedId(prevId, prevVis);
+    else if (m_focusNav.GetFocusedId() < 0)
+        m_focusNav.SetFocusedId(std::clamp(m_keyboardFocus, 0, BUTTON_COUNT - 1), false);
+}
+
+bool SceneMenu::ActivateFocusedNode()
+{
+    int fid = m_focusNav.GetFocusedId();
+    if (fid < 0)
+        fid = std::clamp(m_keyboardFocus, 0, BUTTON_COUNT - 1);
+
+    if (fid >= 0 && fid < BUTTON_COUNT)
+    {
+        auto& btn = m_buttons[static_cast<std::size_t>(fid)];
+        if (btn) { btn->Activate(); return true; }
+        return false;
+    }
+    switch (fid)
+    {
+    case kFocusHubSeason: if (m_btnHubSeason) { m_btnHubSeason->Activate(); return true; } break;
+    case kFocusHubDaily:  if (m_btnHubDaily)  { m_btnHubDaily->Activate();  return true; } break;
+    case kFocusHubMarket: if (m_btnHubMarket) { m_btnHubMarket->Activate(); return true; } break;
+    case kFocusHubDojo:   if (m_btnHubDojo)   { m_btnHubDojo->Activate();   return true; } break;
+    case kFocusHubB30:    if (m_btnHubB30)    { m_btnHubB30->Activate();    return true; } break;
+    case kFocusTopPending:
+        if (sakura::net::APIClient::GetInstance().GetPendingScoreCount() > 0)
+        {
+            sakura::audio::AudioManager::GetInstance().PlayUISFX(sakura::audio::UISFXType::ButtonClick);
+            sakura::net::APIClient::GetInstance().FlushPendingActionsAsync([](int) {});
+            return true;
+        }
+        break;
+    case kFocusTopPing:
+        sakura::audio::AudioManager::GetInstance().PlayUISFX(sakura::audio::UISFXType::ButtonClick);
+        sakura::net::APIClient::GetInstance().TriggerLatencyProbeAsync();
+        return true;
+    case kFocusTopAccount:
+        if (m_topBar)
+        {
+            sakura::audio::AudioManager::GetInstance().PlayUISFX(sakura::audio::UISFXType::ButtonClick);
+            m_topBar->OpenAccountDrawer();
+            return true;
+        }
+        break;
+    default:
+        break;
+    }
+    return false;
 }
 
 // ── OnExit ────────────────────────────────────────────────────────────────────
@@ -945,6 +1052,8 @@ void SceneMenu::OnExit()
     m_btnEditorOpen.reset();
     m_btnEditorNew.reset();
     m_btnEditorCancel.reset();
+    m_focusNav.Clear();
+    sakura::ui::TooltipManager::Instance().ClearImmediate();
     m_topBar.reset();
 }
 
@@ -1615,7 +1724,7 @@ void SceneMenu::OnRender(sakura::core::Renderer& renderer)
         const float fVer = std::clamp(fb.height * 0.28f, 0.0120f, 0.0145f);
         sakura::ui::VisualStyle::DrawTextFit(
             renderer, m_fontSub,
-            "↑ ↓ 选择   ·   Enter 确认   ·   Esc 退出",
+            "Tab / 方向键 导航   ·   Enter 确认   ·   Ctrl+K 命令面板   ·   Esc 退出",
             fb.x + padX, fb.y + fb.height * 0.06f, fKey, maxW,
             sakura::core::Color{ 176, 184, 210, 212 });
         sakura::ui::VisualStyle::DrawTextFit(
@@ -1902,11 +2011,105 @@ void SceneMenu::OnRender(sakura::core::Renderer& renderer)
         if (m_btnConfirmNo)  m_btnConfirmNo ->Render(renderer);
     }
 
-    if (m_topBar)
+    const bool overlayBlocked = (m_topBar && m_topBar->IsDrawerOpen()) ||
+                                m_showEditorMenu || m_showExitConfirm ||
+                                sakura::ui::CommandPalette::Instance().IsOpen();
+    if (!overlayBlocked)
     {
-        m_topBar->Render(renderer);
-        m_topBar->RenderDrawer(renderer);
+        auto& tip = sakura::ui::TooltipManager::Instance();
+        tip.Request(kMenuTopTitleHintRect,
+            "全局命令面板 · 快速跳转",
+            "在任意大厅界面按下 Ctrl+K 唤出模糊搜索面板，秒跳场景、曲目或系统动作",
+            "Ctrl+K", sakura::ui::IconId::Search);
+        if (sakura::net::APIClient::GetInstance().GetPendingScoreCount() > 0)
+        {
+            tip.Request(kMenuTopPendingPillRect,
+                "待同步离线记录",
+                "点击立即后台补交本地离线成绩队列",
+                {}, sakura::ui::IconId::Upload);
+        }
+        tip.Request(kMenuTopPingPillRect,
+            "网络传输通道与延迟探针",
+            "点击立即发起服务端 RTT 延迟测速；亦可按 Ctrl+K 唤出全局命令面板",
+            "Ctrl+K", sakura::ui::IconId::OnlineDot);
+        tip.Request(kMenuTopAccountPillRect,
+            "在线账号与漫游档案",
+            "管理漫游登录会话、查看玩家档案名片或手动触发云存档同步",
+            {}, sakura::ui::IconId::Sparkle);
+
+        static constexpr struct { const char* title; const char* detail; const char* badge; sakura::ui::IconId icon; } kBtnTips[BUTTON_COUNT] = {
+            { "选歌大厅 · 开始旅程", "进入曲库挑选曲目、切换双区模组，或按 Ctrl+K 模糊搜索曲名直达", "Enter / Ctrl+K", sakura::ui::IconId::Play },
+            { "互动新手引导", "分步体验左手 4K 落键 + 空格横梁与右手轨迹滑条双区玩法", "", sakura::ui::IconId::Sparkle },
+            { "生涯统计与 B30 档案", "查看 Sakura Rating 构成、全曲游玩分布并导出 4K 生涯名片", "", sakura::ui::IconId::Trophy },
+            { "樱华制谱工坊 Atelier", "打开现有谱面或新建作品，支持频谱波形对齐与可玩性诊断", "", sakura::ui::IconId::EditPen },
+            { "系统偏好设置", "调节音符流速、48kHz 低延迟音频管线、4K 高分屏缩放与键位", "", sakura::ui::IconId::Settings },
+            { "安全退出游戏", "保存当前本地配置与缓存状态后退出 Sakura-樱", "Esc", sakura::ui::IconId::Close }
+        };
+        for (int i = 0; i < BUTTON_COUNT; ++i)
+        {
+            const auto idx = static_cast<std::size_t>(i);
+            if (!m_buttons[idx]) continue;
+            sakura::core::NormRect br = m_buttons[idx]->GetBounds();
+            br.x += m_anim.btnOffsetX[idx];
+            if (br.x + br.width >= 0.0f)
+                tip.Request(br, kBtnTips[idx].title, kBtnTips[idx].detail, kBtnTips[idx].badge, kBtnTips[idx].icon);
+        }
+
+        const float hubSlideOffset = (1.0f - m_anim.hubProgress) * 0.028f;
+        auto reqHubTip = [&](const std::unique_ptr<sakura::ui::Button>& btn, bool visible,
+                             std::string_view tTitle, std::string_view tDetail, sakura::ui::IconId icon)
+        {
+            if (!btn || !visible) return;
+            sakura::core::NormRect r = btn->GetBounds();
+            r.x += hubSlideOffset;
+            tip.Request(r, tTitle, tDetail, {}, icon);
+        };
+        reqHubTip(m_btnHubSeason, !m_layout.seasonCard.IsEmpty(), "在线竞技场 · 赛季排位", "创建或加入实时 WebSocket 多人房间，冲击当季段位 SP 积分", sakura::ui::IconId::RivalSwords);
+        reqHubTip(m_btnHubDaily,  !m_layout.dailyCard.IsEmpty(),  "今日挑战课题", "直达今日指定曲目与难度，完成后自动参与全球每日挑战榜", sakura::ui::IconId::Play);
+        reqHubTip(m_btnHubMarket, !m_layout.marketCard.IsEmpty(), "在线谱面市场", "流式试听云端社区谱面，支持断点续传高速下载与一键更新", sakura::ui::IconId::Download);
+        reqHubTip(m_btnHubDojo,   !m_layout.marketCard.IsEmpty(), "樱华道场 · 段位认定", "挑战多曲连续继承血槽考级课题，解锁专属段位称号徽章", sakura::ui::IconId::DanCrest);
+        reqHubTip(m_btnHubB30,    !m_layout.b30Card.IsEmpty(),    "Best 30 战绩档案", "查看单曲最高 PP 明细、近期 R10 走势与段位认证记录", sakura::ui::IconId::Trophy);
+
+        if (!m_layout.footerBar.IsEmpty())
+        {
+            tip.Request(ToNormRect(m_layout.footerBar),
+                "键盘空间导航与命令面板",
+                "Tab / 方向键移动焦点 · Enter / Space 激活 · 按 Ctrl+K 打开全局模糊搜索面板",
+                "Ctrl+K", sakura::ui::IconId::Search);
+        }
     }
+
+    if (m_topBar)
+        m_topBar->Render(renderer);
+
+    if (!overlayBlocked && m_focusNav.IsKeyboardFocusVisible())
+    {
+        const int focusedId = m_focusNav.GetFocusedId();
+        const float hubSlideOffset = (1.0f - m_anim.hubProgress) * 0.028f;
+        sakura::core::NormRect focusRect{};
+        float focusRadius = 0.012f;
+        bool hasFocusRect = false;
+        if (focusedId >= 0 && focusedId < BUTTON_COUNT && m_buttons[static_cast<std::size_t>(focusedId)])
+        {
+            focusRect = m_buttons[static_cast<std::size_t>(focusedId)]->GetBounds();
+            focusRect.x += m_anim.btnOffsetX[static_cast<std::size_t>(focusedId)];
+            hasFocusRect = (focusRect.x + focusRect.width >= 0.0f);
+        }
+        else if (focusedId == kFocusHubSeason && m_btnHubSeason) { focusRect = m_btnHubSeason->GetBounds(); focusRect.x += hubSlideOffset; focusRadius = 0.010f; hasFocusRect = true; }
+        else if (focusedId == kFocusHubDaily  && m_btnHubDaily)  { focusRect = m_btnHubDaily->GetBounds();  focusRect.x += hubSlideOffset; focusRadius = 0.010f; hasFocusRect = true; }
+        else if (focusedId == kFocusHubMarket && m_btnHubMarket) { focusRect = m_btnHubMarket->GetBounds(); focusRect.x += hubSlideOffset; focusRadius = 0.010f; hasFocusRect = true; }
+        else if (focusedId == kFocusHubDojo   && m_btnHubDojo)   { focusRect = m_btnHubDojo->GetBounds();   focusRect.x += hubSlideOffset; focusRadius = 0.010f; hasFocusRect = true; }
+        else if (focusedId == kFocusHubB30    && m_btnHubB30)    { focusRect = m_btnHubB30->GetBounds();    focusRect.x += hubSlideOffset; focusRadius = 0.010f; hasFocusRect = true; }
+        else if (focusedId == kFocusTopPending) { focusRect = kMenuTopPendingPillRect; hasFocusRect = true; }
+        else if (focusedId == kFocusTopPing)    { focusRect = kMenuTopPingPillRect;    hasFocusRect = true; }
+        else if (focusedId == kFocusTopAccount) { focusRect = kMenuTopAccountPillRect; hasFocusRect = true; }
+
+        if (hasFocusRect)
+            sakura::ui::VisualStyle::DrawFocusRing(renderer, focusRect, focusRadius, m_glowPhase);
+    }
+
+    if (m_topBar)
+        m_topBar->RenderDrawer(renderer);
 }
 
 // ── OnEvent ───────────────────────────────────────────────────────────────────
@@ -1923,12 +2126,18 @@ void SceneMenu::OnEvent(const SDL_Event& event)
         }
     }
 
+    if (event.type == SDL_EVENT_MOUSE_MOTION)
+        m_focusNav.OnPointerMoved();
+
     if (event.type == SDL_EVENT_MOUSE_MOTION || event.type == SDL_EVENT_MOUSE_BUTTON_DOWN)
     {
         const auto [mx, my] = sakura::core::Input::GetMousePosition();
         m_mouseNormX        = std::clamp(mx, 0.0f, 1.0f);
         m_mouseNormY        = std::clamp(my, 0.0f, 1.0f);
     }
+
+    if (sakura::ui::CommandPalette::Instance().IsOpen())
+        return;
 
     // 鼠标点击全局特效
     if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN && event.button.button == SDL_BUTTON_LEFT)
@@ -2110,26 +2319,61 @@ void SceneMenu::OnEvent(const SDL_Event& event)
         return;
     }
 
-    // 键盘焦点与 ESC 退出确认
+    // 二维空间键盘焦点导航 (Tab / Shift+Tab / 方向键 / Enter / Space)
     if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat)
     {
-        if (event.key.scancode == SDL_SCANCODE_UP)
+        const bool hasCtrlAlt = (event.key.mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_GUI)) != 0;
+        if (!hasCtrlAlt)
         {
-            m_keyboardFocus = (m_keyboardFocus + BUTTON_COUNT - 1) % BUTTON_COUNT;
-            return;
-        }
-        if (event.key.scancode == SDL_SCANCODE_DOWN || event.key.scancode == SDL_SCANCODE_TAB)
-        {
-            m_keyboardFocus = (m_keyboardFocus + 1) % BUTTON_COUNT;
-            return;
-        }
-        if (event.key.scancode == SDL_SCANCODE_RETURN ||
-            event.key.scancode == SDL_SCANCODE_KP_ENTER ||
-            event.key.scancode == SDL_SCANCODE_SPACE)
-        {
-            if (m_buttons[m_keyboardFocus])
-                m_buttons[m_keyboardFocus]->Activate();
-            return;
+            if (event.key.scancode == SDL_SCANCODE_TAB)
+            {
+                SyncFocusNodes();
+                if (m_focusNav.GetFocusedId() < 0)
+                    m_focusNav.SetFocusedId(std::clamp(m_keyboardFocus, 0, BUTTON_COUNT - 1), true);
+                const int prevId = m_focusNav.GetFocusedId();
+                const bool reverse = (event.key.mod & SDL_KMOD_SHIFT) != 0;
+                int nextId = m_focusNav.StepTab(reverse);
+                if (nextId < 0)
+                    nextId = 0;
+                m_focusNav.SetFocusedId(nextId, true);
+                if (nextId >= 0 && nextId < BUTTON_COUNT)
+                    m_keyboardFocus = nextId;
+                if (nextId != prevId)
+                    sakura::audio::AudioManager::GetInstance().PlayUISFX(sakura::audio::UISFXType::ButtonHover);
+                return;
+            }
+            if (event.key.scancode == SDL_SCANCODE_UP ||
+                event.key.scancode == SDL_SCANCODE_DOWN ||
+                event.key.scancode == SDL_SCANCODE_LEFT ||
+                event.key.scancode == SDL_SCANCODE_RIGHT)
+            {
+                sakura::ui::FocusDirection dir = sakura::ui::FocusDirection::Down;
+                if (event.key.scancode == SDL_SCANCODE_UP)         dir = sakura::ui::FocusDirection::Up;
+                else if (event.key.scancode == SDL_SCANCODE_LEFT)  dir = sakura::ui::FocusDirection::Left;
+                else if (event.key.scancode == SDL_SCANCODE_RIGHT) dir = sakura::ui::FocusDirection::Right;
+
+                SyncFocusNodes();
+                if (m_focusNav.GetFocusedId() < 0)
+                    m_focusNav.SetFocusedId(std::clamp(m_keyboardFocus, 0, BUTTON_COUNT - 1), true);
+                const int prevId = m_focusNav.GetFocusedId();
+                const int nextId = m_focusNav.StepDirection(dir);
+                if (nextId >= 0)
+                {
+                    m_focusNav.SetFocusedId(nextId, true);
+                    if (nextId < BUTTON_COUNT)
+                        m_keyboardFocus = nextId;
+                    if (nextId != prevId)
+                        sakura::audio::AudioManager::GetInstance().PlayUISFX(sakura::audio::UISFXType::ButtonHover);
+                }
+                return;
+            }
+            if (event.key.scancode == SDL_SCANCODE_RETURN ||
+                event.key.scancode == SDL_SCANCODE_KP_ENTER ||
+                event.key.scancode == SDL_SCANCODE_SPACE)
+            {
+                ActivateFocusedNode();
+                return;
+            }
         }
     }
     if (event.type == SDL_EVENT_KEY_DOWN && event.key.scancode == SDL_SCANCODE_ESCAPE)

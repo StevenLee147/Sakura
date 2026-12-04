@@ -10,7 +10,9 @@
 #include "core/theme.h"
 #include "data/database.h"
 #include "game/gameplay_mods.h"
+#include "ui/command_palette.h"
 #include "ui/scroll_layout_math.h"
+#include "ui/tooltip.h"
 #include "ui/ui_icon.h"
 #include "ui/visual_style.h"
 #include "ui/slider.h"
@@ -65,6 +67,61 @@ NormRect ControlBounds(std::size_t row)
 {
     const float cardY = kScrollViewportRect.y + kRowTopPad + static_cast<float>(row) * kRowStride;
     return { kControlX, cardY + (kRowHeight - kControlHeight) * 0.5f, kControlWidth, kControlHeight };
+}
+
+constexpr LayoutRect ToLayoutRect(const NormRect& r) noexcept
+{
+    return { r.x, r.y, r.width, r.height };
+}
+
+constexpr NormRect ToNormRect(const LayoutRect& r) noexcept
+{
+    return { r.x, r.y, r.width, r.height };
+}
+
+struct SettingTooltipEntry
+{
+    std::string_view rowTitle;
+    std::string_view tipTitle;
+    std::string_view tipDetail;
+    std::string_view badge;
+    IconId           icon;
+};
+
+constexpr SettingTooltipEntry kSettingTooltips[] = {
+    { "窗口模式", "窗口模式 · Per-Monitor V2 高 DPI", "无边框桌面全屏直通原生桌面分辨率（推荐 4K 与多屏零黑边秒切）；独占全屏绕过合成器进一步压低呈现延迟", "F11", IconId::Display },
+    { "窗口分辨率", "渲染分辨率预设 (HD → 4K UHD)", "全界面基于相对归一化布局与整像素文字吸附，在 16:9 / 16:10 / 21:9 超宽屏与 3840×2160 下保持锐利对齐", "4K Ready", IconId::Display },
+    { "UI 字体清晰缩放", "Per-Monitor V2 高分屏 UI 缩放", "在系统 DPI 缩放基础上微调界面字号与阅读比例（85%~130%），2K / 4K 高像素密度屏幕推荐 105%~115%", "HiDPI", IconId::Display },
+    { "垂直同步", "垂直同步 (VSync) 与输入延迟", "开启可消除画面横向撕裂；高刷竞技游玩建议关闭并将帧率上限设为 240~480 FPS 以降低帧排队延迟", "", IconId::Display },
+    { "帧率上限", "可变帧率渲染与高精度采样", "主循环每帧直接对齐硬件音频时钟判定；提高帧率上限可令下落音符与光标轨迹更顺滑（最小化自动降频省电）", "", IconId::Display },
+    { "显示帧率", "实时帧率与 F3 性能诊断", "在右上角常驻轻量 FPS 指示；按 F3 可随时展开包含 CPU P95、音频漂移与粒子数的诊断浮层", "F3", IconId::Doctor },
+    { "舞台皮肤主题", "舞台视觉主题与联动音色", "实时切换四轨晶石、鼠标接近圈与滑条流光配色，并自动同步对应推荐打击音包", "", IconId::Palette },
+    { "樱花与命中粒子", "GPU 合批樱瓣与命中星芒", "控制多层景深飘落樱瓣及击打碎光粒子；核显或高负载环境关闭可显著降低透明混合开销", "", IconId::Sparkle },
+    { "柔光", "流光泛光渲染 (Additive Glow)", "为音符晶石、判定线与琉璃卡片边缘叠加柔和辉光；追求极简高对比读谱可按需关闭", "", IconId::Sparkle },
+    { "减少动态效果", "无障碍低动态保护模式", "停用菜单微视差、断连屏幕震动、弹性平滑滚动与转场动画，降低高强度游玩视觉疲劳", "A11y", IconId::Eye },
+    { "特效强度", "舞台光效与粒子密度倍率", "按比例缩放判定爆发辉光亮度与同屏粒子上限，在高密度谱面中兼顾演出氛围与读谱清晰度", "", IconId::Palette },
+    { "背景视频舞台", "硬件加速 BGA 视频舞台", "异步硬解谱面内置 MP4 / WebM 动态背景视频，不阻塞主渲染与高精度音频判定线程", "", IconId::Play },
+    { "全局音频偏移 / ms", "全局音画同步偏移校准", "补偿音频驱动与显示延迟：若总出现 LATE（听音偏晚）请调为正值，总出现 EARLY 请调为负值", "±1ms", IconId::Volume },
+    { "音频缓冲延迟档位", "48kHz 低延迟混音缓冲档位", "超低延迟 (128f ≈ 2.7ms) 适合有线声卡/耳机竞技；蓝牙或后台高负载偶发爆音建议切至均衡 (256f) 或安全 (512f)", "48kHz", IconId::Volume },
+    { "音频输出设备", "播放设备热切换与断线自愈", "实时枚举系统音频终端，插拔有线耳机或重连蓝牙设备时支持混音流无缝迁移", "", IconId::Volume },
+    { "双区立体声像定位", "48kHz 双区空间声像定位", "左手 4K 轨道微偏左、空格横梁居中、右手点击与滑条随光标 X 坐标自然平移声像", "Stereo", IconId::Volume },
+    { "全曲库响度自动均衡", "LoudnessAnalyzer 自动响度均衡", "按 -14 dBFS 标准自动平衡官方曲目与外部导入谱面音量差，内置 ±6 dB 限幅与峰值防爆保护", "-14 dBFS", IconId::Volume },
+    { "打击音效与微调", "12 路软限幅打击音池与微变调", "启用物理建模打击音与 ±1.5% 防疲劳随机微变调，减轻高速纵连时的听觉机械感", "", IconId::MusicNote },
+    { "变速锁定音高", "WSOLA 变速不变调算法", "在练习或回放剧场使用 0.25x~2.0x 倍速时保持歌曲原始音高与和声听感", "WSOLA", IconId::MusicNote }
+};
+
+void RequestSettingRowTooltip(NormRect targetBounds, std::string_view title, std::string_view fallbackHint, bool textClipped)
+{
+    for (const auto& entry : kSettingTooltips)
+    {
+        if (entry.rowTitle == title)
+        {
+            TooltipManager::Instance().Request(targetBounds, entry.tipTitle, entry.tipDetail, entry.badge, entry.icon);
+            return;
+        }
+    }
+    if (textClipped)
+        TooltipManager::Instance().Request(targetBounds, title, fallbackHint);
 }
 
 bool HasNonWhitespace(std::string_view sv) noexcept
@@ -347,6 +404,8 @@ void SceneSettings::OnEnter()
     m_footer.back()->SetIcon(IconId::Check, 0.42f);
     VisualStyle::ApplyButton(m_footer.back().get(), ButtonVariant::Primary);
     BuildPages();
+    SyncCategoryFocusNodes();
+    m_focusNav.SetFocusedId(m_page, false);
 }
 
 void SceneSettings::SwitchToTab(int pageIndex)
@@ -378,10 +437,30 @@ void SceneSettings::SwitchToTab(int pageIndex)
         m_scrollPanel->SetScrollTarget(m_tabScrollOffsets[static_cast<std::size_t>(m_page)], true);
     }
     SyncVisibleLayout();
+    SyncCategoryFocusNodes();
+    m_focusNav.SetFocusedId(m_page, m_focusNav.IsKeyboardFocusVisible());
     if (tabChanged)
     {
         sakura::audio::AudioManager::GetInstance().PlayUISFX(sakura::audio::UISFXType::TabSwitch);
     }
+}
+
+void SceneSettings::SyncCategoryFocusNodes()
+{
+    std::array<FocusableNode, kCategoryCount> nodes{};
+    for (int i = 0; i < kCategoryCount; ++i)
+    {
+        const auto idx = static_cast<std::size_t>(i);
+        const NormRect tb = m_tabs[idx] ? m_tabs[idx]->GetBounds() : NormRect{};
+        nodes[idx] = { i, ToLayoutRect(tb), 0, m_tabs[idx] != nullptr && m_tabs[idx]->IsEnabled() };
+    }
+    const int  prevId  = m_focusNav.GetFocusedId();
+    const bool prevVis = m_focusNav.IsKeyboardFocusVisible();
+    m_focusNav.SetNodes(nodes);
+    if (prevId >= 0 && prevId < kCategoryCount)
+        m_focusNav.SetFocusedId(prevId, prevVis);
+    else
+        m_focusNav.SetFocusedId(std::clamp(m_page, 0, kCategoryCount - 1), false);
 }
 
 void SceneSettings::ApplySearchQuery(const std::string& query)
@@ -1197,6 +1276,8 @@ void SceneSettings::OnExit()
         m_searchInput->SetFocused(false);
     CloseAllDropdowns();
     m_draggingSlider = nullptr;
+    m_focusNav.Clear();
+    TooltipManager::Instance().ClearImmediate();
     if (m_dirty)
     {
         RestoreConfigPreservingAuth(m_saved);
@@ -1407,6 +1488,12 @@ void SceneSettings::OnUpdate(float dt)
 
 void SceneSettings::OnEvent(const SDL_Event& event)
 {
+    if (event.type == SDL_EVENT_MOUSE_MOTION)
+        m_focusNav.OnPointerMoved();
+
+    if (CommandPalette::Instance().IsOpen())
+        return;
+
     if (!m_modal && m_listening < 0 && m_topBar && m_topBar->HandleEvent(event))
         return;
 
@@ -1541,7 +1628,8 @@ void SceneSettings::OnEvent(const SDL_Event& event)
     {
         const int code = event.key.scancode;
         const bool searchFocused = (m_searchInput && m_searchInput->IsFocused());
-        if (!event.key.repeat)
+        const bool hasCtrlAlt = (event.key.mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_GUI)) != 0;
+        if (!event.key.repeat && !hasCtrlAlt)
         {
             if (code == SDL_SCANCODE_ESCAPE)
             {
@@ -1553,15 +1641,62 @@ void SceneSettings::OnEvent(const SDL_Event& event)
                 Back();
                 return;
             }
-            if (code == SDL_SCANCODE_TAB)
+            if (!searchFocused && code == SDL_SCANCODE_TAB)
             {
-                const int step = (event.key.mod & SDL_KMOD_SHIFT) ? 5 : 1;
-                SwitchToTab((m_page + step) % 6);
+                const bool reverse = (event.key.mod & SDL_KMOD_SHIFT) != 0;
+                SyncCategoryFocusNodes();
+                if (m_focusNav.GetFocusedId() < 0 || (!m_isSearching && m_focusNav.GetFocusedId() != m_page))
+                    m_focusNav.SetFocusedId(m_page, true);
+                int nextTab = m_focusNav.StepTab(reverse);
+                if (nextTab < 0 || nextTab >= kCategoryCount || (!m_isSearching && nextTab == m_page))
+                    nextTab = (m_page + (reverse ? (kCategoryCount - 1) : 1)) % kCategoryCount;
+                m_focusNav.SetFocusedId(nextTab, true);
+                SwitchToTab(nextTab);
+                return;
+            }
+            if (!searchFocused && m_focusNav.IsKeyboardFocusVisible() &&
+                (code == SDL_SCANCODE_RETURN || code == SDL_SCANCODE_KP_ENTER || code == SDL_SCANCODE_SPACE))
+            {
+                const int fid = m_focusNav.GetFocusedId();
+                if (fid >= 0 && fid < kCategoryCount && m_tabs[static_cast<std::size_t>(fid)])
+                    m_tabs[static_cast<std::size_t>(fid)]->Activate();
                 return;
             }
         }
 
         const int visCount = static_cast<int>(m_visibleRows.size());
+        if (!searchFocused && !hasCtrlAlt)
+        {
+            if (!m_isSearching && (m_focusedVisibleIndex < 0 || m_focusNav.IsKeyboardFocusVisible()) &&
+                (code == SDL_SCANCODE_UP || code == SDL_SCANCODE_DOWN))
+            {
+                SyncCategoryFocusNodes();
+                if (m_focusNav.GetFocusedId() < 0 || m_focusNav.GetFocusedId() != m_page)
+                    m_focusNav.SetFocusedId(m_page, true);
+                const FocusDirection dir = (code == SDL_SCANCODE_UP) ? FocusDirection::Up : FocusDirection::Down;
+                int nextTab = m_focusNav.StepDirection(dir);
+                if (nextTab >= 0 && nextTab < kCategoryCount)
+                {
+                    m_focusNav.SetFocusedId(nextTab, true);
+                    SwitchToTab(nextTab);
+                }
+                return;
+            }
+            if (code == SDL_SCANCODE_RIGHT && visCount > 0 && m_focusedVisibleIndex < 0)
+            {
+                m_focusedVisibleIndex = 0;
+                m_focusNav.OnPointerMoved();
+                EnsureFocusedRowVisible();
+                return;
+            }
+            if (code == SDL_SCANCODE_LEFT && m_focusedVisibleIndex >= 0)
+            {
+                m_focusedVisibleIndex = -1;
+                m_focusNav.SetFocusedId(m_page, true);
+                return;
+            }
+        }
+
         if (visCount > 0)
         {
             if (code == SDL_SCANCODE_UP)
@@ -2077,6 +2212,45 @@ void SceneSettings::OnRender(Renderer& renderer)
         }
     }
 
+    const bool overlayBlocked = (m_modal != 0) || (m_listening >= 0) ||
+                                (m_topBar && m_topBar->IsDrawerOpen()) ||
+                                CommandPalette::Instance().IsOpen();
+    const bool allowHoverTips = !overlayBlocked && (FindExpandedDropdown() == nullptr);
+    if (!overlayBlocked && m_focusNav.IsKeyboardFocusVisible())
+    {
+        const int tabFocusId = m_focusNav.GetFocusedId();
+        if (tabFocusId >= 0 && tabFocusId < kCategoryCount && m_tabs[static_cast<std::size_t>(tabFocusId)])
+        {
+            VisualStyle::DrawFocusRing(
+                renderer,
+                m_tabs[static_cast<std::size_t>(tabFocusId)]->GetBounds(),
+                0.010f,
+                m_previewTime);
+        }
+    }
+    if (allowHoverTips)
+    {
+        for (int t = 0; t < kCategoryCount; ++t)
+        {
+            const auto idx = static_cast<std::size_t>(t);
+            if (m_tabs[idx])
+            {
+                TooltipManager::Instance().Request(
+                    m_tabs[idx]->GetBounds(),
+                    std::string(titles[idx]) + "分类设置",
+                    subtitles[idx],
+                    "Tab / ↑↓",
+                    CategoryIcon(t));
+            }
+        }
+        TooltipManager::Instance().Request(
+            kSearchInputRect,
+            "跨分类实时搜索",
+            "输入中英文关键词（如 4K / HiDPI / VSync / WASAPI / 偏移）即时筛选全部设置",
+            "Ctrl+F",
+            IconId::Search);
+    }
+
     // 右侧主琉璃面板
     VisualStyle::DrawPanel(renderer, kRightPanelRect, false, true);
     constexpr float kHeaderTextMaxW = 0.382f;
@@ -2234,6 +2408,18 @@ void SceneSettings::OnRender(Renderer& renderer)
                     if (row.control)
                         row.control->Render(renderer);
                 }
+
+                if (allowHoverTips)
+                {
+                    const LayoutRect clippedRow = IntersectLayoutRect(ToLayoutRect(cardRect), ToLayoutRect(vp));
+                    if (clippedRow.height >= 0.018f)
+                    {
+                        const bool textClipped =
+                            renderer.MeasureTextWidth(m_font, row.hint, 0.0160f) > kRowLeftColWidth ||
+                            renderer.MeasureTextWidth(m_font, row.title, 0.0225f) > std::max(0.0f, leftColRightX - titleX);
+                        RequestSettingRowTooltip(ToNormRect(clippedRow), row.title, row.hint, textClipped);
+                    }
+                }
             }
         }
 
@@ -2242,6 +2428,15 @@ void SceneSettings::OnRender(Renderer& renderer)
     }
 
     for (auto& button : m_footer) button->Render(renderer);
+    if (allowHoverTips && m_footer.size() >= 3U)
+    {
+        if (m_footer[0])
+            TooltipManager::Instance().Request(m_footer[0]->GetBounds(), "返回主菜单", "若有未保存的修改将先弹出确认提示", "Esc", IconId::Back);
+        if (m_footer[1])
+            TooltipManager::Instance().Request(m_footer[1]->GetBounds(), "恢复全部默认设置", "重置常规配置项为推荐默认值，完整保留成绩记录与登录会话", {}, IconId::Replay);
+        if (m_footer[2])
+            TooltipManager::Instance().Request(m_footer[2]->GetBounds(), "保存并应用设置", "立即写入本地配置文件并在登录状态下自动同步云端偏好", "Ctrl+S", IconId::Check);
+    }
     {
         constexpr NormRect syncBarRect{ 0.22f, 0.919f, 0.36f, 0.042f };
         const Color syncFill   = m_dirty ? Color{ 58, 30, 52, 195 } : Color{ 22, 28, 48, 175 };

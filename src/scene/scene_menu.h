@@ -11,6 +11,7 @@
 #include "game/pp_calculator.h"
 #include "game/season.h"
 #include "ui/button.h"
+#include "ui/focus_navigator.h"
 #include "ui/scroll_layout_math.h"
 #include "ui/top_bar.h"
 #include "effects/particle_system.h"
@@ -73,8 +74,9 @@ private:
         bool done = false;
     } m_anim;
 
-    float m_enterTimer    = 0.0f;
-    int   m_keyboardFocus = 0;
+    float                      m_enterTimer    = 0.0f;
+    int                        m_keyboardFocus = 0;
+    sakura::ui::FocusNavigator m_focusNav;
 
     // ── 谱面编辑器子菜单 ───────────────────────────────────────────────────────
     bool m_showEditorMenu = false;
@@ -170,6 +172,8 @@ private:
     void SetupLiveHubButtons();
     void RefreshLiveHubData();
     void ApplyHubLayout();
+    void SyncFocusNodes();
+    bool ActivateFocusedNode();
     void LaunchDailyChallenge();
     void RenderLiveHub(sakura::core::Renderer& renderer, float breath);
     void ScanCustomCharts();

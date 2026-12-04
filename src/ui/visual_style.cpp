@@ -482,6 +482,67 @@ void VisualStyle::DrawGildedDivider(sakura::core::Renderer& renderer,
     renderer.DrawGradientRect({ mx, y, x2 - mx, 0.0014f }, mid, edge, mid, edge);
 }
 
+void VisualStyle::DrawFocusRing(sakura::core::Renderer& renderer,
+                                sakura::core::NormRect targetRect,
+                                float cornerRadius,
+                                float pulseTimeSec)
+{
+    if (targetRect.width <= 0.0001f || targetRect.height <= 0.0001f)
+    {
+        return;
+    }
+
+    const auto& cfg = sakura::core::Config::GetInstance();
+    const bool reducedMotion = cfg.Get<bool>("graphics.reduced_motion", false);
+    const float safeTime = std::isfinite(pulseTimeSec) ? pulseTimeSec : 0.0f;
+    const float wave = reducedMotion ? 0.5f : (0.5f + 0.5f * std::sin(safeTime * 4.0f));
+
+    const float expandY = reducedMotion ? 0.0035f : (0.0030f + 0.0010f * wave);
+    const float aspect  = static_cast<float>(renderer.GetScreenHeight()) /
+                          static_cast<float>(std::max(1, renderer.GetScreenWidth()));
+    const float expandX = expandY * std::clamp(aspect * 1.35f, 0.65f, 1.0f);
+
+    const sakura::core::NormRect ringRect{
+        targetRect.x - expandX,
+        targetRect.y - expandY,
+        targetRect.width + expandX * 2.0f,
+        targetRect.height + expandY * 2.0f
+    };
+    const float ringRadius = std::max(0.002f, cornerRadius + expandY * 0.85f);
+
+    const float auraScale   = reducedMotion ? 0.82f : (0.62f + 0.38f * wave);
+    const float borderScale = reducedMotion ? 0.92f : (0.80f + 0.20f * wave);
+
+    const float uiScaleCfg = cfg.Get<float>(sakura::core::ConfigKeys::kUiScale, 1.0f);
+    const float uiScale = std::isfinite(uiScaleCfg) ? std::clamp(uiScaleCfg, 0.85f, 1.30f) : 1.0f;
+    const float borderThickness = 0.0019f * uiScale;
+
+    renderer.SetBlendMode(sakura::core::BlendMode::Additive);
+    renderer.DrawSoftShadow(
+        ringRect,
+        ringRadius,
+        0.011f,
+        WithAlpha({ 246, 172, 200, 92 }, auraScale),
+        0.0f,
+        14);
+    renderer.DrawSoftShadow(
+        ringRect,
+        ringRadius,
+        0.0055f,
+        WithAlpha({ 250, 216, 157, 132 }, auraScale),
+        0.0f,
+        14);
+    renderer.SetBlendMode(sakura::core::BlendMode::Alpha);
+
+    renderer.DrawRoundedRectOutlineGradient(
+        ringRect,
+        ringRadius,
+        WithAlpha({ 250, 216, 157, 248 }, borderScale),
+        WithAlpha({ 246, 172, 200, 224 }, borderScale),
+        borderThickness,
+        14);
+}
+
 void VisualStyle::DrawScrim(sakura::core::Renderer& renderer, float opacity)
 {
     opacity = std::clamp(opacity, 0.0f, 1.0f);

@@ -2,7 +2,9 @@
 #include "paths.h"
 #include <filesystem>
 #include <algorithm>
+#include "ui/command_palette.h"
 #include "ui/toast.h"
+#include "ui/tooltip.h"
 #include "config.h"
 #include "theme.h"
 #include "utils/logger.h"
@@ -284,6 +286,8 @@ void App::Shutdown()
     if (m_shutdown) return;
     m_shutdown = true;
     LOG_INFO("正在关闭 Sakura-樱...");
+    sakura::ui::CommandPalette::Instance().Close();
+    sakura::ui::TooltipManager::Instance().ClearImmediate();
     // Scene OnExit owns textures/audio; run it while both subsystems are alive.
     m_sceneManager.Clear();
     sakura::ui::Button::SetGlobalHoverSFX({});
@@ -336,8 +340,43 @@ void App::ProcessEvents()
         // 输入系统处理
         Input::ProcessEvent(event);
 
+        // 指针移动与点击同步给全局悬浮提示管理器
+        if (event.type == SDL_EVENT_MOUSE_MOTION)
+        {
+            const auto [mx, my] = Input::GetMousePosition();
+            sakura::ui::TooltipManager::Instance().OnPointerMoved(mx, my);
+        }
+        else if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN)
+        {
+            const auto [mx, my] = Input::GetMousePosition();
+            sakura::ui::TooltipManager::Instance().OnPointerMoved(mx, my);
+            sakura::ui::TooltipManager::Instance().ClearImmediate();
+        }
+
+        // 全局 Ctrl+K / F1 命令面板优先拦截键盘与鼠标事件
+        const bool wasPaletteOpen = sakura::ui::CommandPalette::Instance().IsOpen();
+        const bool paletteConsumed = !windowConsumed &&
+            sakura::ui::CommandPalette::Instance().HandleEvent(event, m_sceneManager);
+        const bool isPaletteOpen = sakura::ui::CommandPalette::Instance().IsOpen();
+        if (wasPaletteOpen != isPaletteOpen && m_window.GetSDLWindow() != nullptr)
+        {
+            if (isPaletteOpen)
+            {
+                sakura::ui::TooltipManager::Instance().ClearImmediate();
+                SDL_StartTextInput(m_window.GetSDLWindow());
+            }
+            else
+            {
+                SDL_StopTextInput(m_window.GetSDLWindow());
+            }
+        }
+        if (paletteConsumed || isPaletteOpen)
+        {
+            Input::ClearTextInput();
+        }
+
         // 场景事件处理
-        if (!windowConsumed) m_sceneManager.HandleEvent(event);
+        if (!windowConsumed && !paletteConsumed) m_sceneManager.HandleEvent(event);
 
         // 再转发给子类
         OnEvent(event);
@@ -461,6 +500,12 @@ void App::Update(float dt)
 
     // 场景更新
     m_sceneManager.Update(dt);
+    if (sakura::ui::CommandPalette::Instance().IsOpen())
+    {
+        sakura::ui::TooltipManager::Instance().ClearImmediate();
+    }
+    sakura::ui::TooltipManager::Instance().Update(dt);
+    sakura::ui::CommandPalette::Instance().Update(dt);
     sakura::ui::ToastManager::Instance().Update(dt);
 
     {
@@ -588,6 +633,8 @@ void App::Render()
     m_renderer.Flush();
     sakura::effects::ShaderManager::GetInstance().ApplyPostProcess();
 
+    sakura::ui::TooltipManager::Instance().Render(m_renderer);
+    sakura::ui::CommandPalette::Instance().Render(m_renderer);
     sakura::ui::ToastManager::Instance().Render(m_renderer, ResourceManager::GetInstance().GetDefaultFontHandle());
     if (m_showDiagnostics)
     {
