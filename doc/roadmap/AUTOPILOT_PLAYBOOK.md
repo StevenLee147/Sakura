@@ -2,7 +2,7 @@
 
 本文档定义了 Copilot 在 **无人值守（Unattended Autopilot）** 模式下连续完成多个版本开发、验证、打包、打标、GitHub Release 发布与线上服同步的标准作业协议。
 
-> **当前战役状态（前序 `v0.8.0-alpha → v4.0.0` 27 个版本 ✅ 已完成；新一轮 `v4.1.0 → v5.0.0` 10 大品质与 4K 升级版本 📋 待自动推进）**：前序 27 个版本已全部发布收官；当前主线战役聚焦 **`v4.1.0 → v5.0.0` 共 10 个正式里程碑版本**（`v4.1.0` 全链路 UTF-8 乱码根治与多语种符号回退字体栈、`v4.2.0` 流光琉璃多尺寸桌面/谱面图标重塑与 36 枚 `UIIcon` 矢量图集、`v4.3.0` 原生 4K UHD `3840×2160` 与 Per-Monitor V2 高 DPI 引擎、`v4.4.0` 制谱工坊双层零重叠工具栏与设置中心精修、`v4.5.0` 选歌大厅层级减负与在线大厅状态卡焕新、`v4.6.0` 二维空间键盘焦点导航 + 防穿屏 Tooltip + 全局 `Ctrl+K` 命令面板、`v4.7.0` 4K 演奏舞台视效进化与月影转场、`v4.8.0` Atelier 智能 BPM/Offset 侦测与批量导谱 Pro、`v4.9.0` `VisualQaInspector` 自动化乱码/重叠门禁 + 4K 合批与异步封面提速、`v5.0.0` Sakura 5.0 月夜流光·4K 终极版正式收官）。
+> **当前战役状态（全线 `v0.8.0-alpha → v5.0.0` 共 37 个版本 ✅ 已全部发布收官）**：前序 27 个版本与新一轮 **`v4.1.0 → v5.0.0` 共 10 个品质与 4K 升级里程碑版本**均已 100% 完成研发、门禁校验、双产物 GitHub Release 发布与 `steven-lee.tech:233` 线上服同步（`v4.1.0` 全链路 UTF-8 乱码根治与多语种符号回退字体栈、`v4.2.0` 流光琉璃多尺寸桌面/谱面图标重塑与 44 枚 `UIIcon` 矢量图集、`v4.3.0` 原生 4K UHD `3840×2160` 与 Per-Monitor V2 高 DPI 引擎、`v4.4.0` 制谱工坊双层零重叠工具栏与设置中心精修、`v4.5.0` 选歌大厅层级减负与在线大厅状态卡焕新、`v4.6.0` 二维空间键盘焦点导航 + 防穿屏 Tooltip + 全局 `Ctrl+K` 命令面板、`v4.7.0` 4K 演奏舞台视效进化与月影转场、`v4.8.0` Atelier 智能 BPM/Offset 侦测与批量导谱 Pro、`v4.9.0` `VisualQaInspector` 自动化乱码/重叠门禁 + 4K 合批与异步封面提速、`v5.0.0` Sakura 5.0 月夜流光·4K 终极版正式收官）。
 
 ## 一键投喂 Prompt（`v4.1.0 → v5.0.0` 全自动断点续跑）
 
@@ -55,8 +55,8 @@
 | 33 | `v4.6.0` | `stable` (`clear`) | `minor` | `V4_6_UX_NAVIGATION_TOOLTIPS_AND_PALETTE.md` | ✅ 已完成（双产物 + SHA256 + `:233`） |
 | 34 | `v4.7.0` | `stable` (`clear`) | `minor` | `V4_7_STAGE_4K_VFX_AND_TRANSITIONS.md` | ✅ 已完成（双产物 + SHA256 + `:233`） |
 | 35 | `v4.8.0` | `stable` (`clear`) | `minor` | `V4_8_ATELIER_TEMPO_AI_AND_IMPORTER_PRO.md` | ✅ 已完成（双产物 + SHA256 + `:233`） |
-| 36 | `v4.9.0` | `stable` (`clear`) | `minor` | `V4_9_VISUAL_QA_GATE_AND_4K_PERFORMANCE.md` | 📋 待推进（双产物 + SHA256 + `:233`） |
-| 37 | `v5.0.0` | `stable` (`clear`) | `major` | `V5_0_ULTIMATE_4K_POLISH_AND_RELEASE.md` | 📋 待推进（双产物 + SHA256 + `:233`） |
+| 36 | `v4.9.0` | `stable` (`clear`) | `minor` | `V4_9_VISUAL_QA_GATE_AND_4K_PERFORMANCE.md` | ✅ 已完成（双产物 + SHA256 + `:233`） |
+| 37 | `v5.0.0` | `stable` (`clear`) | `major` | `V5_0_ULTIMATE_4K_POLISH_AND_RELEASE.md` | ✅ 已完成（双产物 + SHA256 + `:233`） |
 
 ---
 
