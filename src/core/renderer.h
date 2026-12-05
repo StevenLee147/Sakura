@@ -2,6 +2,7 @@
 
 #include <SDL3/SDL.h>
 #include "core/dpi_scale.h"
+#include "core/glyph_atlas.h"
 #include "resource_manager.h"
 #include "ui/scroll_layout_math.h"
 #include <cstddef>
@@ -183,6 +184,14 @@ public:
                   Color color,
                   TextAlign align = TextAlign::Left);
 
+    void DrawAtlasText(FontHandle font,
+                       std::string_view text,
+                       float normX,
+                       float normY,
+                       float normFontSize,
+                       Color color,
+                       TextAlign align = TextAlign::Left);
+
     // 测量文字的归一化宽度（用来布局）
     float MeasureTextWidth(FontHandle font,
                            std::string_view text,
@@ -334,6 +343,7 @@ private:
         uint64_t lastUsed = 0;
     };
 
+    TTF_Font* GetOrCreateSizedFont(FontHandle fontHandle, int pixelFontSize);
     TextCacheEntry* GetOrCreateTextCacheEntry(FontHandle fontHandle,
                                               std::string_view text,
                                               int pixelFontSize);
@@ -341,19 +351,38 @@ private:
     void ClearTextCache();
     void EvictSizedFont(uint64_t fontKey);
     void ClearSizedFonts();
+#ifdef SAKURA_APP_TARGET
+    struct GlyphAtlasCacheEntry
+    {
+        GlyphAtlas atlas;
+        uint64_t   lastUsed = 0;
+    };
+    GlyphAtlas* GetOrCreateGlyphAtlas(FontHandle fontHandle, int pixelFontSize);
+    void TrimGlyphAtlasCache();
+#endif
+    void FlushAtlasBatch() const;
+    void FlushUntexturedBatch() const;
     void QueueGeometry(const SDL_Vertex* vertices, int vertexCount, const int* indices, int indexCount);
     void ApplyClipRect(sakura::ui::LayoutRect rect);
 
-    static constexpr std::size_t MAX_TEXT_CACHE_ENTRIES = 768;
-    static constexpr std::size_t MAX_TEXT_CACHE_BYTES   = 96ULL * 1024ULL * 1024ULL;
+    static constexpr std::size_t MAX_TEXT_CACHE_ENTRIES  = 768;
+    static constexpr std::size_t MAX_TEXT_CACHE_BYTES    = 96ULL * 1024ULL * 1024ULL;
+    static constexpr std::size_t MAX_GLYPH_ATLAS_ENTRIES = 12;
 
     SDL_Renderer* m_renderer = nullptr;
     SDL_Window*   m_window   = nullptr;
     std::unordered_map<std::string, TextCacheEntry> m_textCache;
     std::size_t m_textCacheBytes = 0;
     uint64_t m_textCacheUseCounter = 0;
+#ifdef SAKURA_APP_TARGET
+    std::unordered_map<uint64_t, GlyphAtlasCacheEntry> m_glyphAtlases;
+    uint64_t m_glyphAtlasUseCounter = 0;
+#endif
     std::unordered_map<uint64_t, TTF_Font*> m_sizedFonts;
     std::unordered_map<uint64_t, std::vector<TTF_Font*>> m_sizedFontFallbacks;
+    mutable SDL_Texture* m_atlasBatchTexture = nullptr;
+    mutable std::vector<SDL_Vertex> m_atlasVertices;
+    mutable std::vector<int> m_atlasIndices;
     mutable std::vector<SDL_Vertex> m_vertices;
     mutable std::vector<int> m_indices;
     int m_width = 0, m_height = 0;

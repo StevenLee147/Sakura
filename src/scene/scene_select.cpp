@@ -7,6 +7,7 @@
 #include "scene_settings.h"
 #include "scene_editor.h"
 #include "scene_chart_wizard.h"
+#include "core/cover_cache.h"
 #include "core/input.h"
 #include "core/config.h"
 #include "core/paths.h"
@@ -1176,6 +1177,8 @@ void SceneSelect::StartReplayFile(const std::string& replayPath) {
 
 void SceneSelect::OnEnter() {
     *m_alive = true;
+    CoverCache::GetInstance().Initialize(
+        sakura::utils::Utf8ToPath(sakura::core::Paths::User("cache/covers")));
     m_font   = ResourceManager::GetInstance().GetDefaultFontHandle();
     m_topBar = std::make_unique<TopBar>("SONG SELECT  ·  曲库选歌", m_font, [this] { Back(); });
     m_profileModal = std::make_unique<ProfileCardModal>(m_font);
@@ -2396,6 +2399,7 @@ void SceneSelect::OnExit() {
     m_bgCover.UnloadImage();
     ResourceManager::GetInstance().UnloadTexture(m_cover);
     m_cover = INVALID_HANDLE;
+    CoverCache::GetInstance().Shutdown();
     sakura::audio::AudioManager::GetInstance().StopMusic();
     if (m_search) m_search->SetFocused(false);
     if (m_startInput) m_startInput->SetFocused(false);
@@ -2538,6 +2542,9 @@ void SceneSelect::OnRender(Renderer& r) {
         if (m_rebuild) BuildDetail();
     }
 
+    SDL_Renderer* const sdlRenderer = r.GetSDLRenderer();
+    CoverCache::GetInstance().PumpUploads(sdlRenderer, 2);
+
     VisualStyle::DrawSceneBackground(r);
     if (m_bgCover.HasImage()) {
         m_bgCover.Render(r);
@@ -2604,10 +2611,32 @@ void SceneSelect::OnRender(Renderer& r) {
             }
 
             // Left cover thumbnail + selected Play indicator
-            const float thumbH = kSongRowHeight * 0.74f;
-            const float thumbW = std::min(cardRect.width * 0.14f, thumbH * invAspect);
+            const float maxThumbH = kSongRowHeight * 0.74f;
+            const float thumbW    = std::min(cardRect.width * 0.14f, maxThumbH * invAspect);
+            const float thumbH    = std::min(maxThumbH, thumbW / std::max(0.05f, invAspect));
             const NormRect thumbRect{ cardRect.x + 0.013f, y + (kSongRowHeight - thumbH) * 0.5f, thumbW, thumbH };
-            if (selected && m_cover != INVALID_HANDLE) {
+            SDL_Texture* asyncThumb = nullptr;
+            if (!c.coverFile.empty() && sdlRenderer != nullptr) {
+                asyncThumb = CoverCache::GetInstance().GetOrRequestThumbnail(
+                    sdlRenderer, c.folderPath + "/" + c.coverFile, 256);
+            }
+            if (asyncThumb != nullptr) {
+                r.Flush();
+                const SDL_FRect dstPx = thumbRect.ToPixel(sw, sh);
+                SDL_SetTextureColorMod(asyncThumb, 255, 255, 255);
+                SDL_SetTextureAlphaMod(asyncThumb, 255);
+                SDL_RenderTexture(sdlRenderer, asyncThumb, nullptr, &dstPx);
+                if (selected) {
+                    r.DrawFilledRect(thumbRect, { 12, 14, 28, 76 });
+                    UIIcon::Draw(r, IconId::Play, thumbRect, gold, 0.44f);
+                    r.DrawRoundedRectOutlineGradient(thumbRect, 0.006f, gold, pink, 0.0015f, 6);
+                } else {
+                    r.DrawRoundedRectOutlineGradient(
+                        thumbRect, 0.006f,
+                        hovered ? Color{ 246, 178, 206, 176 } : Color{ 182, 192, 228, 96 },
+                        { 118, 128, 174, 58 }, 0.0012f, 6);
+                }
+            } else if (selected && m_cover != INVALID_HANDLE) {
                 r.DrawSprite(m_cover, thumbRect, 0.0f, Color::White, 1.0f);
                 r.DrawFilledRect(thumbRect, { 12, 14, 28, 76 });
                 UIIcon::Draw(r, IconId::Play, thumbRect, gold, 0.44f);

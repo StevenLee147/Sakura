@@ -57,15 +57,39 @@ bool ResourceManager::Initialize(SDL_Renderer* renderer)
     constexpr const char* FALLBACK_FONT_PATH = "resources/fonts/SakuraFallback-Regular.ttf";
     constexpr int DEFAULT_FONT_SIZE = 24;
 
+    std::vector<FontHandle> collectedFallbacks;
     if (auto fallbackHandle = LoadFont(FALLBACK_FONT_PATH, DEFAULT_FONT_SIZE))
     {
-        m_fallbackFontHandles.push_back(*fallbackHandle);
+        collectedFallbacks.push_back(*fallbackHandle);
         LOG_INFO("回退字体加载成功 (handle={})", *fallbackHandle);
     }
     else
     {
         LOG_WARN("回退字体加载失败: {}", FALLBACK_FONT_PATH);
     }
+
+    constexpr const char* kSystemFallbackCandidates[] = {
+        "C:/Windows/Fonts/malgun.ttf",
+        "C:/Windows/Fonts/YuGothM.ttc",
+        "C:/Windows/Fonts/msjh.ttc",
+        "C:/Windows/Fonts/seguisym.ttf",
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+        "/System/Library/Fonts/AppleSDGothicNeo.ttc",
+    };
+    for (const char* sysFontPath : kSystemFallbackCandidates)
+    {
+        std::error_code ec;
+        if (std::filesystem::exists(sakura::utils::Utf8ToPath(sysFontPath), ec) && !ec)
+        {
+            if (auto sysFbHandle = LoadFont(sysFontPath, DEFAULT_FONT_SIZE))
+            {
+                collectedFallbacks.push_back(*sysFbHandle);
+                LOG_INFO("系统多语种回退字体已挂载: {} (handle={})", sysFontPath, *sysFbHandle);
+            }
+        }
+    }
+    m_fallbackFontHandles = std::move(collectedFallbacks);
 
     auto fontHandle = LoadFont(DEFAULT_FONT_PATH, DEFAULT_FONT_SIZE);
     if (!fontHandle)

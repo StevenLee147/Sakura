@@ -29,8 +29,12 @@
 #include "audio/audio_visualizer.h"
 #include <fstream>
 #include <cmath>
+#include "effects/shader_manager.h"
+#include "ui/scroll_layout_math.h"
+#include "ui/visual_qa_inspector.h"
 #include "utils/archive.h"
 #include "utils/file_io.h"
+#include "utils/logger.h"
 #include "utils/utf8_path.h"
 
 #include <algorithm>
@@ -52,12 +56,43 @@ std::filesystem::path Utf8ArgumentPath(const char* text)
 class CaptureApp final : public sakura::core::App
 {
 public:
-    explicit CaptureApp(std::filesystem::path directory, bool verify) : m_directory(std::move(directory)) {
-        if(verify)for(const auto* name:{"verify_live","verify_replay","verify_practice","verify_album","verify_missing_audio"})m_scenes.emplace_back(name);
+    explicit CaptureApp(std::filesystem::path directory, bool verify, bool verify4k = false)
+        : m_directory(std::move(directory)), m_verify4k(verify4k)
+    {
+        if (m_verify4k)
+        {
+            m_scenes = {"menu", "select", "market", "course", "arena", "settings", "stats", "editor", "game", "result"};
+        }
+        if (verify)
+        {
+            for (const auto* name : {"verify_live", "verify_replay", "verify_practice", "verify_album", "verify_missing_audio"})
+                m_scenes.emplace_back(name);
+        }
+    }
+    ~CaptureApp()
+    {
+        ReleaseTarget4k();
+    }
+    void ReleaseTarget4k()
+    {
+        if (m_target4k != nullptr)
+        {
+            if (GetRenderer().IsValid())
+            {
+                SDL_Renderer* sdlRenderer = GetRenderer().GetSDLRenderer();
+                if (sdlRenderer != nullptr && SDL_GetRenderTarget(sdlRenderer) == m_target4k)
+                    SDL_SetRenderTarget(sdlRenderer, nullptr);
+                SDL_DestroyTexture(m_target4k);
+            }
+            m_target4k = nullptr;
+        }
     }
     bool succeeded = true;
 private:
     std::filesystem::path m_directory;
+    bool m_verify4k = false;
+    bool m_target4kChecked = false;
+    SDL_Texture* m_target4k = nullptr;
     std::vector<std::string> m_scenes = {"first_run", "first_run_skip", "menu", "select", "select_practice", "market", "course", "arena", "settings", "settings_audio", "settings_controls", "settings_display", "settings_visual", "settings_data", "tutorial", "stats",
         "editor", "editor_properties", "editor_preview", "editor_return", "create", "create_complete", "calibration", "game", "pause", "game_bga_f3", "result", "result_detail"};
     size_t m_stage = 0;
@@ -158,6 +193,54 @@ private:
                     RequestQuit();
                     return;
                 }
+            }
+
+            const auto glyphCheck = [&rm, defaultFont, boldFont](std::uint32_t cp) -> bool
+            {
+                return rm.HasGlyphInChain(defaultFont, cp) && rm.HasGlyphInChain(boldFont, cp);
+            };
+
+            const auto uiCorpusAudit = sakura::ui::VisualQaInspector::AuditGlyphAndUtf8Corpus(
+                sakura::ui::VisualQaInspector::GetCoreUiCorpus(), glyphCheck);
+            if (!uiCorpusAudit.ok)
+            {
+                LOG_ERROR("[VisualQA] Core UI corpus audit failed ({} issues): {}",
+                          uiCorpusAudit.issues.size(),
+                          uiCorpusAudit.issues.empty() ? std::string() : uiCorpusAudit.issues.front().detail);
+                succeeded = false;
+                RequestQuit();
+                return;
+            }
+
+            const auto chartsAudit = sakura::ui::VisualQaInspector::AuditChartsDirectory(
+                sakura::utils::Utf8ToPath("resources/charts"), glyphCheck);
+            if (!chartsAudit.ok)
+            {
+                LOG_ERROR("[VisualQA] Built-in charts UTF-8/glyph audit failed ({} issues): {}",
+                          chartsAudit.issues.size(),
+                          chartsAudit.issues.empty() ? std::string() : chartsAudit.issues.front().detail);
+                succeeded = false;
+                RequestQuit();
+                return;
+            }
+
+            const auto selectLayout = sakura::ui::ComputeSelectScreenLayout(
+                GetRenderer().GetScreenWidth(), GetRenderer().GetScreenHeight());
+            const std::array<sakura::ui::QaWidgetRect, 4> selectRects = {{
+                { "filterBar", selectLayout.filterBar.x, selectLayout.filterBar.y, selectLayout.filterBar.width, selectLayout.filterBar.height, 0, {}, true },
+                { "songListPanel", selectLayout.songListPanel.x, selectLayout.songListPanel.y, selectLayout.songListPanel.width, selectLayout.songListPanel.height, 0, {}, true },
+                { "rightDetailPanel", selectLayout.rightTabContent.x, selectLayout.rightTabContent.y, selectLayout.rightTabContent.width, selectLayout.rightTabContent.height, 0, {}, true },
+                { "heroStartButton", selectLayout.heroStartButton.x, selectLayout.heroStartButton.y, selectLayout.heroStartButton.width, selectLayout.heroStartButton.height, 0, {}, true },
+            }};
+            const auto rectAudit = sakura::ui::VisualQaInspector::AuditInteractiveRects(selectRects);
+            if (!rectAudit.ok)
+            {
+                LOG_ERROR("[VisualQA] SelectScreenLayout interactive rect audit failed ({} issues): {}",
+                          rectAudit.issues.size(),
+                          rectAudit.issues.empty() ? std::string() : rectAudit.issues.front().detail);
+                succeeded = false;
+                RequestQuit();
+                return;
             }
         }
         if (!m_started)
@@ -313,13 +396,106 @@ private:
         }
     }
 
+    void OnFrameBegin() override
+    {
+        if (!m_verify4k || !GetRenderer().IsValid())
+            return;
+        SDL_Renderer* sdlRenderer = GetRenderer().GetSDLRenderer();
+        if (!m_target4kChecked)
+        {
+            m_target4kChecked = true;
+            const Sint64 maxTexSize = SDL_GetNumberProperty(
+                SDL_GetRendererProperties(sdlRenderer),
+                SDL_PROP_RENDERER_MAX_TEXTURE_SIZE_NUMBER,
+                0);
+            if (maxTexSize >= 3840)
+            {
+                m_target4k = SDL_CreateTexture(
+                    sdlRenderer,
+                    SDL_PIXELFORMAT_RGBA8888,
+                    SDL_TEXTUREACCESS_TARGET,
+                    3840,
+                    2160);
+                if (m_target4k != nullptr)
+                {
+                    SDL_SetTextureBlendMode(m_target4k, SDL_BLENDMODE_NONE);
+                    SDL_SetTextureScaleMode(m_target4k, SDL_SCALEMODE_LINEAR);
+                }
+                else
+                {
+                    LOG_ERROR("[Verify4K] Failed to create 3840x2160 render target: {}", SDL_GetError());
+                }
+            }
+            else
+            {
+                LOG_ERROR("[Verify4K] Renderer max texture size {} < 3840", maxTexSize);
+            }
+        }
+        if (m_target4k != nullptr)
+        {
+            if (!SDL_SetRenderTarget(sdlRenderer, m_target4k))
+            {
+                LOG_ERROR("[Verify4K] SDL_SetRenderTarget(m_target4k) failed: {}", SDL_GetError());
+                succeeded = false;
+                RequestQuit();
+                return;
+            }
+            sakura::effects::ShaderManager::GetInstance().OnResize(3840, 2160);
+        }
+    }
+
+    void OnFrameEnd() override
+    {
+        if (!m_verify4k || !m_target4k || !GetRenderer().IsValid())
+            return;
+        SDL_Renderer* sdlRenderer = GetRenderer().GetSDLRenderer();
+        SDL_SetRenderTarget(sdlRenderer, nullptr);
+        SDL_SetRenderViewport(sdlRenderer, nullptr);
+        SDL_SetRenderClipRect(sdlRenderer, nullptr);
+        SDL_RenderTexture(sdlRenderer, m_target4k, nullptr, nullptr);
+    }
+
     void OnRender() override
     {
         if (!m_capture) return;
         m_capture = false;
-        auto* surface = SDL_RenderReadPixels(GetRenderer().GetSDLRenderer(), nullptr);
+        SDL_Renderer* sdlRenderer = GetRenderer().GetSDLRenderer();
+        SDL_SetRenderViewport(sdlRenderer, nullptr);
+        auto* surface = SDL_RenderReadPixels(sdlRenderer, nullptr);
+        bool nonBlack = false;
+        if (surface != nullptr && surface->w > 0 && surface->h > 0)
+        {
+            for (int gy = 0; gy < 8 && !nonBlack; ++gy)
+            {
+                const int py = std::clamp((gy * 2 + 1) * surface->h / 16, 0, surface->h - 1);
+                for (int gx = 0; gx < 8; ++gx)
+                {
+                    const int px = std::clamp((gx * 2 + 1) * surface->w / 16, 0, surface->w - 1);
+                    Uint8 r = 0, g = 0, b = 0, a = 0;
+                    if (SDL_ReadSurfacePixel(surface, px, py, &r, &g, &b, &a) &&
+                        (static_cast<int>(r) + static_cast<int>(g) + static_cast<int>(b) > 20))
+                    {
+                        nonBlack = true;
+                        break;
+                    }
+                }
+            }
+        }
+        bool sizeValid = (surface != nullptr);
+        if (m_verify4k)
+        {
+            sizeValid = (surface != nullptr && surface->w == 3840 && surface->h == 2160);
+            if (!sizeValid || !nonBlack)
+            {
+                LOG_ERROR("[Verify4K] Frame assertion failed on scene '{}': surface={}x{}, nonBlack={}",
+                          m_scenes[m_stage],
+                          surface ? surface->w : 0,
+                          surface ? surface->h : 0,
+                          nonBlack);
+            }
+        }
         const auto file = m_directory / (m_scenes[m_stage] + ".png");
-        const bool saved = surface && IMG_SavePNG(surface, sakura::utils::PathToUtf8(file).c_str());
+        const bool saved = sizeValid && nonBlack && IMG_SavePNG(surface, sakura::utils::PathToUtf8(file).c_str());
         if (surface) SDL_DestroySurface(surface);
         const auto& name=m_scenes[m_stage];
         auto* current=GetSceneManager().GetCurrentScene();
@@ -1625,12 +1801,13 @@ int main(int argc, char* argv[])
         fs::path recordScript, recordOutput;
         fs::path openPackage;
         std::string verifyOnlineUrl;
-        int width = 1600, height = 900;bool verify=false,verifyImages=false;
+        int width = 1600, height = 900; bool verify = false, verifyImages = false, verify4k = false;
         for (int i = 1; i < argc; ++i)
         {
             const std::string arg = argv[i];
             if (arg == "--smoke-test" && i + 1 < argc) capture = Utf8ArgumentPath(argv[++i]);
-            else if (arg == "--verify-play") verify=true;
+            else if (arg == "--verify-play") verify = true;
+            else if (arg == "--verify-4k") verify4k = true;
             else if (arg == "--verify-online" && i + 1 < argc) verifyOnlineUrl = argv[++i];
             else if (arg == "--verify-audio" && i+1<argc)verifyAudio=Utf8ArgumentPath(argv[++i]);
             else if (arg == "--verify-media" && i+1<argc){verifyAudio=Utf8ArgumentPath(argv[++i]);verifyImages=true;}
@@ -1642,7 +1819,7 @@ int main(int argc, char* argv[])
         }
         // Offline recording owns its own isolated user directory and cannot be combined with QA modes.
         if (!recordOutput.empty() && recordScript.empty()) return 2;
-        if (!recordScript.empty() && (!capture.empty() || !verifyAudio.empty() || verify)) return 2;
+        if (!recordScript.empty() && (!capture.empty() || !verifyAudio.empty() || verify || verify4k)) return 2;
         const fs::path original = fs::current_path();
         if(!verifyAudio.empty()&&capture.empty())capture=verifyAudio/"results";
         const char* rawBase = SDL_GetBasePath();
@@ -1742,9 +1919,10 @@ int main(int argc, char* argv[])
                 }
                 app.Shutdown();return passed?0:1;
             }
-            CaptureApp app(capture,verify);
+            CaptureApp app(capture, verify, verify4k);
             if (!app.Initialize()) return 1;
             app.Run();
+            app.ReleaseTarget4k();
             app.Shutdown();
             return app.succeeded ? 0 : 1;
         }

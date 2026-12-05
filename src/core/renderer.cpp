@@ -64,6 +64,8 @@ bool Renderer::Initialize(SDL_Window* window)
     }
 
     SDL_GetCurrentRenderOutputSize(m_renderer, &m_width, &m_height);
+    m_atlasVertices.reserve(4096);
+    m_atlasIndices.reserve(8192);
     m_vertices.reserve(32768);
     m_indices.reserve(65536);
     // 启用 Alpha 混合
@@ -373,7 +375,23 @@ void Renderer::SyncOutputSizeOverride(int width, int height)
     }
 }
 
-void Renderer::Flush() const
+void Renderer::FlushAtlasBatch() const
+{
+    if (m_renderer && !m_atlasVertices.empty() && m_atlasBatchTexture)
+    {
+        ++m_currFrameStats.batchCount;
+        m_currFrameStats.vertexCount += static_cast<uint32_t>(m_atlasVertices.size());
+        m_currFrameStats.indexCount  += static_cast<uint32_t>(m_atlasIndices.size());
+        SDL_RenderGeometry(m_renderer, m_atlasBatchTexture,
+            m_atlasVertices.data(), static_cast<int>(m_atlasVertices.size()),
+            m_atlasIndices.data(), static_cast<int>(m_atlasIndices.size()));
+    }
+    m_atlasVertices.clear();
+    m_atlasIndices.clear();
+    m_atlasBatchTexture = nullptr;
+}
+
+void Renderer::FlushUntexturedBatch() const
 {
     if (m_renderer && !m_vertices.empty())
     {
@@ -387,13 +405,23 @@ void Renderer::Flush() const
     m_indices.clear();
 }
 
+void Renderer::Flush() const
+{
+    FlushAtlasBatch();
+    FlushUntexturedBatch();
+}
+
 void Renderer::QueueGeometry(const SDL_Vertex* vertices, int vertexCount, const int* indices, int indexCount)
 {
     if (!m_renderer || vertexCount <= 0 || indexCount <= 0) return;
+    if (!m_atlasVertices.empty())
+    {
+        FlushAtlasBatch();
+    }
     if (m_vertices.size() + static_cast<std::size_t>(vertexCount) > 32000 ||
         m_indices.size() + static_cast<std::size_t>(indexCount) > 64000)
     {
-        Flush();
+        FlushUntexturedBatch();
     }
     const int base = static_cast<int>(m_vertices.size());
     m_vertices.insert(m_vertices.end(), vertices, vertices + vertexCount);
@@ -458,6 +486,117 @@ void Renderer::DrawText(FontHandle fontHandle,
     SDL_SetTextureAlphaMod(entry->texture, 255);
 }
 
+void Renderer::DrawAtlasText(FontHandle fontHandle,
+                             std::string_view text,
+                             float normX,
+                             float normY,
+                             float normFontSize,
+                             Color color,
+                             TextAlign align)
+{
+    if (!m_renderer || text.empty() || color.a == 0)
+        return;
+
+#ifdef SAKURA_APP_TARGET
+    if (!IsAsciiAtlasTextCandidate(text))
+    {
+        DrawText(fontHandle, text, normX, normY, normFontSize, color, align);
+        return;
+    }
+
+    const int screenH = GetScreenHeight();
+    const int screenW = GetScreenWidth();
+    if (screenW <= 0 || screenH <= 0)
+        return;
+
+    const int pixelFontSize = std::max(1, static_cast<int>(std::lround(
+        normFontSize * static_cast<float>(screenH))));
+
+    GlyphAtlas* atlas = GetOrCreateGlyphAtlas(fontHandle, pixelFontSize);
+    if (!atlas || !atlas->IsValid())
+    {
+        DrawText(fontHandle, text, normX, normY, normFontSize, color, align);
+        return;
+    }
+
+    const float totalWidthPx = atlas->MeasureAsciiWidthPx(text);
+    float pxX = normX * static_cast<float>(screenW);
+    float pxY = normY * static_cast<float>(screenH);
+
+    switch (align)
+    {
+        case TextAlign::Center:
+            pxX -= totalWidthPx * 0.5f;
+            break;
+        case TextAlign::Right:
+            pxX -= totalWidthPx;
+            break;
+        case TextAlign::Left:
+        default:
+            break;
+    }
+
+    pxX = SnapPixelCoord(pxX);
+    pxY = SnapPixelCoord(pxY);
+
+    SDL_Texture* atlasTex = atlas->GetTexture();
+    if (!m_vertices.empty())
+    {
+        FlushUntexturedBatch();
+    }
+    if (!m_atlasVertices.empty() && m_atlasBatchTexture != atlasTex)
+    {
+        FlushAtlasBatch();
+    }
+    m_atlasBatchTexture = atlasTex;
+
+    const SDL_FColor fcol = color.ToSDLFColor();
+    float penX = pxX;
+
+    for (const char ch : text)
+    {
+        const auto cp = static_cast<std::uint32_t>(static_cast<unsigned char>(ch));
+        const PackedGlyph* glyph = atlas->FindGlyph(cp);
+        if (!glyph)
+        {
+            continue;
+        }
+
+        if (glyph->width > 0 && glyph->height > 0)
+        {
+            if (m_atlasVertices.size() + 4U > 32000U ||
+                m_atlasIndices.size() + 6U > 64000U)
+            {
+                FlushAtlasBatch();
+                m_atlasBatchTexture = atlasTex;
+            }
+
+            const float x0 = penX;
+            const float y0 = pxY;
+            const float x1 = x0 + static_cast<float>(glyph->width);
+            const float y1 = y0 + static_cast<float>(glyph->height);
+
+            const int base = static_cast<int>(m_atlasVertices.size());
+            m_atlasVertices.push_back({ { x0, y0 }, fcol, { glyph->u0, glyph->v0 } });
+            m_atlasVertices.push_back({ { x1, y0 }, fcol, { glyph->u1, glyph->v0 } });
+            m_atlasVertices.push_back({ { x1, y1 }, fcol, { glyph->u1, glyph->v1 } });
+            m_atlasVertices.push_back({ { x0, y1 }, fcol, { glyph->u0, glyph->v1 } });
+
+            m_atlasIndices.push_back(base + 0);
+            m_atlasIndices.push_back(base + 1);
+            m_atlasIndices.push_back(base + 2);
+            m_atlasIndices.push_back(base + 0);
+            m_atlasIndices.push_back(base + 2);
+            m_atlasIndices.push_back(base + 3);
+        }
+
+        penX += static_cast<float>(glyph->advance);
+    }
+#else
+    DrawText(fontHandle, text, normX, normY, normFontSize, color, align);
+#endif
+}
+
 float Renderer::MeasureTextWidth(FontHandle fontHandle,
                                   std::string_view text,
                                   float normFontSize) const
@@ -497,61 +636,9 @@ Renderer::TextCacheEntry* Renderer::GetOrCreateTextCacheEntry(FontHandle fontHan
         return &it->second;
     }
 
-    const uint64_t fontKey = (static_cast<uint64_t>(fontHandle) << 32) | static_cast<uint32_t>(pixelFontSize);
-    TTF_Font* font = nullptr;
-    if (const auto cached = m_sizedFonts.find(fontKey); cached != m_sizedFonts.end()) font = cached->second;
-    else
-    {
-        auto& resMgr = ResourceManager::GetInstance();
-        auto* base = resMgr.GetFont(fontHandle);
-        if (!base) return nullptr;
-        font = TTF_CopyFont(base);
-        if (!font) return nullptr;
-        const TTF_HintingFlags hint = (pixelFontSize >= 28)
-            ? TTF_HINTING_LIGHT_SUBPIXEL
-            : TTF_HINTING_NORMAL;
-        TTF_SetFontSize(font, static_cast<float>(pixelFontSize));
-        TTF_SetFontHinting(font, hint);
-        // Bound font copies as well as textures; animated headings can use many sizes.
-        if (m_sizedFonts.size() >= 160)
-        {
-            EvictSizedFont(m_sizedFonts.begin()->first);
-        }
-
-        std::vector<TTF_Font*> fallbackCopies;
-        const auto& fallbackHandles = resMgr.GetFallbackFontHandles();
-        fallbackCopies.reserve(fallbackHandles.size());
-        for (FontHandle fbHandle : fallbackHandles)
-        {
-            if (fbHandle == fontHandle)
-            {
-                continue;
-            }
-            TTF_Font* fbBase = resMgr.GetFont(fbHandle);
-            if (!fbBase || fbBase == base)
-            {
-                continue;
-            }
-            TTF_Font* fbCopy = TTF_CopyFont(fbBase);
-            if (!fbCopy)
-            {
-                continue;
-            }
-            TTF_SetFontSize(fbCopy, static_cast<float>(pixelFontSize));
-            TTF_SetFontHinting(fbCopy, hint);
-            if (TTF_AddFallbackFont(font, fbCopy))
-            {
-                fallbackCopies.push_back(fbCopy);
-            }
-            else
-            {
-                TTF_CloseFont(fbCopy);
-            }
-        }
-
-        m_sizedFonts.emplace(fontKey, font);
-        m_sizedFontFallbacks[fontKey] = std::move(fallbackCopies);
-    }
+    TTF_Font* font = GetOrCreateSizedFont(fontHandle, pixelFontSize);
+    if (!font)
+        return nullptr;
     SDL_Color white = {255, 255, 255, 255};
     const std::string textStr(text);
     SDL_Surface* surface = TTF_RenderText_Blended(font, textStr.c_str(), 0, white);
@@ -630,8 +717,150 @@ void Renderer::TrimTextCache()
     }
 }
 
+TTF_Font* Renderer::GetOrCreateSizedFont(FontHandle fontHandle, int pixelFontSize)
+{
+    const uint64_t fontKey = (static_cast<uint64_t>(fontHandle) << 32) | static_cast<uint32_t>(pixelFontSize);
+    if (const auto cached = m_sizedFonts.find(fontKey); cached != m_sizedFonts.end())
+    {
+        return cached->second;
+    }
+
+    auto& resMgr = ResourceManager::GetInstance();
+    auto* base = resMgr.GetFont(fontHandle);
+    if (!base)
+        return nullptr;
+
+    TTF_Font* font = TTF_CopyFont(base);
+    if (!font)
+        return nullptr;
+
+    const TTF_HintingFlags hint = (pixelFontSize >= 28)
+        ? TTF_HINTING_LIGHT_SUBPIXEL
+        : TTF_HINTING_NORMAL;
+    TTF_SetFontSize(font, static_cast<float>(pixelFontSize));
+    TTF_SetFontHinting(font, hint);
+
+    if (m_sizedFonts.size() >= 160)
+    {
+        EvictSizedFont(m_sizedFonts.begin()->first);
+    }
+
+    std::vector<TTF_Font*> fallbackCopies;
+    const auto& fallbackHandles = resMgr.GetFallbackFontHandles();
+    fallbackCopies.reserve(fallbackHandles.size());
+    for (FontHandle fbHandle : fallbackHandles)
+    {
+        if (fbHandle == fontHandle)
+        {
+            continue;
+        }
+        TTF_Font* fbBase = resMgr.GetFont(fbHandle);
+        if (!fbBase || fbBase == base)
+        {
+            continue;
+        }
+        TTF_Font* fbCopy = TTF_CopyFont(fbBase);
+        if (!fbCopy)
+        {
+            continue;
+        }
+        TTF_SetFontSize(fbCopy, static_cast<float>(pixelFontSize));
+        TTF_SetFontHinting(fbCopy, hint);
+        if (TTF_AddFallbackFont(font, fbCopy))
+        {
+            fallbackCopies.push_back(fbCopy);
+        }
+        else
+        {
+            TTF_CloseFont(fbCopy);
+        }
+    }
+
+    m_sizedFonts.emplace(fontKey, font);
+    m_sizedFontFallbacks[fontKey] = std::move(fallbackCopies);
+    return font;
+}
+
+#ifdef SAKURA_APP_TARGET
+GlyphAtlas* Renderer::GetOrCreateGlyphAtlas(FontHandle fontHandle, int pixelFontSize)
+{
+    if (!m_renderer || pixelFontSize <= 0)
+        return nullptr;
+
+    const uint64_t atlasKey = (static_cast<uint64_t>(fontHandle) << 32) | static_cast<uint32_t>(pixelFontSize);
+    if (auto it = m_glyphAtlases.find(atlasKey); it != m_glyphAtlases.end())
+    {
+        it->second.lastUsed = ++m_glyphAtlasUseCounter;
+        return &it->second.atlas;
+    }
+
+    TTF_Font* font = GetOrCreateSizedFont(fontHandle, pixelFontSize);
+    if (!font)
+        return nullptr;
+
+    GlyphAtlas built;
+    if (!built.Build(m_renderer, font, 1024, 2) &&
+        !built.Build(m_renderer, font, 2048, 2))
+    {
+        return nullptr;
+    }
+
+    GlyphAtlasCacheEntry cacheEntry;
+    cacheEntry.atlas    = std::move(built);
+    cacheEntry.lastUsed = ++m_glyphAtlasUseCounter;
+
+    auto [insertedIt, inserted] = m_glyphAtlases.emplace(atlasKey, std::move(cacheEntry));
+    if (!inserted)
+    {
+        insertedIt->second.lastUsed = ++m_glyphAtlasUseCounter;
+        return &insertedIt->second.atlas;
+    }
+
+    TrimGlyphAtlasCache();
+    return &insertedIt->second.atlas;
+}
+
+void Renderer::TrimGlyphAtlasCache()
+{
+    while (m_glyphAtlases.size() > MAX_GLYPH_ATLAS_ENTRIES)
+    {
+        auto oldestIt = m_glyphAtlases.end();
+        uint64_t oldestUse = std::numeric_limits<uint64_t>::max();
+        for (auto it = m_glyphAtlases.begin(); it != m_glyphAtlases.end(); ++it)
+        {
+            if (it->second.lastUsed < oldestUse)
+            {
+                oldestUse = it->second.lastUsed;
+                oldestIt  = it;
+            }
+        }
+
+        if (oldestIt == m_glyphAtlases.end())
+            break;
+
+        if (oldestIt->second.atlas.GetTexture() != nullptr &&
+            m_atlasBatchTexture == oldestIt->second.atlas.GetTexture())
+        {
+            FlushAtlasBatch();
+        }
+        oldestIt->second.atlas.Release();
+        m_glyphAtlases.erase(oldestIt);
+    }
+}
+#endif
+
 void Renderer::ClearTextCache()
 {
+    FlushAtlasBatch();
+#ifdef SAKURA_APP_TARGET
+    for (auto& [atlasKey, atlasEntry] : m_glyphAtlases)
+    {
+        atlasEntry.atlas.Release();
+    }
+    m_glyphAtlases.clear();
+    m_glyphAtlasUseCounter = 0;
+#endif
+
     for (auto& [key, entry] : m_textCache)
     {
         if (entry.texture)

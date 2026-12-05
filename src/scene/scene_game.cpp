@@ -3482,8 +3482,8 @@ void SceneGame::RenderHUD(sakura::core::Renderer& renderer)
 
         std::ostringstream lifeStr;
         lifeStr << std::fixed << std::setprecision(0) << lifePct << "%";
-        renderer.DrawText(m_fontSmall, "LIFE", gaugeRect.x - 0.008f, 0.0865f, 0.0125f, dim, TextAlign::Right);
-        renderer.DrawText(m_fontSmall, lifeStr.str(), gaugeRect.x + gaugeRect.width + 0.008f, 0.0865f, 0.0135f, barTextCol, TextAlign::Left);
+        renderer.DrawAtlasText(m_fontSmall, "LIFE", gaugeRect.x - 0.008f, 0.0865f, 0.0125f, dim, TextAlign::Right);
+        renderer.DrawAtlasText(m_fontSmall, lifeStr.str(), gaugeRect.x + gaugeRect.width + 0.008f, 0.0865f, 0.0135f, barTextCol, TextAlign::Left);
     }
 
     if (m_retryTracker.GetCount() > 0)
@@ -3555,7 +3555,7 @@ void SceneGame::RenderHUD(sakura::core::Renderer& renderer)
             const float measuredW = renderer.MeasureTextWidth(m_fontSmall, paceRes.label, paceFont);
             if (measuredW > paceBarRect.width && measuredW > 0.001f)
                 paceFont *= (paceBarRect.width / measuredW);
-            renderer.DrawText(
+            renderer.DrawAtlasText(
                 m_fontSmall, paceRes.label, midX, 0.041f, paceFont, paceAccent, TextAlign::Center);
         }
     }
@@ -3563,8 +3563,8 @@ void SceneGame::RenderHUD(sakura::core::Renderer& renderer)
     std::ostringstream score, accuracy;
     score << std::setw(7) << std::setfill('0') << m_session.Score().GetScore();
     accuracy << std::fixed << std::setprecision(2) << m_session.Score().GetAccuracy() << "%";
-    renderer.DrawText(m_fontHUD, score.str(), 0.938f, 0.008f, 0.034f, white, TextAlign::Right);
-    renderer.DrawText(m_fontSmall, accuracy.str(), 0.938f, 0.049f, 0.020f, gold, TextAlign::Right);
+    renderer.DrawAtlasText(m_fontHUD, score.str(), 0.938f, 0.008f, 0.034f, white, TextAlign::Right);
+    renderer.DrawAtlasText(m_fontSmall, accuracy.str(), 0.938f, 0.049f, 0.020f, gold, TextAlign::Right);
 
     // 右上角琉璃暂停按钮（保留 0.955f..1.0f, 0..0.06f 命中区域）
     const NormRect pauseRect{ 0.955f, 0.018f, 0.032f, 0.046f };
@@ -3609,7 +3609,7 @@ void SceneGame::RenderHUD(sakura::core::Renderer& renderer)
         const float measuredPace = renderer.MeasureTextWidth(m_fontSmall, paceText, paceFont);
         if (measuredPace > maxPaceW && measuredPace > 0.001f)
             paceFont *= (maxPaceW / measuredPace);
-        renderer.DrawText(
+        renderer.DrawAtlasText(
             m_fontSmall, paceText,
             paceRect.x + paceRect.width * 0.5f, paceRect.y + 0.0022f,
             paceFont, textCol, TextAlign::Center);
@@ -3792,14 +3792,14 @@ void SceneGame::RenderHUD(sakura::core::Renderer& renderer)
             const Color deltaCol = (deltaVal >= 0)
                 ? Color{ 168, 242, 198, 255 }
                 : Color{ 252, 152, 178, 255 };
-            renderer.DrawText(
+            renderer.DrawAtlasText(
                 m_fontSmall, deltaStr,
                 standRect.x + 0.222f, textY, rowFont * 0.94f, deltaCol, TextAlign::Right);
 
             // 实时滚动总分
             std::ostringstream scoreStr;
             scoreStr << std::setw(7) << std::setfill('0') << std::max(0, dispScore);
-            renderer.DrawText(
+            renderer.DrawAtlasText(
                 m_fontSmall, scoreStr.str(),
                 standRect.x + standRect.width - 0.005f, textY,
                 rowFont, isFirst ? gold : white, TextAlign::Right);
@@ -3832,10 +3832,10 @@ void SceneGame::RenderHUD(sakura::core::Renderer& renderer)
             renderer.SetBlendMode(BlendMode::Alpha);
         }
         const float numFont = 0.048f * hudScale * pop;
-        renderer.DrawText(
+        renderer.DrawAtlasText(
             m_fontHUD, std::to_string(combo),
             cx, cy - (pop - 1.0f) * 0.016f, numFont, comboCol, TextAlign::Center);
-        renderer.DrawText(
+        renderer.DrawAtlasText(
             m_fontSmall, "C O M B O",
             cx, cy + 0.049f * hudScale, 0.0135f * hudScale, dim.WithAlpha(mainA), TextAlign::Center);
     }
@@ -3907,7 +3907,7 @@ void SceneGame::RenderHUD(sakura::core::Renderer& renderer)
         const int sec = std::max(0, m_gameState.GetCurrentTime()) / 1000;
         char buffer[32];
         std::snprintf(buffer, sizeof(buffer), "%d:%02d", sec / 60, sec % 60);
-        renderer.DrawText(m_fontSmall, buffer, 0.036f, 0.950f, 0.019f, dim);
+        renderer.DrawAtlasText(m_fontSmall, buffer, 0.036f, 0.950f, 0.019f, dim);
 
         const float prog = std::clamp(m_gameState.GetProgress(), 0.0f, 1.0f);
         renderer.DrawRoundedRect({ 0.105f, 0.960f, 0.295f, 0.008f }, 0.004f, { 36, 42, 68, 210 }, true, 6);
@@ -3953,8 +3953,8 @@ void SceneGame::RenderHUD(sakura::core::Renderer& renderer)
                 { meanX, y - 0.002f }, { meanX, y - 0.002f },
                 gold, gold, white, white);
         }
-        renderer.DrawText(m_fontSmall, "EARLY", center - width * 0.5f - 0.009f, y - 0.005f, 0.013f, dim, TextAlign::Right);
-        renderer.DrawText(m_fontSmall, "LATE", center + width * 0.5f + 0.009f, y - 0.005f, 0.013f, dim);
+        renderer.DrawAtlasText(m_fontSmall, "EARLY", center - width * 0.5f - 0.009f, y - 0.005f, 0.013f, dim, TextAlign::Right);
+        renderer.DrawAtlasText(m_fontSmall, "LATE", center + width * 0.5f + 0.009f, y - 0.005f, 0.013f, dim);
     }
     if (!isReplayTheater)
     {
@@ -4052,7 +4052,7 @@ void SceneGame::RenderInputOverlay(sakura::core::Renderer& renderer)
             renderer.SetBlendMode(BlendMode::Alpha);
         }
 
-        renderer.DrawText(
+        renderer.DrawAtlasText(
             m_fontSmall, kDefaultLabels[idx],
             dockCx, keyTile.y + 0.0035f, 0.0102f,
             isDown ? Color{ 255, 250, 240, 255 } : accent.WithAlpha(228),
@@ -4064,7 +4064,7 @@ void SceneGame::RenderInputOverlay(sakura::core::Renderer& renderer)
         const float measuredCnt = renderer.MeasureTextWidth(m_fontSmall, cntStr, cntFont);
         if (measuredCnt > maxCntW && measuredCnt > 0.0005f)
             cntFont *= (maxCntW / measuredCnt);
-        renderer.DrawText(
+        renderer.DrawAtlasText(
             m_fontSmall, cntStr,
             dockCx, keyTile.y + 0.0225f, cntFont,
             isDown ? Color{ 255, 246, 224, 255 } : Color{ 196, 204, 232, 225 },
@@ -4543,7 +4543,7 @@ void SceneGame::RenderJudgeFlashes(sakura::core::Renderer& renderer)
         judgeCol.a = alpha;
 
         const float judgeFont = 0.028f * hudScale * pop;
-        renderer.DrawText(
+        renderer.DrawAtlasText(
             m_fontSmall, JudgeResultText(primary.result),
             judgeX, judgeY, judgeFont, judgeCol, sakura::core::TextAlign::Center);
 
@@ -4576,7 +4576,7 @@ void SceneGame::RenderJudgeFlashes(sakura::core::Renderer& renderer)
                 deltaColor = { 255, 226, 138, deltaA }; // #FFE28A
             }
 
-            renderer.DrawText(
+            renderer.DrawAtlasText(
                 m_fontSmall, deltaText,
                 judgeX, judgeY + 0.029f * hudScale, 0.0155f * hudScale,
                 deltaColor, sakura::core::TextAlign::Center);

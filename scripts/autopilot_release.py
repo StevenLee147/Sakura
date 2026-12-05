@@ -195,6 +195,7 @@ def verify_local() -> None:
     if qa_dir.exists():
         shutil.rmtree(qa_dir)
     run([str(exe_path), "--smoke-test", str(qa_dir), "--size", "1600", "900", "--verify-play"])
+    run([str(exe_path), "--smoke-test", str(qa_dir / "uhd4k"), "--size", "1600", "900", "--verify-4k"])
     verify_online_if_present(exe_path, qa_dir)
     run([sys.executable, "scripts/package_release.py", "--build-dir", "build/release", "--replace"])
 

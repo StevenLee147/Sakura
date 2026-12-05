@@ -50,6 +50,7 @@ add_executable(SakuraTests
     test_v460_navigation_tooltips_palette.cpp
     test_v470_stage_4k_vfx_and_transitions.cpp
     test_v480_tempo_ai_and_importer_pro.cpp
+    test_v490_visual_qa_and_4k_perf.cpp
 )
 
 target_compile_definitions(SakuraTests PRIVATE
