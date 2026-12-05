@@ -1,7 +1,10 @@
-﻿# Sakura-樱 开发路线图 v7（全自动持续迭代与发布版：v0.1 → v5.0）
+# Sakura-樱 开发路线图 v7（v0.1.0 → v5.0.0「月夜流光 · 4K 终极版」圆满收官）
 
-> 本路线图面向 **零人工介入（Unattended Autopilot）** 持续迭代与自动发版设计。
-> 任意 Copilot 会话只需读取 [roadmap/AUTOPILOT_PLAYBOOK.md](roadmap/AUTOPILOT_PLAYBOOK.md) 与 `VERSION.json`，即可自动完成「代码实现 → 本地构建/单测/实机冒烟校验 → 打包 → 非交互升版打标 → 推送 `main` 与 Tag → 监控 GitHub Actions 产出 Release → 自动进入下一版本」完整闭环。
+- **当前版本：** v5.0.0
+- **收官总览：** `v0.1.0 → v5.0.0` 全线 **37 个里程碑版本** 100% 圆满达成 —— **Sakura 5.0「月夜流光 · 4K 终极版」(`stable`) 正式收官发布！**
+
+> 本路线图完整记录并驱动了 Sakura-樱 从 `v0.1.0` 原型引擎迈向 `v5.0.0`「月夜流光 · 4K 终极版」的零人工介入（Unattended Autopilot）持续演进与自动发版闭环。
+> 依托 [roadmap/AUTOPILOT_PLAYBOOK.md](roadmap/AUTOPILOT_PLAYBOOK.md) 与 `VERSION.json`，项目已全面交付原生 4K UHD (`3840×2160`) 与 Per-Monitor V2 高 DPI 渲染管线、全链路 UTF-8 零乱码与多语种回退字体栈、流光琉璃多帧图标与 44 枚抗锯齿 `UIIcon`、二维空间焦点导航与全局 `Ctrl+K` 命令面板、Atelier 5.0 智能测速与批量导谱、`VisualQaInspector` (`--verify-4k`) 自动化视觉门禁以及双模 WebSocket 实时在线生态。
 
 ---
 
@@ -9,12 +12,12 @@
 
 | 项目 | 说明 |
 |------|------|
-| **名称** | Sakura-樱 |
+| **名称** | Sakura-樱 · 5.0「月夜流光 · 4K 终极版」 |
 | **类型** | 混合模式音乐节奏游戏（左手 4K + 空格横梁下落 / 右手鼠标点击滑条 + 双区组合技） |
-| **技术栈** | C++20 / SDL3 / CMake / vcpkg / MSVC + TypeScript Hono (v1.1+ 在线后端) |
-| **目标平台** | Windows 10/11 (64-bit)，核心逻辑兼容 Linux CI |
-| **美术风格** | 日系动漫 · 月夜墨樱与流光琉璃 (Moonlit Ink-Sakura & Luminous Glass) |
-| **难度范围** | 1.0 ~ 15.0（含小数） |
+| **技术栈** | C++20 / SDL3 / 原生 4K UHD + Per-Monitor V2 / CMake / vcpkg / MSVC + TypeScript Hono (WebSocket 在线后端) |
+| **目标平台** | Windows 10/11 (64-bit，全矩阵适配 720p ~ 3840×2160 4K UHD 与高 DPI)，核心逻辑兼容 Linux CI |
+| **美术风格** | 日系动漫 · 月夜墨樱与流光琉璃 (Moonlit Ink-Sakura & Luminous Glass · 4K Edition) |
+| **难度范围** | 1.0 ~ 15.0（含小数定数，内置 21 首官方原创曲目 / 61 张多难度谱面） |
 | **音符体系** | Tap / Hold / ThumbBar(空格) / Circle / Slider / Link(跨区同押) / Synergy(樱绽组合技) |
 
 ---
@@ -170,7 +173,7 @@ v5.0.0       (5.0 月夜流光·4K 终极收官：全分辨率/高 DPI 矩阵压
 | v4.7.0 | stable | 4K 演奏舞台视效进化与转场演出 | `StageVfxProfile` 4K 高细分丝绸滑条与双区 `Link` 能量弦线、分层判定星芒与低干扰保护、`SceneManager` 月影帷幕转场及设置/选歌内嵌实时动态皮肤预览窗 | ✅ 已完成 |
 | v4.8.0 | stable | Atelier 智能测速与外部批量导谱 Pro | 零依赖音频 `TempoDetector` 自动估算 BPM 与首拍 `Offset`、不破坏回放哈希的谱面段落书签轴、`ChartConverter` 多包批量递归导入与缺失封面自动生成 | ✅ 已完成 |
 | v4.9.0 | stable | 自动化视觉/乱码门禁与 4K 渲染提速 | `VisualQaInspector` 零缺字/零非法 UTF-8/零控件重叠门禁、`--smoke-test --verify-4k` (`3840×2160`) 实机校验、HUD `GlyphAtlas` 单次合批与 `CoverCache` 异步缩略图预热 | ✅ 已完成 |
-| v5.0.0 | stable | Sakura 5.0 月夜流光·4K 终极版收官 | 六大分辨率与高 DPI 全矩阵压测、双产物安装器图标关联与 `Updater` SHA-256 热更新终验、全仓库五大文档升级至 `v5.0.0` 与线上服同步收官 | 📋 待推进 |
+| v5.0.0 | stable | Sakura 5.0 月夜流光·4K 终极版收官 | 六大分辨率与高 DPI 全矩阵压测、双产物安装器图标关联与 `Updater` SHA-256 热更新终验、全仓库五大文档升级至 `v5.0.0` 与线上服同步收官 | ✅ 已完成 |
 
 ---
 
@@ -235,6 +238,6 @@ v5.0.0       (5.0 月夜流光·4K 终极收官：全分辨率/高 DPI 矩阵压
 
 ## 当前状态
 
-- **当前版本：** v4.9.0
-- **当前交付：** 樱华制谱工坊 **Atelier 4.0**（6 级 MIP 高低频瞬态分色波形缓存 `WaveformCache`、首拍 `Offset` 可视化拖拽校准、双区矩形框选全可逆批处理、6 规则 `Playability Doctor` 可玩性诊断医官与一键 `.sakura` 打包发布/更新在线工坊）、**全息回放剧场 `ReplayTheater`**（`2000ms` 关键帧瞬时拖拽秒跳、`0.25x～2.0x` WSOLA 锁调变速与 `InputOverlay` 遥测浮层）与**深度结算遥测 `PerformanceAnalytics` v2**（全曲 `±150ms` 散点漂移曲线、五轨准度偏移柱状图、`8×8` 鼠标空间热力图、`12s` 滑动窗口最弱段落一键特训）、**双区玩法模组矩阵**（`Mirror / Random / Hidden / FadeIn / SuddenDeath / AllPerfectTrial` + `.skr` Replay v3）与舞台四锚点自定义 HUD / `S·SS·PB` 实时目标配速条、**48kHz 双声道物理建模音效 `sfx-v6`**（含双区立体声像定位、连续滤波滑条循环音与 `-14 dBFS` `LoudnessAnalyzer` 全曲库响度自动均衡）、`ScrollPanel` 裁剪平滑滚动 UI 与「樱华实时看板 (Live Hub)」/ 三标签零重叠选歌台、**谱面市场封面/试听流媒体与 HTTP `Range` 断点续传**（同步赋能 `Updater` v2 游戏内 SHA-256 原子热更新自重启）、**原生 WinHTTP WebSocket 全双工实时竞技场**（含全局顶栏实时 RTT 延迟徽章与 HTTP 无感降级）、**全域漫游凭据保险箱**（`%APPDATA%` 双写、串行会话自愈与服务端 60s 刷新宽限窗）、**21 首纯 Suno OGG 官方原创曲库（Vol.02～Vol.05 共 61 张多难度谱面，最高定数 Master 15.0）**、樱华赛季排位赛与宿命劲敌社交、樱华道场 6 阶段位认定、UTC+8 每日挑战日榜、Phira `.pez` / osu! `.osz` / StepMania `.sm` 智能双区转换器、B30 + R10 **Sakura Rating** `1920×1080` 生涯名片导出及多端幂等云存档同步。
-- **里程碑状态：** `v0.1` 基线至 `v0.8.0-alpha → v4.0.0` 前序 **27 个里程碑版本** 已 **✅ 已完成**；下一阶段 **`v4.1.0 → v5.0.0` 十大深度升级战役**（全链路乱码根治、流光琉璃图标体系、原生 4K UHD 与高 DPI 引擎、全场景 UI 零重叠重构、无障碍导航与 `Ctrl+K` 面板、4K 舞台视效、智能测速导谱 Pro、自动化视觉门禁与 4K 合批提速、5.0 正式收官）已就绪待 Autopilot 连续自动发布。
+- **终态收官版本：** `v5.0.0`（Sakura 5.0「月夜流光 · 4K 终极版」· `stable` 正式通道）
+- **核心终态交付：** 原生 **4K UHD (`3840×2160`) 与 Per-Monitor V2 高 DPI 渲染管线**（含 `ComputeSafeAspectViewport` 超宽屏安全视口、`GlyphAtlas` 单次合批 ASCII HUD、`CoverCache` `.skthumb` 异步缩略图缓存与 `3840×2160` 4K 生涯名片导出）、**全链路 UTF-8 零乱码体系**（`Utf8ToPath/PathToUtf8`、`SakuraFallback` 多语种回退字体栈、UTF-8/GB18030/Shift-JIS 智能转码、1024 超采样多帧流光琉璃图标与 44 枚抗锯齿 `UIIcon`）、**全界面无障碍效率交互**（`TextFlow` 省略/走马灯、`SolveHorizontalToolbar` 双层零重叠工具栏、`FocusNavigator` 二维空间焦点环、`TooltipManager` 磨砂提示与全局 `Ctrl+K` `CommandPalette` 模糊命令面板）、**4K 演奏舞台视效进化**（`StageVfxProfile` 高细分丝绸滑条、双区连携能量弦、月影帷幕转场与实时皮肤预览窗）、**樱华制谱工坊 Atelier 5.0**（6 级 MIP 波形缓存 `WaveformCache`、`TempoDetector` 智能 BPM/首拍侦测、零哈希副作用段落书签 `bookmarks`、`ChartConverter::ImportExternalBatch` 递归批量导入与自动封面生成、6 规则 `Playability Doctor` 与一键工坊发布）、**自动化视觉质量门禁**（`VisualQaInspector` + `--smoke-test --verify-4k`），以及全息回放剧场 `ReplayTheater`、深度结算遥测 `PerformanceAnalytics` v2、48kHz 立体声物理音效 `sfx-v6` + `LoudnessAnalyzer`、原生 WinHTTP WebSocket 实时竞技场、HTTP `Range` 断点续传谱面市场、`Updater` v2 SHA-256 原子热更新、全域漫游 DPAPI `AuthStore` 与 21 首官方原创曲库（共 61 张谱面，最高 Master 15.0）。
+- **里程碑状态：** 自 `v0.1.0` 基线至 `v5.0.0`「月夜流光 · 4K 终极版」全部 **37 个里程碑版本** 均已 **✅ 已完成**，双产物发行包（便携 `.zip` + Inno Setup `-setup.exe`）、全仓库五大文档与线上生产服务已全面同步收官。

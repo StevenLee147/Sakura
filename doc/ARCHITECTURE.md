@@ -1,54 +1,55 @@
-# Sakura-樱 架构设计文档 (v4.0)
+# Sakura-樱 架构设计文档 (v5.0 · 月夜流光 4K 终极版)
 
-> C++20 / SDL3 / 48kHz 立体声物理合成音频 + WSOLA (0.25x~2.0x) + LoudnessAnalyzer / 全域漫游 DPAPI AuthStore / SQLite3 / WinHTTP + 原生 WebSocket + Range 断点续传 + Atelier 4.0 多级频谱波形工坊 + TypeScript Hono Online Stack
+> C++20 / SDL3 / 原生 4K UHD (`3840×2160`) + Per-Monitor V2 高 DPI 管线 / `GlyphAtlas` 单次合批 HUD + `CoverCache` `.skthumb` 异步缩略图 / 全链路 UTF-8 + 多语种回退字体栈 + 44 枚抗锯齿 `UIIcon` / `FocusNavigator` 二维空间焦点环 + `TooltipManager` + 全局 `Ctrl+K` `CommandPalette` / 48kHz 立体声物理合成音频 + WSOLA (`0.25x~2.0x`) + `LoudnessAnalyzer` + `TempoDetector` 智能测速 / 全域漫游 DPAPI `AuthStore` / SQLite3 / WinHTTP + 原生 WebSocket + Range 断点续传 + Atelier 5.0 制谱工坊 + `VisualQaInspector` (`--verify-4k`) 自动化视觉门禁 + TypeScript Hono Online Stack
 
 ---
 
 ## 1. 整体架构
 
 ```
-┌──────────────────────────────────────────────────────────────┐
-│                          main.cpp                            │
-│    Application Entry / CLI Smoke, VerifyOnline & Recorder    │
-└──────────────────────────────┬───────────────────────────────┘
-                               │
-┌──────────────────────────────▼───────────────────────────────┐
-│                         App (core/)                          │
-│  ┌─────────┐ ┌──────────┐ ┌─────────┐ ┌───────────────────┐ │
-│  │ Window  │ │ Renderer │ │  Input  │ │ Timer / ClockSync │ │
-│  └─────────┘ └──────────┘ └─────────┘ └───────────────────┘ │
-│  ┌─────────────────┐ ┌──────────────┐ ┌───────────────────┐ │
-│  │ RoamingAuthStore│ │ SkinManager  │ │ Updater v2 + Range│ │
-│  └─────────────────┘ └──────────────┘ └───────────────────┘ │
-└──────────────────────────────┬───────────────────────────────┘
-                               │
-┌──────────────────────────────▼───────────────────────────────┐
-│                    SceneManager (scene/)                     │
-│  Menu(LiveHub) / Select(3-Tab+Mods) / Game(HUD+Theater) /    │
-│  Result(Analytics v2) / Course / Arena(WS) / Market(Range) / │
-│  Stats(B30 Card) / Editor(Atelier 4.0) / Tutorial / Settings │
-└──────────────────────────────┬───────────────────────────────┘
-                               │
-         ┌─────────────────────┼─────────────────────┐
-         ▼                     ▼                     ▼
-┌────────────────────┐ ┌──────────────┐ ┌────────────────────┐
-│ Game & Atelier     │ │  UI (ui/)    │ │ Effects (effects/) │
-│ • PlaySession/Mods │ │ • ScrollPanel│ │ • Particles/Trails │
-│ • ReplayTheater v3 │ │ • TopBar+RTT │ │ • VideoBGA (MP4)   │
-│ • Analytics v2     │ │ • Drawer/Card│ │ • Stage v4 Events  │
-│ • WaveformCache 6M │ │ • Button/Tab │ │ • Shader / Glow    │
-│ • EditorCore+Doctor│ │ • TextInput  │ │ • ScreenShake      │
-│ • Season/Course/PP │ │ • VisualStyle│ │ • Moonlit Parallax │
-└─────────┬──────────┘ └──────────────┘ └────────────────────┘
-          │
-          ▼
-┌────────────────────┐ ┌────────────────────┐ ┌──────────────┐
-│   Audio (audio/)   │ │ Data/Zip(data/util)│ │ Net & Server │
-│ • 48kHz Stereo SFX6│ │ • SQLite3 Database │ │ • Range HTTP │
-│ • Spatial Pan +Loop│ │ • PKZIP + Deflate  │ │ • WinHTTP WS │
-│ • WSOLA 0.25x~2.0x │ │ • FIPS SHA-256/CRC │ │ • APIClient  │
-│ • LoudnessAnalyzer │ │ • AtomicWrite      │ │ • Hono+WSHub │
-└────────────────────┘ └────────────────────┘ └──────────────┘
+┌────────────────────────────────────────────────────────────────────────┐
+│                                main.cpp                                │
+│      Application Entry / CLI Smoke (--verify-4k), Online & Recorder    │
+└───────────────────────────────────┬────────────────────────────────────┘
+                                    │
+┌───────────────────────────────────▼────────────────────────────────────┐
+│                              App (core/)                               │
+│  ┌──────────────┐ ┌───────────────┐ ┌───────────┐ ┌──────────────────┐ │
+│  │Window(PMv2)  │ │Renderer(4K)   │ │GlyphAtlas │ │CoverCache.skthumb│ │
+│  └──────────────┘ └───────────────┘ └───────────┘ └──────────────────┘ │
+│  ┌──────────────┐ ┌───────────────┐ ┌───────────┐ ┌──────────────────┐ │
+│  │DpiScale/Safe │ │RoamingAuth    │ │SkinManager│ │Updater v2 + Range│ │
+│  └──────────────┘ └───────────────┘ └───────────┘ └──────────────────┘ │
+└───────────────────────────────────┬────────────────────────────────────┘
+                                    │
+┌───────────────────────────────────▼────────────────────────────────────┐
+│            SceneManager (scene/) + Global Ctrl+K Overlays              │
+│  Menu(LiveHub) / Select(2-Row+Hero) / Game(4K HUD+Theater) /           │
+│  Result(Analytics v2) / Course / Arena(WS) / Market(Range) /           │
+│  Stats(4K B30 Card) / Editor(Atelier 5.0) / Settings / CommandPalette  │
+└───────────────────────────────────┬────────────────────────────────────┘
+                                    │
+           ┌────────────────────────┼────────────────────────┐
+           ▼                        ▼                        ▼
+┌─────────────────────┐  ┌─────────────────────┐  ┌──────────────────────┐
+│   Game & Atelier    │  │    UI & QA (ui/)    │  │  Effects (effects/)  │
+│ • PlaySession/Mods  │  │ • SafeAspectViewport│  │ • StageVfxProfile 4K │
+│ • ReplayTheater v3  │  │ • TextFlow + Toolbar│  │ • SilkSlider+LinkArc │
+│ • Analytics v2      │  │ • FocusNavigator 2D │  │ • CurtainWipe+SkinPV │
+│ • WaveformCache 6M  │  │ • Tooltip+CmdPalette│  │ • Particles/VideoBGA │
+│ • Editor+Bookmarks  │  │ • UIIcon (44) + Top │  │ • Stage v4 Events    │
+│ • ImportExternalBat │  │ • VisualQaInspector │  │ • Shader/Glow/Shake  │
+└──────────┬──────────┘  └─────────────────────┘  └──────────────────────┘
+           │
+           ▼
+┌─────────────────────┐  ┌─────────────────────┐  ┌──────────────────────┐
+│    Audio (audio/)   │  │ Data/UTF-8 (utils/) │  │    Net & Server      │
+│ • 48kHz Stereo SFX6 │  │ • SQLite3 Database  │  │ • Range HTTP (.part) │
+│ • Spatial Pan +Loop │  │ • Utf8Path Bridge   │  │ • WinHTTP WS + RTT   │
+│ • WSOLA 0.25x~2.0x  │  │ • Encoding Transcode│  │ • APIClient / Queue  │
+│ • LoudnessAnalyzer  │  │ • PKZIP+Deflate+SHA │  │ • Hono + ArenaWsHub  │
+│ • TempoDetector BPM │  │ • AtomicWrite       │  │ • Cloud Save Sync    │
+└─────────────────────┘  └─────────────────────┘  └──────────────────────┘
 ```
 
 ---
@@ -207,9 +208,9 @@ namespace sakura::scene
 }
 ```
 
-### 2.4 Note, Chart v4, Judge & Rating (game/)
+### 2.4 Note, Chart v4/v5, Judge & Rating (game/)
 
-双区音符、Chart Format v4 舞台事件与潜力值系统设计（跨平台纯逻辑层 `sakura-game-logic`）。
+双区音符、Chart Format v4 舞台事件、Atelier 段落书签（`ChartBookmark`，不介入 `ComputeChartHash`）与潜力值系统设计（跨平台纯逻辑层 `sakura-game-logic`）。
 
 ```cpp
 namespace sakura::game
@@ -292,9 +293,12 @@ namespace sakura::game
 
 ---
 
-## 3. 坐标系统设计
+## 3. 坐标系统、Per-Monitor V2 高 DPI 与原生 4K UHD 视口管线
 
-**核心原则：所有布局、位置、尺寸都使用 0.0~1.0 归一化坐标**
+**核心原则：所有布局、位置、尺寸都使用 `0.0~1.0` 归一化坐标，并在逻辑输入层与物理像素层严格解耦**
+
+- **Per-Monitor V2 高 DPI 逻辑/物理坐标对齐 (`src/core/dpi_scale.h`)**：Windows 清单声明 `PerMonitorV2` 感知；`BuildDpiMetrics` 统一维护窗口逻辑尺寸（`logicalWidth × logicalHeight`）、物理渲染像素（`pixelWidth × pixelHeight`，最高原生 `3840×2160` 4K UHD）、`pixelDensity` 与 `userUiScale`（`[0.85, 1.30]`）。鼠标事件统一经 `LogicalEventToNorm` / `LogicalDeltaToNorm` 映射至 `[0, 1]` 归一化空间，彻底消除 `125% / 150% / 200% / 250%` 系统缩放下的点击偏移；文字基线通过 `SnapPixelCoord` 吸附物理整像素网格，圆环与圆角通过 `ComputeAdaptiveArcSegments`（`12 ~ 160` 段）与 `ClampMinStrokePixels` 实现 4K 锐利抗锯齿几何细分。
+- **超宽屏与多纵横比安全视口 (`ComputeSafeAspectViewport` / `SafeAspectLayout`)**：针对 `21:9`（`3440×1440`）与 `32:9` 超宽显示器，`sakura::ui::ComputeSafeAspectViewport(screenW, screenH, 18.5f / 9.0f)` 与 `sakura::core::SafeAspectLayout` 在全屏流光背景上自动计算水平对称居中的安全交互视口，确保 `1280×720`、`1600×900`、`1920×1080`、`2560×1440`、`2560×1600`、`3440×1440` 与 `3840×2160` 全矩阵零拉伸、零碰撞。
 
 ```cpp
 namespace sakura::core
@@ -305,36 +309,30 @@ namespace sakura::core
         float x, y;          // 左上角（0.0~1.0）
         float width, height; // 宽高比例（0.0~1.0）
 
-        // 转换为像素矩形
         SDL_FRect ToPixelRect(int screenW, int screenH) const
         {
-            return {
-                x * screenW,
-                y * screenH,
-                width * screenW,
-                height * screenH
-            };
+            return { x * screenW, y * screenH, width * screenW, height * screenH };
         }
     };
 
-    // 游戏区域划分
+    // 游戏双区划分
     struct GameLayout
     {
-        // 键盘轨道区域（左屏）
         static constexpr NormRect KEYBOARD_AREA = {0.0f, 0.0f, 0.45f, 1.0f};
-        // 鼠标操作区域（右屏）
-        static constexpr NormRect MOUSE_AREA = {0.45f, 0.0f, 0.55f, 1.0f};
-        // 判定线高度（从顶部算）
-        static constexpr float JUDGE_LINE_Y = 0.85f;
-        // 轨道宽度比例
-        static constexpr float LANE_WIDTH = 0.08f;
+        static constexpr NormRect MOUSE_AREA    = {0.45f, 0.0f, 0.55f, 1.0f};
+        static constexpr float    JUDGE_LINE_Y  = 0.85f;
+        static constexpr float    LANE_WIDTH    = 0.08f;
     };
 }
 ```
 
 ---
 
-## 4. 资源管理设计
+## 4. 资源管理、HUD 字形图集合批与异步封面缓存
+
+- **统一资源与多语种回退字体栈 (`src/core/resource_manager.h/.cpp`)**：管理纹理、音效、音乐以及 `NotoSansSC` 主字体 + `SakuraFallback` 符号/日韩繁回退字体链，根除 `□` 缺字豆腐块。
+- **ASCII HUD 单次 Draw Call 字形图集 (`src/core/glyph_atlas.h/.cpp`)**：`PackGlyphRects` 预排布 95 个可打印 ASCII 码点（`0x20..0x7E`，含 `2px` 防渗色边距）；当 `IsAsciiAtlasTextCandidate` 命中舞台高频刷新的分数、连击、准确率、`±ms` 误差与帧率文本时，`GlyphAtlas` 直接通过单张 GPU 图集纹理合批提交全部字形四边形，消除 4K 分辨率下逐帧 `TTF_RenderText` 表面分配开销。
+- **异步 `.skthumb` 缩略图缓存与帧预算上传 (`src/core/cover_cache.h/.cpp`)**：后台工作线程负责解码曲库原图，经 `DownsampleRgbaCoverSquare` 高质量盒式积分居中裁剪下采样为 `256×256` RGBA，并以 `ComputeCoverCacheKey`（路径 + 字节数 + 修改时间戳 + 目标尺寸）落盘持久化 `.skthumb` 二进制缓存；主线程每帧通过 `CoverCache::PumpUploads(renderer, 2)` 严格按帧预算上传最多 2 张 GPU 纹理，结合 `SelectCoverCacheEvictions` 条目数与总字节上限双阈值 LRU 淘汰，彻底消除百曲选歌滚动卡顿。
 
 ```cpp
 namespace sakura::core
@@ -342,24 +340,20 @@ namespace sakura::core
     class ResourceManager
     {
     public:
-        // 加载资源（同步）
         std::optional<TextureHandle> LoadTexture(std::string_view path);
         std::optional<FontHandle> LoadFont(std::string_view path, int size);
         std::optional<SoundHandle> LoadSound(std::string_view path);
         std::optional<MusicHandle> LoadMusic(std::string_view path);
 
-        // 获取已加载的资源
         Texture* GetTexture(TextureHandle handle);
         Font* GetFont(FontHandle handle);
 
-        // 释放资源
         void ReleaseTexture(TextureHandle handle);
         void ReleaseAll();
 
     private:
         std::unordered_map<std::string, TextureEntry> m_textures;
         std::unordered_map<std::string, FontEntry> m_fonts;
-        // 引用计数管理
     };
 }
 ```
@@ -436,27 +430,38 @@ CREATE TABLE statistics (
 
 ---
 
-## 7. 场景流程图
+## 7. v4.1 ～ v5.0「月夜流光 · 4K 终极版」新增核心子系统详解
+
+- **全链路 UTF-8 路径、智能编码转码与矢量图标体系 (`src/utils/utf8_path.*`、`src/utils/encoding.*`、`src/ui/ui_icon.*`)**：`Utf8ToPath` / `PathToUtf8` 彻底取代易受 Windows 本地 ACP 污染的裸 `.string()`；`Encoding::DetectTextEncoding`、`NormalizeToUtf8` 与 `NormalizeZipEntryName` 支持 UTF-8/UTF-16/GB18030/Shift-JIS/Big5/CP1252 无损归一化；`UIIcon` + `IconCatalog` 提供 44 枚 1:1 像素对齐的「高分辩率 SDF 贴图 + 抗锯齿程序化矢量回退」双模语义图标，配合 1024 超采样多尺寸 `sakura.ico` 与 `.sakura` 专属关联图标 `sakura_chart.ico`。
+- **智能文本排版与防碰撞工具栏求解器 (`src/ui/text_flow.h/.cpp`、`src/ui/scroll_layout_math.h/.cpp`)**：`FitOrEllipsizeUtf8` 与 `EllipsizeUtf8` 先在 `[minScale, 1.0]` 弹性缩字，超限时严格按 UTF-8 码点边界截断追加省略号（绝不劈裂多字节 CJK 字符）；`ComputeMarqueeOffset` 提供首尾驻留停顿的丝滑水平走马灯；`SolveHorizontalToolbar` 与 `ComputeEditorToolbarLayout` 将工具栏按 Left / Center / Right 锚点与弹性收缩权重严格求解为双层零重叠矩形。
+- **二维空间焦点导航、防穿屏 Tooltip 与全局命令面板 (`src/ui/focus_navigator.*`、`src/ui/tooltip.*`、`src/ui/command_palette.*`)**：`FocusNavigator` 同时支持按 `(groupOrder, y, x)` 排序的确定性 `StepTab` 循环与 `d_primary + 2.4f * d_ortho` 锥形最近邻 `StepDirection` 四向导航；`TooltipManager` 基于 `0.36s` 悬停防抖与 `ComputeTooltipPlacement` 右/下边缘自动翻转渲染磨砂快捷键提示；`CommandPalette` 支持任意非演奏时刻按 `Ctrl+K` 呼出，通过 `ScoreCommandMatch`（前缀 > 连续子串 > 子序列）中英模糊检索秒跳目标场景、曲目或常用动作。
+- **4K 演奏舞台视效配置与月影转场 (`src/effects/stage_vfx_profile.h/.cpp`)**：`ComputeStageVfxProfile` 根据实时渲染分辨率（如 `3840×2160`）、连击数、Fever 状态以及 `reducedMotion` / `lowDistraction` 开关动态计算高细分丝绸滑条段数、缩圈圆环段数、最大粒子预算与暗角强度；`SampleSynergyLinkArc` 生成跨区同押动态能量弦线，`ComputeCurtainBladeAlpha` 驱动 `SceneManager` 月影百叶帷幕转场，并在选歌/设置场景内嵌实时动态皮肤预览窗。
+- **Atelier 5.0 智能音频测速与批量导谱 Pro (`src/audio/tempo_detector.*`、`src/game/chart_converter.*`)**：零外部依赖 `TempoDetector` 将 PCM 混音为 `10ms` 步长低频加重半波整流起振包络（Onset Envelope），经 `[60, 240]` BPM 谐波梳状滤波自相关（Harmonic Comb-Filter）与 `0.5x/2.0x` 倍频消歧输出 Top-3 `TempoCandidate { bpm, offsetMs, confidence }`，接入新建向导与编辑器可撤销智能测速；`ChartBookmark` 提供不改变 `ComputeChartHash` 与 `.skr` 回放哈希的五色段落旗标轴；`ChartConverter::ImportExternalBatch` 支持多包/多层目录递归导入 `.sakura` / `.pez` / `.osz` / `.sm`，内置 `DuplicatePolicy` 冲突策略与 `GenerateDefaultCoverPng` 缺失封面程序化补齐。
+- **自动化视觉/UTF-8 质量门禁与 4K 实机冒烟 (`src/ui/visual_qa_inspector.*`、`--verify-4k`)**：`VisualQaInspector` 提供 `AuditGlyphAndUtf8Corpus`、`AuditChartsDirectory` 与 `AuditInteractiveRects` 三大静态/动态审计器，自动拦截非法 UTF-8、`U+FFFD` 替换符、控制字符乱码、字体缺字（`MissingGlyph`）、越界矩形与同层可交互控件重叠（`WidgetOverlap`）；配合 `Sakura.exe --smoke-test <dir> --verify-4k` 在原生 `3840×2160` 视口下执行端到端实机渲染、截图与视觉 QA 门禁核验。
+
+---
+
+## 8. 场景流程图
 
 ```
                              ┌──────────────┐
                              │   启动画面   │
                              │   (Splash)   │
                              └──────┬───────┘
-                                    │
-                             ┌──────▼───────┐
-     ┌───────────┬───────────│   主菜单     │───────────┬───────────┐
-     │           │           │   (Menu)     │           │           │
+                                    │        ╔════════════════════════════╗
+                             ┌──────▼───────┐║ 全局 Ctrl+K CommandPalette ║
+     ┌───────────┬───────────│   主菜单     │║ 秒跳任意场景 / 曲目 / 动作 ║
+     │           │           │   (Menu)     │╚════════════════════════════╝
 ┌────▼─────┐┌────▼─────┐     └──┬───────┬───┘     ┌─────▼────┐┌─────▼────┐
 │ 个人统计 ││ 樱华道场 │        │       │         │ 多人对战 ││ 谱面市场 │
 │ (Stats)  ││ (Course) │  ┌─────▼────┐┌─▼────────┐│ (Arena)  ││ (Market) │
-│B30名片导出│└────┬─────┘  │   选歌   ││ 编辑器/  │└─────┬────┘└─────┬────┘
+│4K B30名片│└────┬─────┘  │   选歌   ││Atelier5.0│└─────┬────┘└─────┬────┘
 └──────────┘     │        │ (Select) ││ 设置/教程│      │           │
                  │        └─────┬────┘└──────────┘      │      一键安装跳选歌
                  └──────────────┼───────────────────────┘
-                                │
+                                │  (月影帷幕转场 CurtainBlade)
                          ┌──────▼───────┐
-                         │   演奏舞台   │ (支持 GhostRunner 伴跑 /
+                         │ 4K 演奏舞台  │ (支持 GhostRunner 伴跑 /
                          │   (Game)     │  CourseGauge / Arena 同步)
                          └──────┬───────┘
                                 │
@@ -468,20 +473,20 @@ CREATE TABLE statistics (
 
 ---
 
-## 8. 关键设计模式
+## 9. 关键设计模式
 
 | 模式 | 应用位置 | 说明 |
 |------|----------|------|
-| 状态机 | SceneManager / CourseSession | 场景栈过渡管理与多曲连奏段位状态流转 |
+| 状态机 | SceneManager / CourseSession | 场景栈月影过渡管理与多曲连奏段位状态流转 |
 | 观察者 | 事件系统 / APIClient 回调泵 | 输入事件分发与主线程无锁异步通知 |
-| 单例 | ResourceManager, AudioManager, SkinManager, Updater | 全局核心服务访问 |
-| 命令 | 编辑器撤销/重做 (`EditorCommand`) | 可逆编辑历史栈 |
-| 对象池 | 粒子系统 (`ParticleSystem`) | 固定容量预分配零 GC 抖动 |
+| 单例 | ResourceManager, AudioManager, SkinManager, CoverCache, TooltipManager, CommandPalette, Updater | 全局核心服务与跨场景浮层访问 |
+| 命令 | 编辑器撤销/重做 (`EditorCommand`) | 含音符批处理、智能测速与段落书签的可逆编辑历史栈 |
+| 对象池 / 图集合批 | `ParticleSystem` / `GlyphAtlas` / `CoverCache` | 固定容量零 GC 粒子池、HUD 单次合批字形图集与帧预算异步纹理上传 |
 | 策略 / 适配器 | `IHttpTransport` / `IStorageAdapter` / `Easing` | 跨平台网络 Mock 注入、双模存储与缓动曲线 |
 
 ---
 
-## 9. 核心扩展、竞技遥测与制谱工坊架构模块表 (v1.1 ~ v4.0)
+## 10. 核心扩展、竞技遥测、4K 引擎与制谱工坊架构模块表 (v1.1 ~ v5.0)
 
 | 模块 | 位置 | 职责说明 |
 |------|------|----------|
@@ -498,3 +503,10 @@ CREATE TABLE statistics (
 | 双区玩法模组与自定义舞台 HUD (`GameplayMods` / `.skr` Replay v3) | `src/game/gameplay_mods.*`、`src/game/play_session.*`、`src/game/replay.*` | 纯 C++20 跨平台模组引擎（`Mirror` 对合镜像、SplitMix32 确定性非恒等 `Random`、`Hidden`/`FadeIn` 遮蔽曲线、`SuddenDeath`/`AllPerfectTrial` 即时熔断）、向下兼容 v1/v2 的 `.skr` Replay v3、四大归一化 HUD 锚点预设与 `S/SS/PB` 实时目标配速条 |
 | 全息回放剧场与深度结算遥测 v2 (`ReplayTheater` / `PerformanceAnalytics`) | `src/game/replay_theater.*`、`src/game/analytics.*`、`src/audio/time_stretcher.*` | `PlaySessionSnapshot` 每 `2000ms` 预索引关键帧实现 $O(1)$ 前后秒跳与 `16ms` 单帧步进，配合 `0.25x～2.0x` WSOLA 锁调变速与 `InputOverlay` 遥测；结算层提供 `±150ms` 散点漂移曲线、五轨准度柱状图、`8×8` 鼠标空间热力图与 `12s` 滑动窗口最弱段落特训定位 |
 | 樱华制谱工坊 Atelier 4.0 波形、批处理与诊断医官 (`WaveformCache` / `EditorCore` / `PlayabilityDoctor`) | `src/editor/waveform_cache.*`、`src/editor/editor_core.*`、`src/editor/editor_command.*`、`src/editor/editor_timeline.*`、`src/editor/editor_mouse_area.*`、`src/scene/scene_editor.*` | 零 SDL 依赖 6 级 MIP（`2ms～64ms`）峰值/RMS 与高低频瞬态分色缓存、首拍 `Offset` 可视化拖拽校准、双区矩形框选与可逆批处理命令链（复制粘贴自动重映射 `linkId`、水平/垂直镜像、时间缩放、同押绑定）、6 规则静态可玩性巡检医官与一键 `.sakura` 工坊发谱/增量覆盖更新 |
+| 全链路 UTF-8、智能转码与流光矢量图标 (`Utf8Path` / `Encoding` / `UIIcon`) | `src/utils/utf8_path.*`、`src/utils/encoding.*`、`src/ui/icon_catalog.*`、`src/ui/ui_icon.*` | 跨平台 `Utf8ToPath/PathToUtf8` 零 ACP 损坏桥接、UTF-8/UTF-16/GB18030/Shift-JIS/Big5 智能编码识别与 ZIP 条目名修复、`SakuraFallback` 多语种回退字体栈，以及 44 枚 SDF + 抗锯齿矢量双模 `UIIcon` 与 1024 超采样多帧 `.ico` 资产 |
+| 原生 4K UHD 与 Per-Monitor V2 高 DPI 管线 (`DpiScale` / `ComputeSafeAspectViewport`) | `src/core/dpi_scale.*`、`src/core/safe_layout.h`、`src/ui/scroll_layout_math.*`、`src/scene/scene_stats.*` | `PerMonitorV2` 逻辑/物理坐标精确映射（`LogicalEventToNorm`）、`3840×2160` 整像素文字吸附（`SnapPixelCoord`）与自适应圆弧细分（`ComputeAdaptiveArcSegments`）、`21:9/32:9` 超宽屏安全视口（`ComputeSafeAspectViewport`）及 `3840×2160` 4K 生涯名片导出 |
+| 智能文本流与防碰撞工具栏求解器 (`TextFlow` / `SolveHorizontalToolbar`) | `src/ui/text_flow.*`、`src/scene/scene_editor.*`、`src/scene/scene_select.*`、`src/scene/scene_settings.*` | UTF-8 码点级弹性缩字与安全省略（`FitOrEllipsizeUtf8`）、带首尾停顿的平滑走马灯（`ComputeMarqueeOffset`）、三锚点零碰撞工具栏布局器（`SolveHorizontalToolbar`）及双层工坊顶栏/双行减负选歌台 |
+| 二维空间焦点环、防穿屏提示与命令面板 (`FocusNavigator` / `TooltipManager` / `CommandPalette`) | `src/ui/focus_navigator.*`、`src/ui/tooltip.*`、`src/ui/command_palette.*` | 零 SDL 纯算法二维锥形最近邻焦点图与 Tab 循环（`FocusNavigator`）、`0.36s` 防抖且自动边缘翻转的磨砂悬浮提示（`TooltipManager`），以及基于 `ScoreCommandMatch` 的全局 `Ctrl+K` 模糊搜索命令面板 |
+| 4K 舞台视效配置与月影转场演出 (`StageVfxProfile`) | `src/effects/stage_vfx_profile.*`、`src/scene/scene_game.*`、`src/scene/scene_manager.*` | 分辨率自适应 4K 丝绸滑条细分与粒子预算（`ComputeStageVfxProfile`）、跨区同押动态能量弦采样（`SampleSynergyLinkArc`）、分层判定星芒、月影百叶转场帷幕（`ComputeCurtainBladeAlpha`）与内嵌实时皮肤预览窗 |
+| 智能音频测速、段落书签与批量导谱 Pro (`TempoDetector` / `ChartBookmark` / `ImportExternalBatch`) | `src/audio/tempo_detector.*`、`src/game/chart.h`、`src/game/chart_loader.cpp`、`src/game/chart_converter.*` | 10ms 起振包络 + 谐波梳状滤波自相关 BPM 与首拍 `Offset` 侦测器（`TempoDetector`）、零哈希副作用的工坊段落书签轴（`bookmarks`），以及支持 `.sakura/.pez/.osz/.sm` 递归目录扫描与自动生成默认封面的 `ChartConverter::ImportExternalBatch` |
+| 自动化视觉/UTF-8 门禁与 4K 合批加速 (`VisualQaInspector` / `GlyphAtlas` / `CoverCache`) | `src/ui/visual_qa_inspector.*`、`src/core/glyph_atlas.*`、`src/core/cover_cache.*`、`src/main.cpp` | 自动巡检非法 UTF-8、`U+FFFD`、缺字与同层控件重叠的 `VisualQaInspector`、`--smoke-test --verify-4k` 原生 `3840×2160` 实机门禁、单次 Draw Call ASCII HUD 字形图集（`GlyphAtlas`）及 `.skthumb` 落盘与每帧预算上传的异步封面缓存（`CoverCache`） |

@@ -51,6 +51,7 @@ add_executable(SakuraTests
     test_v470_stage_4k_vfx_and_transitions.cpp
     test_v480_tempo_ai_and_importer_pro.cpp
     test_v490_visual_qa_and_4k_perf.cpp
+    test_v500_ultimate_4k_release_gate.cpp
 )
 
 target_compile_definitions(SakuraTests PRIVATE

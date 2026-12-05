@@ -194,7 +194,7 @@ void SceneSplash::OnRender(sakura::core::Renderer& renderer)
 
     sakura::ui::VisualStyle::DrawGildedDivider(renderer, 0.34f, 0.66f, 0.548f, clampedOpacity * 0.85f);
 
-    renderer.DrawText(m_fontSub, "LUMINOUS GLASS  ·  MIXED-MODE RHYTHM",
+    renderer.DrawText(m_fontSub, "MOONLIT RADIANCE  ·  4K UHD RHYTHM",
         0.5f, 0.568f, 0.022f,
         sakura::core::Color{ 238, 198, 214, static_cast<uint8_t>(alpha * 0.85f) },
         sakura::core::TextAlign::Center);

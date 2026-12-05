@@ -1,6 +1,6 @@
-# Sakura-樱 谱面格式规范 v4（100% 向后兼容 v1 / v2 / v3）
+# Sakura-樱 谱面格式规范 v4 · Sakura 5.0 扩展（100% 向后兼容 v1 / v2 / v3 / v4）
 
-> 在 v3（第 5 轨 Space 樱枝横梁 `lane = 4`、跨区连携同押 `link_id`、樱绽组合技修饰 `require_lane`、可选 MP4/WebM 动态视频舞台 `video_file`、`.sakura` PKZIP 单文件分发包）基础上，新增 **舞台镜头/氛围演出事件 (`stage_events`)** 与 **双语时间轴同步歌词 (`lyrics`)**，同时不改变音符判定与回放哈希。
+> 在 v3（第 5 轨 Space 樱枝横梁 `lane = 4`、跨区连携同押 `link_id`、樱绽组合技修饰 `require_lane`、可选 MP4/WebM 动态视频舞台 `video_file`、`.sakura` PKZIP 单文件分发包）与 v4（**舞台镜头/氛围演出事件 `stage_events`**、**双语时间轴同步歌词 `lyrics`**）基础上，Sakura 5.0 进一步扩展了可选的 **Atelier 制谱工坊段落书签 (`bookmarks`)**、**全链路 UTF-8 / GB18030 / Shift-JIS 智能无损转码** 与 **`.sakura` / `.pez` / `.osz` / `.sm` 单包及递归目录批量导入 (`ChartConverter::ImportExternalBatch` + 程序化默认封面生成)**，并严格保持确定性谱面哈希与 `.skr` 回放 100% 兼容。
 
 ## 谱面目录与 `.sakura` 包结构
 
@@ -201,6 +201,14 @@ resources/charts/{chart_id}/   （或打包为单文件 {chart_id}.sakura）
             "text": "晨光拂过沉睡的枝梢",
             "sub_text": "Morning light brushes the sleeping boughs"
         }
+    ],
+
+    "bookmarks": [
+        {
+            "time": 12000,
+            "label": "Chorus",
+            "color": "#FF85B3"
+        }
     ]
 }
 ```
@@ -271,15 +279,48 @@ resources/charts/{chart_id}/   （或打包为单文件 {chart_id}.sakura）
 | `text` | string | 是 | 主行歌词文本（如中文原词） |
 | `sub_text` | string | 否 | 副行译文或日/英双语对照（可选） |
 
+### bookmarks — 制谱工坊段落书签旗标（v4.8+ / Sakura 5.0，可选）
+
+供 Atelier 制谱工坊底部总览时间轴展示彩色段落旗标与快捷键导航（`M` 键在当前游标打标/循环切换，`Alt + ←/→` 在相邻书签间瞬移跳转），示例：`[{ "time": 12000, "label": "Chorus", "color": "#FF85B3" }]`。
+
+- **零竞技副作用与哈希不变性（Non-Gameplay-Mutating）**：`bookmarks` 属于纯编辑器辅助元数据，不参与 `PlaySession` 实时判定，也**绝不计入确定性谱面哈希 (`ComputeChartHash`)**；在既有谱面中新增、重命名或删除书签后，所有本地最佳成绩、线上天梯记录与 `.skr` 回放文件均 100% 保持原样有效。
+- **校验约束**：最多允许 `5000` 条书签，加载与保存时自动按时间戳非递减稳定排序，`time` 须满足 `0 <= time <= 3600000` 且 `label` 通过 `VisualQaInspector` UTF-8 字形完整度校验。
+
+| 字段 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `time` | int | 是 | 书签时间点（毫秒，`>= 0`；解析器同时兼容别名 `time_ms` / `timeMs`） |
+| `label` | string | 否 | 段落标签文本（如 `"Intro"` / `"Verse"` / `"Build"` / `"Chorus"` / `"Drop"` / `"Finale"`） |
+| `color` | string \| int | 否 | 旗标颜色：支持 `"#FF85B3"` 等十六进制色值标记或调色板索引整数（`0`–`4`，同时兼容别名 `color_index` / `colorIndex`，默认 `0`） |
+
+---
+
+## 字符编码智能转码与外部谱面批量导入规范 (Sakura 5.0)
+
+### 1. UTF-8 / GB18030 / Shift-JIS 智能无损转码 (`sakura::utils::Encoding`)
+
+- **原生写出标准**：Sakura 制谱工坊与转换器写出的所有 `info.json` 及难度 `.json` 一律采用 **无 BOM 的严格 RFC 3629 UTF-8** 编码，确保零 `U+FFFD` 替换符与零控制字符乱码。
+- **多编码自动侦测与归一化**：读取外部谱面文本、元数据或旧版社区包时，`Encoding::DetectTextEncoding` 与 `Encoding::NormalizeToUtf8` 先后执行 BOM 识别、严格 UTF-8 合法性验证与 CJK 双字节统计评分，自动将 **UTF-8 (含 BOM) / UTF-16LE / UTF-16BE / GB18030 (兼容 GBK/GB2312) / Shift-JIS / Big5 / Windows-1252** 无损转码为标准 UTF-8。
+- **压缩包文件名与跨平台路径自愈**：针对未置位 GPBF Bit 11 (`0x0800`) 的历史 `.osz` / `.pez` / `.zip` 归档，`Encoding::NormalizeZipEntryName` 自动修复非 UTF-8 条目文件名，全程配合 `Utf8ToPath` / `PathToUtf8` 跨平台桥接，彻底根除日文/简繁中文曲包在中文或英文 Windows 代码页下的乱码与找不到音频问题。
+
+### 2. `.sakura` / `.pez` / `.osz` / `.sm` 单包与递归批量导入 (`ChartConverter::ImportExternalBatch`)
+
+- **多生态原生解析**：
+  - **`.sakura` / 谱面文件夹**：原生 PKZIP Store/Deflate 解包、UTF-8 校验与曲库入库；
+  - **Phira `.pez` / JSON**：自动识别 Phigros Official JSON（`formatVersion` 1 / 3）与 Re:PhiEdit RPE JSON（`BPMList` + 分数拍三元组 + 多判定线事件）并映射为双区 Chart v4；
+  - **osu! `.osz` / `.osu`**：解析 osu! v14 Mode 3 (Mania) 与 Mode 0 (Standard) 音符、长押与滑条曲线；
+  - **StepMania `.sm`**：解析 `#NOTES: dance-single` 多难度小节网格与变速标签。
+- **单包与递归目录批量导入 (`ImportExternalBatch`)**：支持向选歌界面一次性拖入单个/多个谱面压缩包，或直接指定包含多层子目录的曲库总文件夹执行 `ChartConverter::ImportExternalBatch(sources, destChartsRoot, policy)` 深度递归扫描；内置 `DuplicatePolicy`（`SkipExisting` / `OverwriteAlways` / `OverwriteIfNewer`）重复处理策略，并返回 `BatchConversionResult` 汇总成功入库曲数、转换难度数、跳过项、编码自动修复数与封面生成数。
+- **自适应空间排布与程序化默认封面生成**：转换生成的鼠标音符统一经 `OptimizeMouseSpatialLayout` 按相邻时间差 $\Delta t$ 执行间距舒展与防重叠优化；若源谱包未提供封面图片，`ChartConverter::GenerateDefaultCoverPng` 会基于曲名与曲师自动渲染合法的 `256×256` 月夜墨樱主题 PNG 默认封面（`cover.png`），无缝接入 `CoverCache` `.skthumb` 异步缩略图管线，杜绝无封面黑块。
+
 ---
 
 ## 坐标系统说明
 
-- 键盘端 `lane` 为 0-3 整数值，对应左到右 4 个轨道
-- 鼠标端 `x`、`y` 为 0.0~1.0 归一化坐标，表示在**鼠标操作区域内**的相对位置
+- 键盘端 `lane`：`0`–`3` 对应左到右 A/S/D/F 4 个主下落轨道，`4` 对应底部全宽 Space 樱枝横梁（Chart v3+）
+- 鼠标端 `x`、`y` 为 `0.0~1.0` 归一化坐标，表示在**鼠标操作区域内**的相对位置
   - `(0.0, 0.0)` = 操作区域左上角
   - `(1.0, 1.0)` = 操作区域右下角
-- 实际渲染时根据窗口尺寸和操作区域位置/大小动态计算像素坐标
+- 实际渲染与输入命中时，引擎结合 `Per-Monitor V2` 高 DPI 度量与 `ComputeSafeAspectViewport` 动态映射为物理像素坐标，原生适配 `720p` 至 `3840×2160` (4K UHD) 及超宽屏视口
 
 ---
 
@@ -291,3 +332,4 @@ resources/charts/{chart_id}/   （或打包为单文件 {chart_id}.sakura）
 | v2 | 合并键盘/鼠标音符到单文件，新增 timing_points / sv_points / 多难度支持 |
 | v3 | 向后兼容扩展：新增 `lane = 4` 空格樱枝横梁、`link_id` 跨区连携同押、`require_lane` 樱绽键鼠组合技 |
 | v4 | 向后兼容扩展：新增 `stage_events`（`pulse` / `vignette` / `tint` / `petal_burst` 舞台氛围演出）与 `lyrics` 双语时间轴同步歌词 |
+| v4.8 ~ v5.0 | 向后兼容扩展：新增零哈希副作用的工坊段落书签 `bookmarks`、UTF-8/GB18030/Shift-JIS 智能无损转码，以及支持递归目录扫描与程序化封面生成的 `ImportExternalBatch` 批量导谱管线 |
